@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="antigravity-codex-workflow：面向 Google Antigravity 与 OpenAI Codex CLI 的双引擎协作 Skill">
+  <rect width="1280" height="640" fill="#0E0F12"/>
+
+  <!-- C3 Precision architectural frame & registration crosshairs -->
+  <rect x="44" y="44" width="1192" height="552" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
+  <line x1="44" y1="126" x2="1236" y2="126" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
+  <line x1="44" y1="520" x2="1236" y2="520" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
+  <line x1="422" y1="126" x2="422" y2="520" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="1" stroke-dasharray="3 5"/>
+  <line x1="690" y1="126" x2="690" y2="520" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="1" stroke-dasharray="3 5"/>
+  <path d="M36 44 H52 M44 36 V52 M1228 44 H1244 M1236 36 V52 M36 596 H52 M44 588 V604 M1228 596 H1244 M1236 588 V604" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="72" y="94" fill="#FAFAFA" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace" font-size="24" font-weight="700" letter-spacing="-0.5">antigravity-codex-workflow</text>
+  <text x="464" y="93" fill="#8C919B" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', 'Helvetica Neue', sans-serif" font-size="14.5" font-weight="400">Antigravity × Codex CLI 双引擎协作 Skill</text>
+  <rect x="1036" y="74" width="172" height="26" rx="2" fill="#15171C" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1"/>
+  <text x="1122" y="91" text-anchor="middle" fill="#D4D4D8" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace" font-size="11.5" letter-spacing="0.8">0 INJECTION · MIT</text>
+
+  <!-- LEFT COLUMN: 01 / ANTIGRAVITY -->
+  <text x="76" y="164" fill="#FAFAFA" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace" font-size="12" font-weight="600" letter-spacing="0.8">01 / ANTIGRAVITY</text>
+  <text x="396" y="164" text-anchor="end" fill="#8C919B" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="12">主控大脑 · Gemini</text>
+
+  <rect x="76" y="194" width="320" height="60" fill="#14161B" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="1.3"/>
+  <text x="96" y="220" fill="#FAFAFA" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="13.5" font-weight="600">架构总控与接口契约</text>
+  <text x="96" y="241" fill="#8C919B" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="12">全局方案 · 数据协议 · 文件权限锁死</text>
+
+  <rect x="76" y="274" width="320" height="60" fill="#FAFAFA" stroke="#FAFAFA" stroke-width="1.5"/>
+  <text x="96" y="300" fill="#0E0F12" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="13.5" font-weight="700">全部前端、交互与视觉主导</text>
+  <text x="96" y="321" fill="#3F3F46" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="12">UI 代码 · 体验文案 · 审美与实看验收</text>
+
+  <rect x="76" y="354" width="320" height="60" fill="#14161B" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="1.3"/>
+  <text x="96" y="380" fill="#FAFAFA" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="13.5" font-weight="600">源码验真与 Diff 门禁</text>
+  <text x="96" y="401" fill="#8C919B" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="12">核实审查项 · 剪除过度防御 · 实测集成</text>
+
+  <text x="76" y="460" fill="#F4F4F5" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="14.5" font-weight="500">小改与紧耦合联调直接完成</text>
+  <text x="76" y="486" fill="#7D838F" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="12">小活不派阈值 · 避免通信与审 Diff 内耗</text>
+
+  <!-- CENTER CONDUIT: run_codex.sh -->
+  <text x="556" y="164" text-anchor="middle" fill="#8C919B" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="12">零噪音封装通道</text>
+
+  <!-- Flow arrows -->
+  <line x1="396" y1="224" x2="452" y2="224" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="1.3" stroke-dasharray="4 3"/>
+  <path d="M 446 219 L 453 224 L 446 229" fill="none" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="656" y1="224" x2="712" y2="224" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="1.3" stroke-dasharray="4 3"/>
+  <path d="M 706 219 L 713 224 L 706 229" fill="none" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <line x1="396" y1="304" x2="452" y2="304" stroke="#2DD4BF" stroke-width="1.8"/>
+  <path d="M 445 299 L 453 304 L 445 309" fill="none" stroke="#2DD4BF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="656" y1="304" x2="712" y2="304" stroke="#2DD4BF" stroke-width="1.8"/>
+  <path d="M 705 299 L 713 304 L 705 309" fill="none" stroke="#2DD4BF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <line x1="716" y1="384" x2="660" y2="384" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="1.4"/>
+  <path d="M 666 379 L 659 384 L 666 389" fill="none" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="456" y1="384" x2="400" y2="384" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="1.4"/>
+  <path d="M 406 379 L 399 384 L 406 389" fill="none" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Wrapper box -->
+  <rect x="456" y="206" width="200" height="196" fill="#14161B" stroke="#FAFAFA" stroke-opacity="0.82" stroke-width="1.5"/>
+  <line x1="456" y1="244" x2="656" y2="244" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1"/>
+  <text x="556" y="230" text-anchor="middle" fill="#FAFAFA" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace" font-size="13" font-weight="700">run_codex.sh</text>
+
+  <circle cx="476" cy="272" r="3" fill="#2DD4BF"/>
+  <text x="488" y="276" fill="#E4E4E7" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="12">隔离 MCP/Hook 噪音</text>
+
+  <circle cx="476" cy="304" r="3" fill="#2DD4BF"/>
+  <text x="488" y="308" fill="#E4E4E7" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="12">-o 洁净终稿输出</text>
+
+  <circle cx="476" cy="336" r="3" fill="#2DD4BF"/>
+  <text x="488" y="340" fill="#E4E4E7" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="12">session 断点续跑</text>
+
+  <circle cx="476" cy="368" r="3" fill="#2DD4BF"/>
+  <text x="488" y="372" fill="#E4E4E7" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="12">worktree 并发隔离</text>
+
+  <text x="556" y="460" text-anchor="middle" fill="#F4F4F5" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="14" font-weight="500">零常驻注入 · 零守护进程</text>
+  <text x="556" y="486" text-anchor="middle" fill="#7D838F" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace" font-size="11.5">纯按需加载 SKILL.md</text>
+
+  <!-- RIGHT COLUMN: 02 / CODEX CLI -->
+  <text x="716" y="164" fill="#FAFAFA" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace" font-size="12" font-weight="600" letter-spacing="0.8">02 / CODEX CLI</text>
+  <text x="1204" y="164" text-anchor="end" fill="#8C919B" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="12">独立执行与审查引擎</text>
+
+  <!-- 2x2 Mode Cards -->
+  <rect x="716" y="194" width="236" height="102" fill="#14161B" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.25"/>
+  <text x="734" y="220" fill="#2DD4BF" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="0.6">READ-ONLY · PLAN</text>
+  <text x="734" y="247" fill="#FAFAFA" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="14.5" font-weight="600">双盲独立规划</text>
+  <text x="734" y="272" fill="#8C919B" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="11.5">禁传草稿 · 分歧至多 1 轮互批</text>
+
+  <rect x="968" y="194" width="236" height="102" fill="#14161B" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.25"/>
+  <text x="986" y="220" fill="#2DD4BF" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="0.6">CONTRACT-LOCKED</text>
+  <text x="986" y="247" fill="#FAFAFA" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="14.5" font-weight="600">后端与纯逻辑主力</text>
+  <text x="986" y="272" fill="#8C919B" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="11.5">防过度防御 · 严控测试预算</text>
+
+  <rect x="716" y="312" width="236" height="102" fill="#14161B" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.25"/>
+  <text x="734" y="338" fill="#2DD4BF" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="0.6">L0–L3 TIERED AUDIT</text>
+  <text x="734" y="365" fill="#FAFAFA" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="14.5" font-weight="600">分层独立审查</text>
+  <text x="734" y="390" fill="#8C919B" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="11.5">L3 须授权 · 最多 2 轮熔断</text>
+
+  <rect x="968" y="312" width="236" height="102" fill="#14161B" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.25"/>
+  <text x="986" y="338" fill="#2DD4BF" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="0.6">UNIFIED PIPELINE</text>
+  <text x="986" y="365" fill="#FAFAFA" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="14.5" font-weight="600">统一生图委派</text>
+  <text x="986" y="390" fill="#8C919B" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="11.5">批量 imagegen · 落盘验收</text>
+
+  <text x="716" y="460" fill="#F4F4F5" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="14.5" font-weight="500">主力默认 gpt-6.2-sol · L3 旗舰档须明确授权</text>
+  <text x="716" y="486" fill="#7D838F" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace" font-size="11.5">按需路由：plan.md · backend.md · review.md · imagegen.md</text>
+
+  <!-- Footer -->
+  <text x="72" y="564" fill="#B4B8C2" font-family="'Source Han Sans SC', 'Noto Sans CJK SC', 'PingFang SC', sans-serif" font-size="15">一个主控大脑，一台执行引擎——零噪音、不空转、有熔断。</text>
+  <text x="1208" y="564" text-anchor="end" fill="#7D838F" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace" font-size="12">Google Antigravity (Gemini) × OpenAI Codex CLI</text>
+</svg>
