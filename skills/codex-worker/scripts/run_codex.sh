@@ -19,13 +19,30 @@ PROMPT=""
 PROMPT_SET=0
 ADD_DIRS=()
 CLEANUP_FILES=()
+CHILD_PID=""
 
 cleanup() {
   if [[ ${#CLEANUP_FILES[@]} -gt 0 ]]; then
-    rm -f "${CLEANUP_FILES[@]}"
+    rm -f -- "${CLEANUP_FILES[@]}"
   fi
 }
+
+terminate_child() {
+  local sig="$1"
+  local exit_code=143
+  [[ "$sig" == "INT" ]] && exit_code=130
+  if [[ -n "$CHILD_PID" ]]; then
+    kill -TERM "$CHILD_PID" 2>/dev/null || true
+    wait "$CHILD_PID" 2>/dev/null || true
+    CHILD_PID=""
+  fi
+  cleanup
+  exit "$exit_code"
+}
+
 trap cleanup EXIT
+trap 'terminate_child TERM' TERM
+trap 'terminate_child INT' INT
 
 usage() {
   cat <<'EOF'
@@ -38,16 +55,16 @@ Options:
   --mode <exec|resume|review>   Execution mode (default: exec)
   --cwd <dir>                   Working directory (default: current directory;
                                 in resume mode, omit to keep the session's original cwd)
-  --model <name>                Model override (e.g. gpt-6.2-sol, gpt-6.2-astra;
-                                defaults to $CODEX_WORKER_MODEL or Codex config.toml;
-                                in review mode also overrides review_model)
+  --model <name>                Optional model override (defaults to $CODEX_WORKER_MODEL
+                                or ~/.codex/config.toml; in review mode also overrides
+                                review_model)
   --effort <level>              Reasoning effort: low | medium | high | xhigh | max | ultra
                                 (defaults to $CODEX_WORKER_EFFORT if set)
   --sandbox <mode>              exec / resume: read-only | workspace-write | danger-full-access
                                 (review mode always enforces read-only)
   --worktree                    exec only: run in a new managed Git worktree
   --add-dir <dir>               exec only: extra writable directory (repeatable)
-  --session <id>                resume only: session UUID (omit to use --last)
+  --session <id>                resume only (required): session UUID to resume
   --review-flag <flag>          review only (mutually exclusive with --prompt/stdin):
                                 --uncommitted | --base <branch> | --commit <sha>
   --out <file>                  Save final message to this file (default: temp file)
@@ -59,28 +76,55 @@ Options:
 EOF
 }
 
+to_abs_raw() {
+  local target="$1"
+  if [[ "$target" == /* ]]; then
+    printf '%s\n' "$target"
+  else
+    printf '%s/%s\n' "$(pwd -P)" "$target"
+  fi
+}
+
 resolve_existing_dir() {
   local dir="$1"
-  CDPATH= cd -- "$dir" >/dev/null 2>&1 && pwd -P
+  local abs_dir
+  abs_dir="$(to_abs_raw "$dir")"
+  CDPATH= cd -P -- "$abs_dir" >/dev/null 2>&1 && pwd -P
 }
 
 resolve_abs_path() {
   local target="$1"
-  local abs_target
-  if [[ "$target" == /* ]]; then
-    abs_target="$target"
-  else
-    abs_target="$(pwd -P)/$target"
-  fi
-  local parent base canonical_parent
-  parent="$(dirname "$abs_target")"
-  base="$(basename "$abs_target")"
+  local abs_target parent base canonical_parent
+  abs_target="$(to_abs_raw "$target")"
+  parent="$(dirname -- "$abs_target")"
+  base="$(basename -- "$abs_target")"
   if [[ -d "$parent" ]]; then
     canonical_parent="$(resolve_existing_dir "$parent")"
-    printf '%s/%s\n' "${canonical_parent%/}" "$base"
+    if [[ "$canonical_parent" == "/" ]]; then
+      printf '/%s\n' "$base"
+    else
+      printf '%s/%s\n' "${canonical_parent%/}" "$base"
+    fi
   else
     printf '%s\n' "$abs_target"
   fi
+}
+
+resolve_final_path() {
+  local path="$1"
+  local current link_target parent hops=0
+  current="$(resolve_abs_path "$path")"
+  while [[ -L "$current" && $hops -lt 16 ]]; do
+    link_target="$(readlink -- "$current")"
+    if [[ "$link_target" == /* ]]; then
+      current="$(resolve_abs_path "$link_target")"
+    else
+      parent="$(dirname -- "$current")"
+      current="$(resolve_abs_path "${parent%/}/$link_target")"
+    fi
+    hops=$((hops + 1))
+  done
+  printf '%s\n' "$current"
 }
 
 toml_escape_string() {
@@ -162,23 +206,27 @@ if [[ ${#REVIEW_SELECTOR[@]} -gt 0 && "$MODE" != "review" ]]; then
   exit 2
 fi
 
-if [[ -n "$SESSION_ID" ]]; then
-  if [[ "$MODE" != "resume" ]]; then
-    echo "error: --session is only supported in --mode resume" >&2
+if [[ "$MODE" == "resume" ]]; then
+  if [[ -z "$SESSION_ID" ]]; then
+    echo "error: --session <id> is required for --mode resume (prevents Codex --last from silently starting a new thread when no matching session exists)" >&2
     exit 2
   fi
   if [[ "$SESSION_ID" == -* ]]; then
     echo "error: invalid --session value '$SESSION_ID'" >&2
     exit 2
   fi
+elif [[ -n "$SESSION_ID" ]]; then
+  echo "error: --session is only supported in --mode resume" >&2
+  exit 2
 fi
 
 if [[ "$CWD_SET" -eq 1 ]]; then
-  if [[ ! -d "$CWD" ]]; then
+  CWD_ABS="$(to_abs_raw "$CWD")"
+  if [[ ! -d "$CWD_ABS" ]]; then
     echo "error: --cwd directory does not exist: $CWD" >&2
     exit 2
   fi
-  CWD="$(resolve_existing_dir "$CWD")"
+  CWD="$(resolve_existing_dir "$CWD_ABS")"
 else
   CWD="$(pwd -P)"
 fi
@@ -209,11 +257,12 @@ fi
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 [[ -z "$TMP_BASE" ]] && TMP_BASE="/"
-if [[ ! -d "$TMP_BASE" ]]; then
+TMP_BASE_ABS="$(to_abs_raw "$TMP_BASE")"
+if [[ ! -d "$TMP_BASE_ABS" ]]; then
   echo "error: temporary directory does not exist: $TMP_BASE" >&2
   exit 2
 fi
-TMP_BASE="$(resolve_existing_dir "$TMP_BASE")"
+TMP_BASE="$(resolve_existing_dir "$TMP_BASE_ABS")"
 
 # Capture prompt into a temp file to avoid CLI flag injection (e.g. prompts starting with '-')
 # and OS argv length limits on large stdin inputs.
@@ -249,8 +298,17 @@ else
 fi
 
 if [[ "$OUT_USER_SET" -eq 1 ]]; then
-  mkdir -p "$(dirname "$OUT_FILE")"
-  OUT_FILE="$(resolve_abs_path "$OUT_FILE")"
+  OUT_ABS="$(to_abs_raw "$OUT_FILE")"
+  if [[ -d "$OUT_ABS" ]]; then
+    echo "error: --out must be a file path, not a directory: $OUT_FILE" >&2
+    exit 2
+  fi
+  mkdir -p -- "$(dirname -- "$OUT_ABS")"
+  OUT_FILE="$(resolve_abs_path "$OUT_ABS")"
+  if [[ -d "$OUT_FILE" ]]; then
+    echo "error: --out must be a file path, not a directory: $OUT_FILE" >&2
+    exit 2
+  fi
   RUN_OUT_FILE="$(mktemp "${TMP_BASE}/codex-run-out.XXXXXX")"
   CLEANUP_FILES+=("$RUN_OUT_FILE")
 else
@@ -258,16 +316,43 @@ else
   RUN_OUT_FILE="$OUT_FILE"
 fi
 
+LOG_USER_SET=0
 if [[ -z "$LOG_FILE" ]]; then
   LOG_FILE="$(mktemp "${TMP_BASE}/codex-log.XXXXXX")"
 else
-  mkdir -p "$(dirname "$LOG_FILE")"
-  LOG_FILE="$(resolve_abs_path "$LOG_FILE")"
+  LOG_USER_SET=1
+  LOG_ABS="$(to_abs_raw "$LOG_FILE")"
+  if [[ -d "$LOG_ABS" ]]; then
+    echo "error: --log must be a file path, not a directory: $LOG_FILE" >&2
+    exit 2
+  fi
+  mkdir -p -- "$(dirname -- "$LOG_ABS")"
+  LOG_FILE="$(resolve_abs_path "$LOG_ABS")"
+  if [[ -d "$LOG_FILE" ]]; then
+    echo "error: --log must be a file path, not a directory: $LOG_FILE" >&2
+    exit 2
+  fi
 fi
 
-if [[ "$OUT_FILE" == "$LOG_FILE" ]]; then
-  echo "error: --out and --log must point to different files ($OUT_FILE)" >&2
+# Guard against --out and --log colliding via identical path, symlink (existing or dangling),
+# hardlink, or case-insensitive filesystem alias before truncating LOG_FILE.
+FINAL_OUT="$(resolve_final_path "$OUT_FILE")"
+FINAL_LOG="$(resolve_final_path "$LOG_FILE")"
+if [[ "$OUT_FILE" == "$LOG_FILE" || "$FINAL_OUT" == "$FINAL_LOG" ]]; then
+  echo "error: --out and --log must point to different files ($FINAL_OUT)" >&2
   exit 2
+fi
+if [[ -e "$OUT_FILE" && -e "$LOG_FILE" && "$OUT_FILE" -ef "$LOG_FILE" ]]; then
+  echo "error: --out and --log resolve to the same file ($OUT_FILE)" >&2
+  exit 2
+fi
+if [[ "$LOG_USER_SET" -eq 1 && ! -e "$LOG_FILE" && ! -L "$LOG_FILE" ]]; then
+  : >"$LOG_FILE"
+  if [[ -e "$OUT_FILE" && "$OUT_FILE" -ef "$LOG_FILE" ]]; then
+    rm -f -- "$LOG_FILE"
+    echo "error: --out and --log resolve to the same file on this filesystem ($OUT_FILE)" >&2
+    exit 2
+  fi
 fi
 
 COMMON_OPTS=()
@@ -276,7 +361,7 @@ COMMON_OPTS+=(-o "$RUN_OUT_FILE")
 [[ -n "$MODEL" ]] && COMMON_OPTS+=(-m "$MODEL")
 [[ -n "$EFFORT" ]] && COMMON_OPTS+=(-c "model_reasoning_effort=\"$EFFORT\"")
 
-CMD=(codex exec)
+CMD=(codex exec --color never)
 
 case "$MODE" in
   exec)
@@ -292,13 +377,7 @@ case "$MODE" in
   resume)
     [[ "$CWD_SET" -eq 1 ]] && CMD+=(-C "$CWD")
     [[ "$SANDBOX_SET" -eq 1 ]] && CMD+=(-s "$SANDBOX")
-    CMD+=(resume "${COMMON_OPTS[@]}")
-    if [[ -n "$SESSION_ID" ]]; then
-      CMD+=("$SESSION_ID")
-    else
-      CMD+=(--last)
-    fi
-    CMD+=(-)
+    CMD+=(resume "${COMMON_OPTS[@]}" "$SESSION_ID" -)
     ;;
   review)
     # Enforce strict read-only sandbox before subcommand so user config cannot grant write access.
@@ -320,18 +399,21 @@ esac
 set +e
 if [[ "$HAS_PROMPT" -eq 1 ]]; then
   (
-    CDPATH= cd -- "$CWD" && "${CMD[@]}"
-  ) <"$PROMPT_FILE" >"$LOG_FILE" 2>&1
+    CDPATH= cd -P -- "$CWD" && exec "${CMD[@]}"
+  ) <"$PROMPT_FILE" >"$LOG_FILE" 2>&1 &
 else
   (
-    CDPATH= cd -- "$CWD" && "${CMD[@]}"
-  ) </dev/null >"$LOG_FILE" 2>&1
+    CDPATH= cd -P -- "$CWD" && exec "${CMD[@]}"
+  ) </dev/null >"$LOG_FILE" 2>&1 &
 fi
+CHILD_PID=$!
+wait "$CHILD_PID"
 EXIT_CODE=$?
+CHILD_PID=""
 set -e
 
 if [[ "$OUT_USER_SET" -eq 1 && $EXIT_CODE -eq 0 && -s "$RUN_OUT_FILE" ]]; then
-  cp "$RUN_OUT_FILE" "$OUT_FILE"
+  cp -- "$RUN_OUT_FILE" "$OUT_FILE"
 fi
 
 EXTRACTED_SESSION="$(grep -m1 '^session id:' "$LOG_FILE" | sed 's/^session id:[[:space:]]*//' || true)"
@@ -362,14 +444,14 @@ echo "out_file: $OUT_FILE"
 echo "--- FINAL REPORT ---"
 
 if [[ -s "$RUN_OUT_FILE" ]]; then
-  cat "$RUN_OUT_FILE"
+  cat -- "$RUN_OUT_FILE"
 else
   echo "(no -o final message written; tail of raw log:)"
-  tail -n 40 "$LOG_FILE"
+  tail -n 40 -- "$LOG_FILE"
 fi
 
 if [[ $EXIT_CODE -ne 0 ]]; then
   echo "--- ERROR LOG TAIL ---"
-  tail -n 40 "$LOG_FILE"
+  tail -n 40 -- "$LOG_FILE"
   exit "$EXIT_CODE"
 fi

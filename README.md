@@ -23,7 +23,7 @@ This is **not** a bloated, generic multi-agent framework. It is laser-focused on
 Just copy this sentence and send it to **Antigravity**:
 
 ```text
-Please install the codex-worker skill from https://github.com/jevonhou/antigravity-codex-workflow: clone the repo to a clean local directory, link skills/codex-worker into ~/.gemini/config/skills/codex-worker, and run `bash tests/run_codex.test.sh` to verify the zero-noise wrapper works.
+Please install the codex-worker skill from https://github.com/jevonhou/antigravity-codex-workflow: clone the repo to a clean local directory, run `bash tests/run_codex.test.sh` first to verify the zero-noise wrapper passes, and then link skills/codex-worker into ~/.gemini/config/skills/codex-worker (if a non-symlink directory already exists there, stop and ask me before replacing it).
 ```
 
 ### How to Use After Installing (Just Talk Naturally)
@@ -39,18 +39,19 @@ Because the skill loads purely on demand from its `SKILL.md` triggers, you never
 <summary>Manual CLI installation (for advanced users)</summary>
 
 ```bash
-git clone https://github.com/jevonhou/antigravity-codex-workflow.git
-cd antigravity-codex-workflow
+git clone https://github.com/jevonhou/antigravity-codex-workflow.git && cd antigravity-codex-workflow
 
-# Run zero-token offline self-test for the wrapper script
-bash tests/run_codex.test.sh
-
-# Global install for Google Antigravity (idempotent — won't nest symlinks if re-run)
-mkdir -p ~/.gemini/config/skills
-if [ -L ~/.gemini/config/skills/codex-worker ]; then
-  rm ~/.gemini/config/skills/codex-worker
-fi
-ln -s "$(pwd)/skills/codex-worker" ~/.gemini/config/skills/codex-worker
+# Run zero-token offline self-test first; abort install if anything fails
+bash tests/run_codex.test.sh && {
+  mkdir -p ~/.gemini/config/skills
+  TARGET=~/.gemini/config/skills/codex-worker
+  if [ -e "$TARGET" ] && [ ! -L "$TARGET" ]; then
+    echo "Existing directory found at $TARGET; back it up or remove it before linking." >&2
+    exit 1
+  fi
+  rm -f "$TARGET"
+  ln -s "$(pwd)/skills/codex-worker" "$TARGET"
+}
 
 # Or project-local install (shared inside a single repository)
 mkdir -p /path/to/your-repo/.agents/skills
@@ -89,14 +90,13 @@ Always pass `--effort` explicitly (`codex` defaults to `low` otherwise). Model p
 
 ## Standalone Wrapper CLI Usage
 
-You can also invoke `run_codex.sh` directly from your terminal or scripts:
+You can also invoke `run_codex.sh` directly from your terminal or scripts (omit `--model` to inherit `$CODEX_WORKER_MODEL` or `~/.codex/config.toml`; pass `--model <name>` only when intentionally overriding for a model enabled on your account):
 
 ```bash
 # Blind read-only architectural pass
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
   --sandbox read-only \
-  --model gpt-6.2-sol \
   --effort high \
   --cwd /path/to/repo \
   --prompt "Perform a read-only architecture and failure-mode analysis..."
@@ -106,7 +106,6 @@ skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
   --sandbox workspace-write \
   --worktree \
-  --model gpt-6.2-sol \
   --effort high \
   --cwd /path/to/repo \
   --prompt "Implement backend/ under the agreed contract..."
@@ -114,7 +113,6 @@ skills/codex-worker/scripts/run_codex.sh \
 # Built-in scoped read-only L2 review (uncommitted, --base main, or --commit <sha>; no --prompt)
 skills/codex-worker/scripts/run_codex.sh \
   --mode review \
-  --model gpt-6.2-sol \
   --effort xhigh \
   --cwd /path/to/repo \
   --review-flag --uncommitted
@@ -123,12 +121,11 @@ skills/codex-worker/scripts/run_codex.sh \
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
   --sandbox read-only \
-  --model gpt-6.2-sol \
   --effort xhigh \
   --cwd /path/to/repo \
   --prompt "Audit uncommitted changes for real reproducible bugs, contract drift, and race conditions."
 
-# Resume a previous session to trim bloated code/tests
+# Resume a previous session (--session is required to avoid silently starting a new thread)
 skills/codex-worker/scripts/run_codex.sh \
   --mode resume \
   --session "<session_id>" \

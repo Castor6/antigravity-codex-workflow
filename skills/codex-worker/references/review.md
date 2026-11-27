@@ -53,10 +53,10 @@ For each finding include:
 
 1. **Verify every finding first (Antigravity)**:
    Read the actual source code for each reported item and classify it into:
-   - **Confirmed Real Bug** — reproducible in source/runtime; fix now.
+   - **Confirmed Real Bug** — reproducible in source/runtime; fix if edits are authorized (if the user requested a read-only review only, present the verified findings and wait for approval before modifying files).
    - **External / Environment Dependency** — e.g., missing signing cert or external service; report clearly, do not fake a fix.
    - **False Positive / Over-Defensive** — discard and note briefly if helpful.
-2. **Fix with zero file overlap when parallelizing**:
+2. **Fix with zero file overlap when edits are authorized**:
    - If confirmed bugs split cleanly between frontend/UI and backend/scripts/config, Antigravity fixes frontend/UI while Codex fixes backend/scripts/config **with strictly disjoint file lists** (or `--worktree`).
    - For small or tightly coupled fixes, fix single-threaded in Antigravity without extra dispatch overhead.
 3. **Ratchet confirmed bugs into mechanical guards**:

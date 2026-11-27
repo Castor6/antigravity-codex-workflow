@@ -1,25 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)"
+ROOT_DIR="$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd -P)"
 WRAPPER="$ROOT_DIR/skills/codex-worker/scripts/run_codex.sh"
+SKILL_FILE="$ROOT_DIR/skills/codex-worker/SKILL.md"
 
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 [[ -z "$TMP_BASE" ]] && TMP_BASE="/"
 TMP_ROOT="$(mktemp -d "${TMP_BASE}/acw-test.XXXXXX")"
-TMP_ROOT="$(CDPATH= cd -- "$TMP_ROOT" && pwd -P)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
+TMP_ROOT="$(CDPATH= cd -P -- "$TMP_ROOT" && pwd -P)"
+trap 'rm -rf -- "$TMP_ROOT"' EXIT
+
+# Keep all default wrapper temp files contained inside TMP_ROOT so the test leaves no leftovers.
+export TMPDIR="$TMP_ROOT"
 
 FAKE_BIN="$TMP_ROOT/bin"
 WORK_REPO="$TMP_ROOT/repo"
 CALLER_DIR="$TMP_ROOT/caller"
 EXTRA_DIR="$TMP_ROOT/extra"
-mkdir -p "$FAKE_BIN" "$WORK_REPO" "$CALLER_DIR" "$EXTRA_DIR"
+SYM_PARENT="$TMP_ROOT/real-parent/nested"
+mkdir -p -- "$FAKE_BIN" "$WORK_REPO" "$CALLER_DIR" "$EXTRA_DIR" "$SYM_PARENT" "$CALLER_DIR/-"
+ln -s "$SYM_PARENT" "$TMP_ROOT/link-nested"
 
 cat >"$FAKE_BIN/codex" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+
+if [[ -n "${MOCK_CODEX_PID_FILE:-}" ]]; then
+  printf '%s\n' "$$" >"$MOCK_CODEX_PID_FILE"
+fi
+if [[ "${MOCK_CODEX_SLEEP:-0}" -gt 0 ]]; then
+  sleep "$MOCK_CODEX_SLEEP"
+fi
 
 OUT_PATH=""
 ARGS_LOG="${MOCK_CODEX_ARGS_FILE:?}"
@@ -157,8 +170,7 @@ assert_adjacent_args() {
 
 echo "Running offline tests for run_codex.sh..."
 
-# 1. exec mode: noise isolation, session_id/tokens extraction (ignoring prompt noise),
-#    relative --out/--log/--add-dir resolution, CDPATH safety, and stdin prompt passing via '-'
+# 1. exec mode: --color never, noise isolation, session_id/tokens extraction, relative & dash-prefixed paths, CDPATH safety
 ARGS_1="$TMP_ROOT/args1.txt"
 STDIN_1="$TMP_ROOT/stdin1.txt"
 OUT_1="$(
@@ -175,8 +187,8 @@ OUT_1="$(
     --worktree \
     --cwd "$WORK_REPO" \
     --add-dir "../extra" \
-    --out "./nested/report.md" \
-    --log "./nested/raw.log" \
+    --out "-out/report.md" \
+    --log "-logs/raw.log" \
     --prompt "--help or - Audit this"
 )"
 ARGS_1_CONTENT="$(cat "$ARGS_1")"
@@ -186,6 +198,7 @@ assert_contains "$OUT_1" "tokens_used: 12,345" "exec extracts last valid numeric
 assert_contains "$OUT_1" "CLEAN REPORT BODY" "exec prints clean -o report"
 assert_not_contains "$OUT_1" "[mcp-noise]" "exec isolates MCP noise out of stdout"
 assert_contains "$ARGS_1_CONTENT" "PWD=$WORK_REPO" "exec runs inside --cwd even with CDPATH=."
+assert_adjacent_args "$ARGS_1" "--color" "never" "exec passes --color never"
 assert_adjacent_args "$ARGS_1" "-m" "gpt-6.2-sol" "exec passes -m gpt-6.2-sol"
 assert_adjacent_args "$ARGS_1" "-c" 'model_reasoning_effort="high"' "exec passes quoted effort"
 assert_contains "$ARGS_1_CONTENT" "ARG=--worktree" "exec passes --worktree"
@@ -193,10 +206,28 @@ assert_adjacent_args "$ARGS_1" "-s" "read-only" "exec passes -s read-only"
 assert_adjacent_args "$ARGS_1" "--add-dir" "$EXTRA_DIR" "exec resolves --add-dir relative to caller"
 assert_line "$ARGS_1_CONTENT" "ARG=-" "exec passes '-' so dash-prefixed prompts are not parsed as flags"
 assert_eq "$(cat "$STDIN_1")" "--help or - Audit this" "dash-prefixed prompt forwarded via stdin"
-assert_eq "$(cat "$CALLER_DIR/nested/report.md")" "CLEAN REPORT BODY" "relative --out resolves against caller dir"
-assert_contains "$(cat "$CALLER_DIR/nested/raw.log")" "[mcp-noise]" "raw log captures isolated noise"
+assert_eq "$(cat "$CALLER_DIR/-out/report.md")" "CLEAN REPORT BODY" "dash-prefixed relative --out resolves cleanly"
+assert_contains "$(cat "$CALLER_DIR/-logs/raw.log")" "[mcp-noise]" "dash-prefixed relative --log resolves cleanly"
 
-# 2. resume mode: explicit --cwd + --sandbox read-only before subcommand, env defaults, stdin prompt
+# 1b. physical --cwd resolution (symlink/.. and directory literally named '-')
+ARGS_1B="$TMP_ROOT/args1b.txt"
+OUT_1B="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_1B" \
+  bash "$WRAPPER" --cwd "$TMP_ROOT/link-nested/.." --prompt "Physical symlink parent"
+)"
+assert_contains "$(cat "$ARGS_1B")" "PWD=$TMP_ROOT/real-parent" "--cwd resolves symlink/.. physically"
+assert_contains "$OUT_1B" "status: ok (exit 0)" "physical symlink --cwd succeeds"
+
+ARGS_1C="$TMP_ROOT/args1c.txt"
+OUT_1C="$(
+  cd "$CALLER_DIR" && \
+  OLDPWD="$WORK_REPO" PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_1C" \
+  bash "$WRAPPER" --cwd "-" --prompt "Dash directory check"
+)"
+assert_contains "$(cat "$ARGS_1C")" "PWD=$CALLER_DIR/-" "--cwd '-' resolves literal directory instead of OLDPWD"
+assert_contains "$OUT_1C" "status: ok (exit 0)" "--cwd '-' succeeds"
+
+# 2. resume mode: requires --session, passes -C/-s before subcommand, env defaults, stdin prompt
 ARGS_2="$TMP_ROOT/args2.txt"
 STDIN_2="$TMP_ROOT/stdin2.txt"
 OUT_2="$(
@@ -207,6 +238,7 @@ OUT_2="$(
 )"
 ARGS_2_CONTENT="$(cat "$ARGS_2")"
 assert_contains "$OUT_2" "mode: resume" "resume mode header"
+assert_adjacent_args "$ARGS_2" "--color" "never" "resume passes --color never"
 assert_adjacent_args "$ARGS_2" "-C" "$WORK_REPO" "resume passes -C before subcommand when --cwd set"
 assert_adjacent_args "$ARGS_2" "-s" "read-only" "resume passes -s read-only when --sandbox set"
 assert_contains "$ARGS_2_CONTENT" "ARG=resume" "resume subcommand"
@@ -214,6 +246,14 @@ assert_adjacent_args "$ARGS_2" "abc-123" "-" "resume passes session id and stdin
 assert_adjacent_args "$ARGS_2" "-m" "gpt-6.2-sol" "env CODEX_WORKER_MODEL applies"
 assert_adjacent_args "$ARGS_2" "-c" 'model_reasoning_effort="medium"' "env CODEX_WORKER_EFFORT applies"
 assert_eq "$(cat "$STDIN_2")" "Trim bloated tests" "stdin prompt forwarded in resume"
+
+# 2b. resume without --session is rejected (prevents silent new-thread fallback)
+set +e
+ERR_NO_SESS="$(PATH="$FAKE_BIN:$PATH" bash "$WRAPPER" --mode resume --cwd "$WORK_REPO" --prompt "Continue" 2>&1)"
+RC_NO_SESS=$?
+set -e
+assert_eq "$RC_NO_SESS" "2" "resume without --session fails fast with exit 2"
+assert_contains "$ERR_NO_SESS" "--session <id> is required" "resume missing-session error is clear"
 
 # 3. resume mode without --cwd omits -C and reports actual workdir from Codex log
 ARGS_2B="$TMP_ROOT/args2b.txt"
@@ -237,6 +277,7 @@ OUT_3="$(
 )"
 ARGS_3_CONTENT="$(cat "$ARGS_3")"
 assert_contains "$OUT_3" "mode: review" "scoped review mode header"
+assert_adjacent_args "$ARGS_3" "--color" "never" "review passes --color never"
 assert_adjacent_args "$ARGS_3" "-s" "read-only" "review enforces -s read-only before subcommand"
 assert_contains "$ARGS_3_CONTENT" "ARG=review" "review subcommand"
 assert_adjacent_args "$ARGS_3" "-c" 'review_model="gpt-6.2-sol"' "review overrides review_model when --model is set"
@@ -273,7 +314,7 @@ set -e
 assert_eq "$RC_CONFLICT" "2" "review rejects combining --review-flag and --prompt"
 assert_contains "$ERR_CONFLICT" "does not allow combining --review-flag" "review conflict prints actionable message"
 
-# 7. failed run does not print stale --out file, and --out == --log is rejected
+# 7. failed run preserves existing --out; --out/--log collisions via direct path, symlink, hardlink, and directory are rejected
 STALE_OUT="$TMP_ROOT/stale.md"
 printf 'STALE PRIOR REPORT\n' >"$STALE_OUT"
 ARGS_4="$TMP_ROOT/args4.txt"
@@ -290,14 +331,28 @@ assert_not_contains "$OUT_4" "STALE PRIOR REPORT" "failed run never prints stale
 assert_contains "$OUT_4" "simulated codex failure" "prints error log tail on failure"
 assert_eq "$(cat "$STALE_OUT")" "STALE PRIOR REPORT" "failed run does not corrupt pre-existing --out"
 
+ln -s "$STALE_OUT" "$TMP_ROOT/sym-log.log"
+ln "$STALE_OUT" "$TMP_ROOT/hard-log.log"
+ln -s "$TMP_ROOT/dangling-target.md" "$TMP_ROOT/dangling-log.log"
+
 set +e
-ERR_SAME="$(
-  PATH="$FAKE_BIN:$PATH" bash "$WRAPPER" --cwd "$WORK_REPO" --out "$TMP_ROOT/same.txt" --log "$TMP_ROOT/same.txt" --prompt "hi" 2>&1
-)"
+ERR_SAME="$(PATH="$FAKE_BIN:$PATH" bash "$WRAPPER" --cwd "$WORK_REPO" --out "$TMP_ROOT/same.txt" --log "$TMP_ROOT/same.txt" --prompt "hi" 2>&1)"
 RC_SAME=$?
+ERR_SYM="$(PATH="$FAKE_BIN:$PATH" bash "$WRAPPER" --cwd "$WORK_REPO" --out "$STALE_OUT" --log "$TMP_ROOT/sym-log.log" --prompt "hi" 2>&1)"
+RC_SYM=$?
+ERR_HARD="$(PATH="$FAKE_BIN:$PATH" bash "$WRAPPER" --cwd "$WORK_REPO" --out "$STALE_OUT" --log "$TMP_ROOT/hard-log.log" --prompt "hi" 2>&1)"
+RC_HARD=$?
+ERR_DANG="$(PATH="$FAKE_BIN:$PATH" bash "$WRAPPER" --cwd "$WORK_REPO" --out "$TMP_ROOT/dangling-target.md" --log "$TMP_ROOT/dangling-log.log" --prompt "hi" 2>&1)"
+RC_DANG=$?
+ERR_DIR="$(PATH="$FAKE_BIN:$PATH" bash "$WRAPPER" --cwd "$WORK_REPO" --out "$WORK_REPO" --prompt "hi" 2>&1)"
+RC_DIR=$?
 set -e
 assert_eq "$RC_SAME" "2" "rejects identical --out and --log"
-assert_contains "$ERR_SAME" "must point to different files" "prints same-file error"
+assert_eq "$RC_SYM" "2" "rejects symlink --log pointing to --out"
+assert_eq "$RC_HARD" "2" "rejects hardlink --log sharing inode with --out"
+assert_eq "$RC_DANG" "2" "rejects dangling symlink --log pointing to --out"
+assert_eq "$RC_DIR" "2" "rejects directory path passed to --out"
+assert_eq "$(cat "$STALE_OUT")" "STALE PRIOR REPORT" "collision checks do not truncate existing --out"
 
 # 8. relative TMPDIR resolves cleanly when --cwd differs
 ARGS_TMP="$TMP_ROOT/args_tmp.txt"
@@ -308,7 +363,33 @@ OUT_TMP="$(
 )"
 assert_contains "$OUT_TMP" "CLEAN REPORT BODY" "relative TMPDIR still captures -o report across --cwd"
 
-# 9. argument validation: invalid --effort, --sandbox, --worktree in review, duplicate --review-flag
+# 9. SIGTERM sent to wrapper PID terminates child codex process cleanly
+PID_FILE="$TMP_ROOT/child.pid"
+ARGS_SIG="$TMP_ROOT/args_sig.txt"
+PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_SIG" MOCK_CODEX_PID_FILE="$PID_FILE" MOCK_CODEX_SLEEP=30 \
+  bash "$WRAPPER" --cwd "$WORK_REPO" --prompt "Long task" >/dev/null 2>&1 &
+WRAP_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [[ -s "$PID_FILE" ]] && break
+  sleep 0.1
+done
+CHILD_PID_CAPTURED="$(cat "$PID_FILE" 2>/dev/null || true)"
+kill -TERM "$WRAP_PID" 2>/dev/null || true
+set +e
+wait "$WRAP_PID" 2>/dev/null
+RC_SIG=$?
+set -e
+sleep 0.1
+if [[ -n "$CHILD_PID_CAPTURED" ]] && ! kill -0 "$CHILD_PID_CAPTURED" 2>/dev/null; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: SIGTERM to wrapper left child codex alive (pid=$CHILD_PID_CAPTURED)" >&2
+  kill -9 "$CHILD_PID_CAPTURED" 2>/dev/null || true
+  FAIL=$((FAIL + 1))
+fi
+assert_eq "$RC_SIG" "143" "wrapper exits 143 on SIGTERM"
+
+# 10. argument validation: invalid --effort, --sandbox, --worktree in review, duplicate --review-flag
 set +e
 ERR_EFFORT="$(PATH="$FAKE_BIN:$PATH" bash "$WRAPPER" --cwd "$WORK_REPO" --effort turbo --prompt "hi" 2>&1)"
 RC_EFFORT=$?
@@ -328,6 +409,26 @@ assert_contains "$ERR_SANDBOX" "unsupported --sandbox" "prints sandbox error mes
 assert_eq "$RC_WT" "2" "rejects --worktree outside exec mode"
 assert_eq "$RC_DUP" "2" "rejects duplicate --review-flag"
 assert_eq "$RC_BADBASE" "2" "rejects flag-like value for --base"
+
+# 11. Agent Skills spec guard: SKILL.md frontmatter description must be <= 1024 characters
+DESC_LEN="$(awk '
+  /^---$/ { fm++; next }
+  fm == 1 && /^description:/ { in_desc = 1; next }
+  fm == 1 && in_desc && /^[[:space:]]/ {
+    sub(/^[[:space:]]+/, "")
+    if (desc != "") desc = desc " "
+    desc = desc $0
+    next
+  }
+  fm == 1 && in_desc { in_desc = 0 }
+  END { print length(desc) }
+' "$SKILL_FILE")"
+if [[ "$DESC_LEN" -gt 0 && "$DESC_LEN" -le 1024 ]]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: SKILL.md description length ($DESC_LEN) must be between 1 and 1024 chars" >&2
+  FAIL=$((FAIL + 1))
+fi
 
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ $FAIL -ne 0 ]]; then

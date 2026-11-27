@@ -23,7 +23,7 @@
 把下面这句话直接发给 **Antigravity**：
 
 ```text
-请帮我安装 https://github.com/jevonhou/antigravity-codex-workflow 里的 codex-worker Skill：克隆到本地合适目录，将 skills/codex-worker 软链到 ~/.gemini/config/skills/codex-worker，最后运行一次 bash tests/run_codex.test.sh 确认零噪音封装脚本正常工作。
+请帮我安装 https://github.com/jevonhou/antigravity-codex-workflow 里的 codex-worker Skill：克隆到本地合适目录，先运行 bash tests/run_codex.test.sh 确认零噪音封装脚本自测通过，再将 skills/codex-worker 软链到 ~/.gemini/config/skills/codex-worker（如果该路径已存在实体目录而非软链，先停下来询问我再决定是否替换）。
 ```
 
 ### 装完怎么用？（不用背参数，像平时聊天一样说人话就行）
@@ -39,18 +39,19 @@
 <summary>进阶用户：手动命令行安装</summary>
 
 ```bash
-git clone https://github.com/jevonhou/antigravity-codex-workflow.git
-cd antigravity-codex-workflow
+git clone https://github.com/jevonhou/antigravity-codex-workflow.git && cd antigravity-codex-workflow
 
-# 运行零 Token 离线自测，验证封装脚本与日志隔离逻辑
-bash tests/run_codex.test.sh
-
-# Google Antigravity 全局安装（可重复执行，避免在目录内生成嵌套软链）
-mkdir -p ~/.gemini/config/skills
-if [ -L ~/.gemini/config/skills/codex-worker ]; then
-  rm ~/.gemini/config/skills/codex-worker
-fi
-ln -s "$(pwd)/skills/codex-worker" ~/.gemini/config/skills/codex-worker
+# 先运行零 Token 离线自测；自测未通过则中止安装
+bash tests/run_codex.test.sh && {
+  mkdir -p ~/.gemini/config/skills
+  TARGET=~/.gemini/config/skills/codex-worker
+  if [ -e "$TARGET" ] && [ ! -L "$TARGET" ]; then
+    echo "目标路径已存在实体目录 $TARGET，请先手动备份或移走后再建软链。" >&2
+    exit 1
+  fi
+  rm -f "$TARGET"
+  ln -s "$(pwd)/skills/codex-worker" "$TARGET"
+}
 
 # 或单项目级安装（随仓库共享）
 mkdir -p /path/to/your-repo/.agents/skills
@@ -89,14 +90,13 @@ cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 
 ## 封装脚本独立用法
 
-`run_codex.sh` 也可以直接在终端或自动化脚本中独立调用：
+`run_codex.sh` 也可以直接在终端或自动化脚本中独立调用（默认省略 `--model` 以沿用 `$CODEX_WORKER_MODEL` 或本地 `~/.codex/config.toml` 配置；仅在确认账户支持目标型号时再显式传入 `--model`）：
 
 ```bash
 # 只读双盲架构规划
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
   --sandbox read-only \
-  --model gpt-6.2-sol \
   --effort high \
   --cwd /path/to/repo \
   --prompt "Perform a read-only architecture and failure-mode analysis..."
@@ -106,7 +106,6 @@ skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
   --sandbox workspace-write \
   --worktree \
-  --model gpt-6.2-sol \
   --effort high \
   --cwd /path/to/repo \
   --prompt "Implement backend/ under the agreed contract..."
@@ -114,7 +113,6 @@ skills/codex-worker/scripts/run_codex.sh \
 # 内置范围只读 L2 审查（支持 --uncommitted / --base main / --commit <sha>，不传 --prompt）
 skills/codex-worker/scripts/run_codex.sh \
   --mode review \
-  --model gpt-6.2-sol \
   --effort xhigh \
   --cwd /path/to/repo \
   --review-flag --uncommitted
@@ -123,12 +121,11 @@ skills/codex-worker/scripts/run_codex.sh \
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
   --sandbox read-only \
-  --model gpt-6.2-sol \
   --effort xhigh \
   --cwd /path/to/repo \
   --prompt "Audit uncommitted changes for real reproducible bugs, contract drift, and race conditions."
 
-# 按 session_id 续跑，裁剪冗余防御代码或低价值测试
+# 按 session_id 续跑（必须传 --session，防止无匹配会话时静默新开线程）
 skills/codex-worker/scripts/run_codex.sh \
   --mode resume \
   --session "<session_id>" \
