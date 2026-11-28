@@ -57,9 +57,9 @@ Always pass `--effort` explicitly. Default commands omit `--model` so `$CODEX_WO
 | Task / Review Tier | Model Tier | `--effort` | Authorization & Rationale |
 | :--- | :--- | :--- | :--- |
 | **Targeted fixes, `resume` diff-trimming, `imagegen`** | Workhorse (default) | `medium` | Fast, economical, and focused |
-| **Standard backend features, blind planning & L1 routine review** | Workhorse (default) | `high` | Strong rigor without over-engineering |
-| **Hard architecture / concurrency, complex blind planning & L2 cross-module review** | Workhorse (default) | `xhigh` | Primary deep-audit tier for multi-file closeout |
-| **High-risk L2 review** (auth, data migrations, billing, build/release/signing scripts, large refactors) | Workhorse (default) | `max` | Direct escalation allowed; high audit yield at much lower cost than Frontier |
+| **Standard backend features & L1 routine review** | Workhorse (default) | `high` | Strong rigor without over-engineering |
+| **Blind planning (default), 1-round critique, hard architecture/concurrency & L2 cross-module review** | Workhorse (default) | `xhigh` | High-leverage default for parallel blind design and multi-file closeout |
+| **High-risk blind planning & L2 review** (irreversible schema/migrations, auth/permissions, billing, distributed sync, release/signing scripts, large refactors) | Workhorse (default) | `max` | Direct escalation allowed where supported; high yield at much lower cost than Frontier |
 | **L3 final-gate audit** (high-stakes release, major merge, unsolved RCA after L2) | Frontier (explicit `--model`) | `max` | **Requires explicit user approval** (or explicit user model request); never auto-trigger |
 
 ## Quick Wrapper Usage
@@ -67,11 +67,11 @@ Always pass `--effort` explicitly. Default commands omit `--model` so `$CODEX_WO
 Replace `<skill_dir>` with this skill's directory (e.g. `~/.gemini/config/skills/codex-worker`). Omit `--model` by default to inherit `$CODEX_WORKER_MODEL` or `~/.codex/config.toml` (pass `--model <name>` only when intentionally overriding):
 
 ```bash
-# 0. Blind independent planning (read-only; pass raw user goal, never Antigravity's draft)
+# 0. Blind independent planning (read-only; default xhigh, escalate to max for irreversible core migrations/auth/sync)
 <skill_dir>/scripts/run_codex.sh \
   --mode exec \
   --sandbox read-only \
-  --effort high \
+  --effort xhigh \
   --cwd /path/to/repo \
   --prompt "..."
 

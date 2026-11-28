@@ -82,8 +82,8 @@ Always pass `--effort` explicitly (`codex` defaults to `low` otherwise). Model p
 | Tier | Recommended Model | `--effort` | Typical Use & Policy |
 | :--- | :--- | :--- | :--- |
 | **Fast / Trim** | Workhorse (`gpt-6.2-sol`) | `medium` | Targeted follow-ups, `resume` diff-trimming, batched `imagegen` |
-| **Standard / L1** | Workhorse (`gpt-6.2-sol`) | `high` | Standard backend features, blind architecture planning, L1 routine review |
-| **Deep / L2** | Workhorse (`gpt-6.2-sol`) | `xhigh` / `max` | Concurrency/migrations, cross-module closeout (`xhigh`), high-risk auth/billing/release scripts (`max`) |
+| **Standard / L1** | Workhorse (`gpt-6.2-sol`) | `high` | Standard backend features, L1 routine review |
+| **Deep / Blind Plan / L2** | Workhorse (`gpt-6.2-sol`) | `xhigh` / `max` | Blind architecture planning & 1-round critique (`xhigh` default; `max` for irreversible migrations/auth/sync), concurrency, cross-module closeout (`xhigh`), high-risk auth/billing/release scripts (`max`) |
 | **Final Gate / L3** | Frontier (`gpt-6.2-astra`) | `max` | High-stakes release audit or unsolved RCA — **explicit user approval required, never auto-triggered** |
 
 ---
@@ -93,11 +93,11 @@ Always pass `--effort` explicitly (`codex` defaults to `low` otherwise). Model p
 You can also invoke `run_codex.sh` directly from your terminal or scripts (omit `--model` to inherit `$CODEX_WORKER_MODEL` or `~/.codex/config.toml`; pass `--model <name>` only when intentionally overriding for a model enabled on your account):
 
 ```bash
-# Blind read-only architectural pass
+# Blind read-only architectural pass (default xhigh; escalate to max for irreversible core migrations/auth/sync)
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
   --sandbox read-only \
-  --effort high \
+  --effort xhigh \
   --cwd /path/to/repo \
   --prompt "Perform a read-only architecture and failure-mode analysis..."
 

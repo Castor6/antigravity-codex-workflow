@@ -17,13 +17,13 @@ Use Codex as an independent second architectural brain **before** writing code o
 
 ## 3. Command & Prompt Template
 
-Use your Workhorse model (omit `--model` to inherit `$CODEX_WORKER_MODEL` or `~/.codex/config.toml`, or pass `--model gpt-6.2-sol` if enabled on your account) with `--effort high` for standard major designs, or `--effort xhigh` for complex concurrency, migrations, or system-wide refactors:
+Use your Workhorse model (omit `--model` to inherit `$CODEX_WORKER_MODEL` or `~/.codex/config.toml`, or pass `--model gpt-6.2-sol` if enabled on your account) with **`--effort xhigh` by default** — because blind planning only triggers on high-leverage designs and runs in parallel with Antigravity. Escalate to **`--effort max`** (where supported by your model) for irreversible high-stakes foundations such as core DB schemas/live data migrations, auth/security boundaries, distributed sync protocols, or system-wide rewrites:
 
 ```bash
 <skill_dir>/scripts/run_codex.sh \
   --mode exec \
   --sandbox read-only \
-  --effort high \
+  --effort xhigh \
   --cwd /path/to/repo \
   --prompt "..."
 ```
@@ -50,7 +50,7 @@ OUTPUT REQUIREMENTS (concise, high-signal):
 
 Skip this step if both blind plans largely agree. Trigger it **only** when the two plans show a material structural disagreement or the decision is hard to reverse (core schema, sync protocol, major infra lock-in):
 
-1. Reuse Codex's existing planning session with read-only locked (`--mode resume --session <session_id> --sandbox read-only --effort high`) and pass Antigravity's independent plan, asking Codex strictly to **attack its flaws, hidden failure modes, and missed edge cases** (no polite agreement).
+1. Reuse Codex's existing planning session with read-only locked (`--mode resume --session <session_id> --sandbox read-only --effort xhigh`) and pass Antigravity's independent plan, asking Codex strictly to **attack its flaws, hidden failure modes, and missed edge cases** (no polite agreement).
 2. In parallel, Antigravity critiques Codex's plan against real codebase facts, product/UX fit, and over-engineering risk.
 3. **Hard cap: max 1 critique round.** Never spiral into multi-round debates; synthesize immediately and let the user decide any remaining trade-off.
 

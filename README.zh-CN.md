@@ -82,8 +82,8 @@ cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 | 任务 / 审查档位 | 推荐模型档 | `--effort` | 适用场景与授权边界 |
 | :--- | :--- | :--- | :--- |
 | **轻量 / 裁剪 / 出图** | 主力档（`gpt-6.2-sol`） | `medium` | 小幅返修、`resume` 裁剪臃肿测试、批量 `imagegen` |
-| **常规开发 / L1 审查** | 主力档（`gpt-6.2-sol`） | `high` | 标准后端接口、双盲架构规划、单模块 L1 审查 |
-| **深度开发 / L2 审查** | 主力档（`gpt-6.2-sol`） | `xhigh` / `max` | 并发/迁移难题、跨模块收口审查（`xhigh`）、鉴权/资金/发版脚本高风险审查（`max`） |
+| **常规开发 / L1 审查** | 主力档（`gpt-6.2-sol`） | `high` | 标准后端接口、单模块 L1 审查 |
+| **双盲规划 / 深度开发 / L2** | 主力档（`gpt-6.2-sol`） | `xhigh` / `max` | 双盲架构规划与 1 轮互批（默认 `xhigh`，不可逆核心迁移/鉴权/同步升 `max`）、并发难题、跨模块收口（`xhigh`）、鉴权/资金/发版脚本高风险审查（`max`） |
 | **终审门禁 / L3 审查** | 旗舰档（`gpt-6.2-astra`） | `max` | 关键发版终审或 L2 未定位的疑难故障——**必须先获用户明确授权，绝不自动触发** |
 
 ---
@@ -93,11 +93,11 @@ cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 `run_codex.sh` 也可以直接在终端或自动化脚本中独立调用（默认省略 `--model` 以沿用 `$CODEX_WORKER_MODEL` 或本地 `~/.codex/config.toml` 配置；仅在确认账户支持目标型号时再显式传入 `--model`）：
 
 ```bash
-# 只读双盲架构规划
+# 只读双盲架构规划（默认 xhigh；不可逆核心迁移/鉴权/同步架构升 max）
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
   --sandbox read-only \
-  --effort high \
+  --effort xhigh \
   --cwd /path/to/repo \
   --prompt "Perform a read-only architecture and failure-mode analysis..."
 
