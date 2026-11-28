@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-en-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./assets/hero-en-light.svg" />
-    <img alt="antigravity-codex-workflow: High-signal dual-agent engineering skill for Google Antigravity and OpenAI Codex CLI" src="./assets/hero-en-light.svg" width="100%" />
+    <img alt="antigravity-codex-workflow: Focused dual-tool Agent Skill for Google Antigravity and OpenAI Codex CLI" src="./assets/hero-en-light.svg" width="100%" />
   </picture>
 </p>
 
@@ -10,30 +10,40 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-**A focused, zero-injection Agent Skill that turns Google Antigravity (Gemini) + OpenAI Codex CLI into a disciplined dual-agent engineering workflow.**
+**A focused Agent Skill for people who use both Google Antigravity (Gemini) and OpenAI Codex CLI — so the two tools actually complement each other instead of getting in each other's way.**
 
-This is **not** a bloated, generic multi-agent framework. It is laser-focused on getting the highest engineering signal out of pairing **Antigravity** (product sense, architecture ownership, frontend/UI craft, visual QA) with **Codex CLI** (systems rigor, failure-mode hunting, backend/pure-logic execution, tiered code review, and unified raster `imagegen`) — with zero always-on context injection, zero MCP daemons, and zero external dependencies.
+If you use both tools day to day, you already know the pairing makes sense: Gemini is great at product feel, UI, and visual polish; Codex is great at backend rigor and catching bugs. Yet calling raw `codex exec` from Antigravity quickly runs into four familiar headaches:
+1. **Noisy logs**: MCP and hook startup spam floods Antigravity's context window on every call.
+2. **Polite agreement**: Show Codex your draft plan first and it anchors on it instead of surfacing real structural flaws.
+3. **Defensive bloat & bad delegation**: Left unchecked, Codex pads internal helpers with redundant null-checks and mock-heavy tests — or you waste more time prompting and reviewing a 20-line edit than just making it locally.
+4. **Runaway reviews & quota surprises**: Code reviews either spiral into endless nitpick loops or silently burn your most expensive frontier model.
+
+This repo is **not** a heavy multi-agent framework and injects **nothing** into global rules or background daemons. It packages one on-demand `SKILL.md` and a zero-dependency Bash wrapper to solve those exact friction points cleanly.
 
 ---
 
 ## Quick Start (10 Seconds, No Commands Needed)
 
-**Prerequisites**: [Google Antigravity](https://antigravity.google/) + locally installed and signed-in [OpenAI Codex CLI](https://github.com/openai/codex) (`codex --version`).
+**Prerequisites**: [Google Antigravity](https://antigravity.google/) + a locally installed and signed-in [OpenAI Codex CLI](https://github.com/openai/codex) (`codex --version`).
 
-Just copy this sentence and send it to **Antigravity**:
+Just send this one sentence to **Antigravity**:
 
 ```text
-Please install the codex-worker skill from https://github.com/jevonhou/antigravity-codex-workflow: clone the repo to a clean local directory, run `bash tests/run_codex.test.sh` first to verify the zero-noise wrapper passes, and then link skills/codex-worker into ~/.gemini/config/skills/codex-worker (if a non-symlink directory already exists there, stop and ask me before replacing it).
+Please install the codex-worker skill from https://github.com/jevonhou/antigravity-codex-workflow: clone it to a clean local directory, run `bash tests/run_codex.test.sh` first to confirm the wrapper passes, then link skills/codex-worker into ~/.gemini/config/skills/codex-worker (if a non-symlink directory already exists there, stop and ask me first).
 ```
 
-### How to Use After Installing (Just Talk Naturally)
+### How to Use It (You Don't Even Need to Mention "Codex")
 
-Because the skill loads purely on demand from its `SKILL.md` triggers, you never need to paste global rules or memorize flags — just talk naturally:
+No need to memorize terms like "anti-bloat guardrails" or "L2 audit", and no need to keep reminding Antigravity to call Codex or assign frontend vs backend. Once installed, just talk normally — Antigravity automatically decides when to involve Codex and when to handle small work locally (while staying cleanly composable with refactoring or UX skills like [`coding-to-craft`](https://github.com/jevonhou/coding-to-craft)):
 
-- **Blind second opinion before a big design**: *"Before we code this sync engine, have Codex run a blind independent architecture plan in parallel with yours — don't show it your draft first."*
-- **Clean frontend / backend split**: *"Lock down the API contract, you build the React UI, and delegate the backend service to Codex with anti-bloat guardrails."*
-- **Tiered independent code review**: *"We just finished a cross-module refactor — run a read-only Codex L2 review, verify every finding against the source, and fix only real bugs."*
-- **Unified raster assets**: *"Generate our hero artwork and 3 feature illustrations in one batched Codex imagegen run, save them to `public/images/`, and inspect them before wiring them up."*
+- **Unsure about a new design**: *"I want to add offline sync, not sure on the best architecture yet — let's plan before coding."*
+  *(Automatically runs a blind parallel Codex pass without showing Antigravity's draft, caps cross-critique at 1 round, and merges verified trade-offs for you.)*
+- **Ask for a real feature**: *"Add subscription billing and invoice history to the app."*
+  *(No need to mention frontend/backend: Antigravity locks the contract and owns all UI/visuals, delegates the independent backend with anti-bloat guardrails — or skips dispatch if it's just a small edit.)*
+- **Pre-commit sanity check**: *"Just finished a big batch of changes — check carefully for real bugs before we commit."*
+  *(Automatically picks the right L0–L3 tier, enforces read-only review, verifies every finding against source code, and caps reviews at 2 rounds.)*
+- **Need page illustrations**: *"The landing page still needs a few hero and feature illustrations — generate and wire them in."*
+  *(Antigravity sets art direction, ratios, and negative space, batches all raster assets in one Codex `imagegen` call, and inspects them before wiring up — falling back cleanly if unavailable or if you prefer the native generator.)*
 
 <details>
 <summary>Manual CLI installation (for advanced users)</summary>
@@ -62,29 +72,29 @@ cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 
 ---
 
-## The 6 Core Mechanisms
+## The 6 Guardrails Handled Under the Hood
 
-| # | Mechanism | What Problem It Solves | Reference |
+| # | Mechanism | What Headache It Eliminates | Reference |
 | :-: | :--- | :--- | :--- |
-| **01** | **Zero-Noise Wrapper (`run_codex.sh`)** | Isolates noisy MCP/hook logs out of Antigravity's context, prints only the `-o` final report, extracts `session_id` & `tokens_used` for `resume`, and supports `--worktree` edit isolation. | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) |
-| **02** | **Blind Planning + Max 1-Round Critique** | Passes **only** verbatim user requirements + repo paths (never Antigravity's draft) so Codex surfaces real failure modes instead of anchoring. Runs at most 1 cross-critique round only on real structural divergence. | [`plan.md`](./skills/codex-worker/references/plan.md) |
-| **03** | **Role Split + Small-Task Threshold** | Antigravity owns contracts, all frontend/UI/visuals, and diff gatekeeping; Codex owns contract-locked backend & UI-free pure logic. Small or tightly coupled edits stay directly in Antigravity so dispatch overhead never exceeds the fix. | [`backend.md`](./skills/codex-worker/references/backend.md) |
-| **04** | **Anti-Over-Defense & Test Budget** | Enforces single-boundary input validation, zero speculative abstractions, and proportional high-signal tests (`smoke-only` vs `high-signal`), backed by mandatory `git diff --stat` gatekeeping and `resume` trim passes. | [`backend.md`](./skills/codex-worker/references/backend.md) |
-| **05** | **L0–L3 Tiered Review + 2-Round Breaker** | Matches review effort to real risk (`L0 Skip`, `L1 high`, `L2 xhigh/max`, approval-gated `L3 Frontier max`), verifies every finding in source before fixing, ratchets real bugs into mechanical guards, and hard-caps reviews at 2 rounds. | [`review.md`](./skills/codex-worker/references/review.md) |
-| **06** | **Unified Raster `imagegen` Delegation** | Keeps art direction, aspect ratios, and negative space in Antigravity while routing all raster generation/editing in batches through Codex `imagegen` — verified with `file` and visual inspection before integration. | [`imagegen.md`](./skills/codex-worker/references/imagegen.md) |
+| **01** | **Zero-Noise Wrapper (`run_codex.sh`)** | Keeps MCP/hook log spam out of context, prints only the clean `-o` report, extracts `session_id` & `tokens_used` for `resume`, supports `--worktree` isolation, and cleans up child processes on cancel. | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) |
+| **02** | **Blind Planning + Max 1-Round Critique** | Sends **only** your raw goal + repo pointers (never Antigravity's draft) so Codex challenges assumptions instead of agreeing. Runs at most 1 critique round only on real structural disagreement. | [`plan.md`](./skills/codex-worker/references/plan.md) |
+| **03** | **Role Split + Small-Task Threshold** | Antigravity owns overall plan, API contracts, all UI/visuals, and diff review; Codex owns contract-locked backend & UI-free pure logic. Small or tightly coupled edits stay local so dispatch never costs more than the edit. | [`backend.md`](./skills/codex-worker/references/backend.md) |
+| **04** | **Anti-Over-Defense & Test Budget** | Enforces single-boundary validation, zero speculative abstractions, and proportional high-signal tests (`smoke-only` vs `high-signal`), backed by mandatory `git diff --stat` checks and `resume` trim passes. | [`backend.md`](./skills/codex-worker/references/backend.md) |
+| **05** | **L0–L3 Tiered Review + 2-Round Breaker** | Skips trivial diffs (`L0`), scales effort to real risk (`L1 high`, `L2 xhigh/max`), always asks before using Frontier `L3`, verifies every finding in source first, and hard-caps reviews at 2 rounds. | [`review.md`](./skills/codex-worker/references/review.md) |
+| **06** | **Unified Batched `imagegen`** | Keeps visual direction, aspect ratios, and text negative space in Antigravity while batching raster creation through Codex `imagegen` and inspecting every asset before using it in code. | [`imagegen.md`](./skills/codex-worker/references/imagegen.md) |
 
 ---
 
 ## Model Tiers & Quota Discipline
 
-Always pass `--effort` explicitly (`codex` defaults to `low` otherwise). Model presets reflect current OpenAI Codex CLI recommendations and can be overridden anytime via `--model`, `CODEX_WORKER_MODEL`, or omitted to inherit your `~/.codex/config.toml` default:
+Every call passes `--effort` explicitly (`codex` defaults to `low` otherwise). Default commands **omit `--model`** so `$CODEX_WORKER_MODEL` or your `~/.codex/config.toml` applies cleanly across any Codex plan:
 
 | Tier | Recommended Model | `--effort` | Typical Use & Policy |
 | :--- | :--- | :--- | :--- |
-| **Fast / Trim** | Workhorse (`gpt-6.2-sol`) | `medium` | Targeted follow-ups, `resume` diff-trimming, batched `imagegen` |
-| **Standard / L1** | Workhorse (`gpt-6.2-sol`) | `high` | Standard backend features, L1 routine review |
-| **Deep / Blind Plan / L2** | Workhorse (`gpt-6.2-sol`) | `xhigh` / `max` | Blind architecture planning & 1-round critique (`xhigh` default; `max` for irreversible migrations/auth/sync), concurrency, cross-module closeout (`xhigh`), high-risk auth/billing/release scripts (`max`) |
-| **Final Gate / L3** | Frontier (`gpt-6.2-astra`) | `max` | High-stakes release audit or unsolved RCA — **explicit user approval required, never auto-triggered** |
+| **Fast / Trim** | Workhorse (e.g. `gpt-6.2-sol`) | `medium` | Targeted follow-ups, `resume` diff-trimming, batched `imagegen` |
+| **Standard / L1** | Workhorse (e.g. `gpt-6.2-sol`) | `high` | Standard backend features, L1 routine review |
+| **Deep / Blind Plan / L2** | Workhorse (e.g. `gpt-6.2-sol`) | `xhigh` / `max` | Blind architecture planning & 1-round critique (`xhigh` default; `max` for irreversible migrations/auth/sync), concurrency, cross-module closeout (`xhigh`), high-risk auth/billing/release scripts (`max`) |
+| **Final Gate / L3** | Frontier (e.g. `gpt-6.2-astra`) | `max` | High-stakes release audit or unsolved RCA — **explicit user approval required, never auto-triggered** |
 
 ---
 

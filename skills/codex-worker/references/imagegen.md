@@ -1,6 +1,6 @@
 # Unified Raster Image Generation (`imagegen`)
 
-When using this workflow's unified raster pipeline, Antigravity owns all visual direction (style, composition, aspect ratio, color palette, and typography negative space) and routes raster image generation and editing (single or batch) through Codex's built-in `imagegen` tool instead of mixing generators. Respect the user's explicit request if they ask for Antigravity's native generator, or fall back gracefully if their Codex account does not enable `imagegen`.
+Antigravity owns all visual direction (style, composition, aspect ratio, color palette, and typography negative space) and automatically routes raster image generation and editing (single or batch) through Codex's built-in `imagegen` tool instead of mixing generators. Respect the user's explicit request if they ask for Antigravity's native generator, and fall back gracefully if `codex` or `imagegen` is unavailable on their account.
 
 Centralizing raster creation in Codex keeps visual quality consistent across a project, lets you batch multiple assets in a single run, and places outputs straight into target project asset paths.
 

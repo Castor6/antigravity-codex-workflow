@@ -1,22 +1,24 @@
 ---
 name: codex-worker
 description: >-
-  Pair Google Antigravity (Gemini) with local OpenAI Codex CLI (`codex exec`) for
-  zero-injection dual-agent engineering. Trigger when the user wants Codex as a
-  co-planner, backend worker, independent reviewer, or unified raster imagegen engine:
-  (1) blind read-only architecture planning and max 1-round cross-critique ("双盲规划",
-      "让 Codex 独立出方案", "second opinion on architecture");
-  (2) contract-locked backend or UI-free pure-logic delegation with anti-bloat guardrails
-      ("让 Codex 写后端", "前后端分工", "delegate backend to codex");
-  (3) L0-L3 tiered read-only code review with a 2-round cap ("让 Codex 审查代码",
-      "独立 review", "codex code review"); or
-  (4) batched raster image generation/editing via Codex `imagegen` ("用 Codex 生图/批量出图",
-      "generate raster images with codex").
+  Automatically pair Google Antigravity (Gemini) with local OpenAI Codex CLI (`codex exec`)
+  without requiring the user to mention "Codex" or inject global rules. Complements (never
+  replaces) refactoring or UX skills. Trigger automatically when:
+  (1) designing a major new architecture, schema, or hard technical trade-off ("方案拿不准，先别写代码",
+      "not sure on the architecture yet") -> blind read-only planning + max 1-round critique;
+  (2) building a feature that includes substantial backend, API, DB, or UI-free pure logic
+      ("加上会员订阅和账单管理", "add subscription billing") -> automatic FE/BE split + anti-bloat guardrails;
+  (3) finishing non-trivial multi-file edits before commit/ship ("提交前查查有没有坑",
+      "check for real bugs before commit") -> L0-L3 read-only review (cap 2); or
+  (4) creating real raster page artwork/illustrations ("首页还差几张配图", "need hero illustrations")
+      -> batched Codex `imagegen` (fallback cleanly if unavailable or user prefers native).
 ---
 
 # Codex Worker (Antigravity × Codex CLI)
 
 Coordinate **Antigravity (Gemini)** and **OpenAI Codex CLI** with explicit role ownership, a zero-noise wrapper script, anti-bloat guardrails, and strict diff gatekeeping — with zero always-on rules or daemon injection.
+
+> **Composable by design**: This skill only coordinates **Antigravity ↔ Codex delegation**. It does not hijack refactoring, UX polish, or preflight skills (such as `craft-architecture` or `craft-ux-motion`); when another skill owns the refactoring/QA playbook, `codex-worker` layers cleanly underneath for blind second-opinion planning, backend execution, or independent diff review.
 
 > **Wrapper path convention**: Invoke `scripts/run_codex.sh` relative to this skill's installed directory (typically `~/.gemini/config/skills/codex-worker/scripts/run_codex.sh` for global Antigravity installs, or `.agents/skills/codex-worker/scripts/run_codex.sh` for project-local installs).
 
@@ -45,7 +47,7 @@ Load only the reference file needed for the active task:
 - **Blind independent planning (major architecture / schema / refactor)**: Read [plan.md](./references/plan.md). Pass ONLY the user's verbatim goal + repo pointers (zero Antigravity draft), run read-only in parallel, run at most **1 cross-critique round** only on material structural divergence, then verify assumptions and merge into one clear proposal.
 - **Backend / pure-logic implementation, refactoring, or tough RCA**: Read [backend.md](./references/backend.md). Check the dispatch threshold first (keep small or tightly coupled edits directly in Antigravity); lock the contract, dispatch with anti-bloat + test-budget guardrails, then audit `git diff`.
 - **Independent code review**: Read [review.md](./references/review.md). Follow the L0–L3 tier matrix, apply strict Blocker vs Advisory rules and the **2-round circuit breaker**, verify every finding in source, and only edit files when fixes are authorized (with zero file overlap and mechanical guards).
-- **Unified raster image generation / editing**: Read [imagegen.md](./references/imagegen.md). When delegating raster artwork through this workflow, Antigravity owns art direction, aspect ratio, and layout negative space while routing single or batched raster assets to Codex (`imagegen`). Do not hijack requests where the user explicitly asks for Antigravity's native generator or lacks Codex `imagegen` access.
+- **Unified raster image generation / editing**: Read [imagegen.md](./references/imagegen.md). Antigravity owns art direction, aspect ratio, and layout negative space while automatically routing single or batched raster assets through Codex (`imagegen`). Respect explicit requests to use Antigravity's native generator, and fall back gracefully if `codex` or `imagegen` is unavailable on the user's account.
 
 ## Model & Reasoning Effort Policy (`--model`, `--effort`)
 
