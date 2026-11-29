@@ -84,11 +84,12 @@ Replace `<skill_dir>` with this skill's directory (e.g. `~/.gemini/config/skills
   --sandbox workspace-write \
   --prompt "..."
 
-# 2. Resume previous session (requires --session; omit --cwd to keep the session's original cwd/worktree.
-#    If Round 1 used --worktree and you pass --cwd, pass the worktree path printed as `cwd:` in Round 1 — never the main repo path)
+# 2. Resume previous session (requires --session; pass the exact `cwd:` printed in Round 1 —
+#    if Round 1 used --worktree, pass that worktree path, never the main repo path)
 <skill_dir>/scripts/run_codex.sh \
   --mode resume \
   --session "<session_id>" \
+  --cwd "<cwd_from_round_1>" \
   --effort medium \
   --prompt "Keep the core implementation, remove redundant internal null-checks and mock-heavy tests in ..."
 

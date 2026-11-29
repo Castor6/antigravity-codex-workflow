@@ -59,5 +59,5 @@ After `run_codex.sh` returns:
    - Repeated `if x is None` / `try/except Exception` wrappers inside internal helpers
 3. **Act on bloat immediately**:
    - Small excess: trim directly before integrating.
-   - Substantial excess or contract drift: call `<skill_dir>/scripts/run_codex.sh --mode resume --session <session_id> --effort medium` with exact instructions on what to strip or align (omit `--cwd` to stay in the session's original directory/worktree; if Round 1 used `--worktree` and you pass `--cwd` explicitly, pass the worktree path printed as `cwd:` in Round 1 — never the main repo path).
+   - Substantial excess or contract drift: call `<skill_dir>/scripts/run_codex.sh --mode resume --session <session_id> --cwd "<cwd_from_round_1>" --effort medium` with exact instructions on what to strip or align (pass the exact `cwd:` printed in Round 1 — i.e., the created worktree path if `--worktree` was used, never the main repo path).
 4. Run the real backend + frontend integration check yourself before reporting completion to the user.
