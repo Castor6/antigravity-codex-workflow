@@ -20,6 +20,8 @@ PROMPT_SET=0
 ADD_DIRS=()
 CLEANUP_FILES=()
 CHILD_PID=""
+LOG_READY=0
+TERMINATING=0
 
 cleanup() {
   if [[ ${#CLEANUP_FILES[@]} -gt 0 ]]; then
@@ -27,8 +29,71 @@ cleanup() {
   fi
 }
 
+emit_report() {
+  local status_label="$1"
+  local exit_code="$2"
+  local extracted_session=""
+  local extracted_workdir=""
+  local tokens_used=""
+  local report_cwd="${CWD:-$(pwd -P)}"
+  local git_dirty=""
+
+  if [[ "$LOG_READY" -eq 1 && -f "$LOG_FILE" ]]; then
+    extracted_session="$(grep -m1 '^session id:' "$LOG_FILE" | sed 's/^session id:[[:space:]]*//' || true)"
+    extracted_workdir="$(grep -m1 '^workdir:' "$LOG_FILE" | sed 's/^workdir:[[:space:]]*//' || true)"
+    tokens_used="$(awk '
+      prev == "tokens used" && $0 ~ /^[[:space:]]*[0-9][0-9,]*[[:space:]]*$/ {
+        gsub(/[[:space:]]/, "", $0)
+        last = $0
+      }
+      { prev = $0 }
+      END { if (last != "") print last }
+    ' "$LOG_FILE" || true)"
+  fi
+
+  if [[ -n "$extracted_workdir" ]]; then
+    report_cwd="$extracted_workdir"
+  elif [[ "$MODE" == "resume" && "$CWD_SET" -eq 0 ]]; then
+    report_cwd="(session default)"
+  fi
+
+  echo "status: $status_label (exit $exit_code)"
+  echo "mode: $MODE"
+  echo "cwd: $report_cwd"
+  [[ -n "$extracted_session" ]] && echo "session_id: $extracted_session"
+  [[ -n "$tokens_used" ]] && echo "tokens_used: $tokens_used"
+  [[ -n "$LOG_FILE" ]] && echo "log_file: $LOG_FILE"
+  [[ -n "$OUT_FILE" ]] && echo "out_file: $OUT_FILE"
+
+  if [[ "$exit_code" -ne 0 && -d "$report_cwd" ]] && command -v git >/dev/null 2>&1; then
+    git_dirty="$(git -C "$report_cwd" status --short 2>/dev/null | head -n 20 || true)"
+    if [[ -n "$git_dirty" ]]; then
+      echo "--- WORKTREE CHANGES ---"
+      printf '%s\n' "$git_dirty"
+    fi
+  fi
+
+  echo "--- FINAL REPORT ---"
+  if [[ -n "${RUN_OUT_FILE:-}" && -s "$RUN_OUT_FILE" ]]; then
+    cat -- "$RUN_OUT_FILE"
+  elif [[ "$LOG_READY" -eq 1 && -f "$LOG_FILE" ]]; then
+    echo "(no -o final message written; tail of raw log:)"
+    tail -n 40 -- "$LOG_FILE"
+  else
+    echo "(interrupted before Codex started)"
+  fi
+
+  if [[ "$exit_code" -ne 0 && "$LOG_READY" -eq 1 && -f "$LOG_FILE" ]]; then
+    echo "--- ERROR LOG TAIL ---"
+    tail -n 40 -- "$LOG_FILE"
+  fi
+}
+
 terminate_child() {
   local sig="$1"
+  [[ "$TERMINATING" -eq 1 ]] && return
+  TERMINATING=1
+  trap - TERM INT
   local exit_code=143
   [[ "$sig" == "INT" ]] && exit_code=130
   if [[ -n "$CHILD_PID" ]]; then
@@ -36,6 +101,7 @@ terminate_child() {
     wait "$CHILD_PID" 2>/dev/null || true
     CHILD_PID=""
   fi
+  emit_report "interrupted (SIG$sig)" "$exit_code"
   cleanup
   exit "$exit_code"
 }
@@ -396,6 +462,7 @@ case "$MODE" in
     ;;
 esac
 
+LOG_READY=1
 set +e
 if [[ "$HAS_PROMPT" -eq 1 ]]; then
   (
@@ -416,42 +483,8 @@ if [[ "$OUT_USER_SET" -eq 1 && $EXIT_CODE -eq 0 && -s "$RUN_OUT_FILE" ]]; then
   cp -- "$RUN_OUT_FILE" "$OUT_FILE"
 fi
 
-EXTRACTED_SESSION="$(grep -m1 '^session id:' "$LOG_FILE" | sed 's/^session id:[[:space:]]*//' || true)"
-EXTRACTED_WORKDIR="$(grep -m1 '^workdir:' "$LOG_FILE" | sed 's/^workdir:[[:space:]]*//' || true)"
-TOKENS_USED="$(awk '
-  prev == "tokens used" && $0 ~ /^[[:space:]]*[0-9][0-9,]*[[:space:]]*$/ {
-    gsub(/[[:space:]]/, "", $0)
-    last = $0
-  }
-  { prev = $0 }
-  END { if (last != "") print last }
-' "$LOG_FILE" || true)"
-
-REPORT_CWD="$CWD"
-if [[ -n "$EXTRACTED_WORKDIR" ]]; then
-  REPORT_CWD="$EXTRACTED_WORKDIR"
-elif [[ "$MODE" == "resume" && "$CWD_SET" -eq 0 ]]; then
-  REPORT_CWD="(session default)"
-fi
-
-echo "status: $([[ $EXIT_CODE -eq 0 ]] && echo "ok" || echo "failed") (exit $EXIT_CODE)"
-echo "mode: $MODE"
-echo "cwd: $REPORT_CWD"
-[[ -n "$EXTRACTED_SESSION" ]] && echo "session_id: $EXTRACTED_SESSION"
-[[ -n "$TOKENS_USED" ]] && echo "tokens_used: $TOKENS_USED"
-echo "log_file: $LOG_FILE"
-echo "out_file: $OUT_FILE"
-echo "--- FINAL REPORT ---"
-
-if [[ -s "$RUN_OUT_FILE" ]]; then
-  cat -- "$RUN_OUT_FILE"
-else
-  echo "(no -o final message written; tail of raw log:)"
-  tail -n 40 -- "$LOG_FILE"
-fi
+emit_report "$([[ $EXIT_CODE -eq 0 ]] && echo "ok" || echo "failed")" "$EXIT_CODE"
 
 if [[ $EXIT_CODE -ne 0 ]]; then
-  echo "--- ERROR LOG TAIL ---"
-  tail -n 40 -- "$LOG_FILE"
   exit "$EXIT_CODE"
 fi

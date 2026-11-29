@@ -27,13 +27,6 @@ cat >"$FAKE_BIN/codex" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ -n "${MOCK_CODEX_PID_FILE:-}" ]]; then
-  printf '%s\n' "$$" >"$MOCK_CODEX_PID_FILE"
-fi
-if [[ "${MOCK_CODEX_SLEEP:-0}" -gt 0 ]]; then
-  sleep "$MOCK_CODEX_SLEEP"
-fi
-
 OUT_PATH=""
 ARGS_LOG="${MOCK_CODEX_ARGS_FILE:?}"
 STDIN_LOG="${MOCK_CODEX_STDIN_FILE:-}"
@@ -61,6 +54,16 @@ echo "[mcp-noise] connecting to noisy server..."
 echo "[hook-noise] session hook initialized"
 echo "workdir: ${MOCK_CODEX_WORKDIR:-$(pwd -P)}"
 echo "session id: 11111111-2222-3333-4444-555555555555"
+
+if [[ -n "${MOCK_CODEX_WRITE_FILE:-}" ]]; then
+  printf 'partial edit before interrupt\n' >"$MOCK_CODEX_WRITE_FILE"
+fi
+if [[ -n "${MOCK_CODEX_PID_FILE:-}" ]]; then
+  printf '%s\n' "$$" >"$MOCK_CODEX_PID_FILE"
+fi
+if [[ "${MOCK_CODEX_SLEEP:-0}" -gt 0 ]]; then
+  sleep "$MOCK_CODEX_SLEEP"
+fi
 if [[ "${MOCK_CODEX_PROMPT_TOKENS_NOISE:-0}" == "1" ]]; then
   echo "tokens used"
   echo "the reported count"
@@ -363,13 +366,18 @@ OUT_TMP="$(
 )"
 assert_contains "$OUT_TMP" "CLEAN REPORT BODY" "relative TMPDIR still captures -o report across --cwd"
 
-# 9. SIGTERM sent to wrapper PID terminates child codex process cleanly
+# 9. SIGTERM mid-task (code written in worktree before -o summary) terminates child AND emits recovery metadata + dirty files
+SIG_WT="$TMP_ROOT/sig-worktree"
+mkdir -p -- "$SIG_WT"
+git -C "$SIG_WT" init -q
 PID_FILE="$TMP_ROOT/child.pid"
 ARGS_SIG="$TMP_ROOT/args_sig.txt"
-PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_SIG" MOCK_CODEX_PID_FILE="$PID_FILE" MOCK_CODEX_SLEEP=30 \
-  bash "$WRAPPER" --cwd "$WORK_REPO" --prompt "Long task" >/dev/null 2>&1 &
+OUT_SIG_FILE="$TMP_ROOT/sig_stdout.txt"
+PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_SIG" MOCK_CODEX_PID_FILE="$PID_FILE" \
+  MOCK_CODEX_WORKDIR="$SIG_WT" MOCK_CODEX_WRITE_FILE="$SIG_WT/todo.txt" MOCK_CODEX_SLEEP=30 \
+  bash "$WRAPPER" --cwd "$WORK_REPO" --prompt "Long task" >"$OUT_SIG_FILE" 2>&1 &
 WRAP_PID=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
   [[ -s "$PID_FILE" ]] && break
   sleep 0.1
 done
@@ -387,7 +395,14 @@ else
   kill -9 "$CHILD_PID_CAPTURED" 2>/dev/null || true
   FAIL=$((FAIL + 1))
 fi
+OUT_SIG="$(cat "$OUT_SIG_FILE")"
 assert_eq "$RC_SIG" "143" "wrapper exits 143 on SIGTERM"
+assert_contains "$OUT_SIG" "status: interrupted (SIGTERM) (exit 143)" "interrupted run reports SIGTERM status"
+assert_contains "$OUT_SIG" "cwd: $SIG_WT" "interrupted run emits actual worktree path"
+assert_contains "$OUT_SIG" "session_id: 11111111-2222-3333-4444-555555555555" "interrupted run emits session_id for resume"
+assert_contains "$OUT_SIG" "log_file:" "interrupted run emits log_file path"
+assert_contains "$OUT_SIG" "--- WORKTREE CHANGES ---" "interrupted run surfaces worktree changes section"
+assert_contains "$OUT_SIG" "?? todo.txt" "interrupted run lists files already written before interrupt"
 
 # 10. argument validation: invalid --effort, --sandbox, --worktree in review, duplicate --review-flag
 set +e
