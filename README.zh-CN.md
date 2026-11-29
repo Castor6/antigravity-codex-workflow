@@ -135,12 +135,12 @@ skills/codex-worker/scripts/run_codex.sh \
   --cwd /path/to/repo \
   --prompt "Audit uncommitted changes for real reproducible bugs, contract drift, and race conditions."
 
-# 按 session_id 续跑（必须传 --session，防止无匹配会话时静默新开线程）
+# 按 session_id 续跑（必须传 --session；默认省略 --cwd 以留在原会话目录或 worktree。
+# 若第一轮开了 --worktree 且要显式传 --cwd，务必传第一轮输出的 `cwd:` worktree 路径，不要传主仓库路径）
 skills/codex-worker/scripts/run_codex.sh \
   --mode resume \
   --session "<session_id>" \
   --effort medium \
-  --cwd /path/to/repo \
   --prompt "Keep the core fix, remove redundant internal null-checks."
 ```
 

@@ -135,12 +135,12 @@ skills/codex-worker/scripts/run_codex.sh \
   --cwd /path/to/repo \
   --prompt "Audit uncommitted changes for real reproducible bugs, contract drift, and race conditions."
 
-# Resume a previous session (--session is required to avoid silently starting a new thread)
+# Resume a previous session (--session is required; omit --cwd to stay in the session's original cwd/worktree.
+# If Round 1 used --worktree and you pass --cwd explicitly, pass the worktree path printed as `cwd:` in Round 1 — never the main repo path.)
 skills/codex-worker/scripts/run_codex.sh \
   --mode resume \
   --session "<session_id>" \
   --effort medium \
-  --cwd /path/to/repo \
   --prompt "Keep the core fix, remove redundant internal null-checks."
 ```
 

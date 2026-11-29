@@ -84,12 +84,12 @@ Replace `<skill_dir>` with this skill's directory (e.g. `~/.gemini/config/skills
   --sandbox workspace-write \
   --prompt "..."
 
-# 2. Resume previous session (requires --session <session_id> so Codex never silently opens a new thread)
+# 2. Resume previous session (requires --session; omit --cwd to keep the session's original cwd/worktree.
+#    If Round 1 used --worktree and you pass --cwd, pass the worktree path printed as `cwd:` in Round 1 — never the main repo path)
 <skill_dir>/scripts/run_codex.sh \
   --mode resume \
   --session "<session_id>" \
   --effort medium \
-  --cwd /path/to/repo \
   --prompt "Keep the core implementation, remove redundant internal null-checks and mock-heavy tests in ..."
 
 # 3a. Built-in scoped review (uncommitted / --base main / --commit <sha>; no --prompt allowed by Codex CLI)
