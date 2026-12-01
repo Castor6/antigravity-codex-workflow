@@ -24,7 +24,7 @@
 
 ## 快速开始（10 秒装好，不用敲命令）
 
-**前置条件**：已安装 [Google Antigravity](https://antigravity.google/)，且本地终端能直接跑通已登录的 [OpenAI Codex CLI](https://github.com/openai/codex)（`codex --version`）。
+**前置条件**：已安装 [Google Antigravity](https://antigravity.google/)，且本地终端能直接跑通已登录的 [OpenAI Codex CLI](https://github.com/openai/codex)（`codex --version`；封装脚本已实测兼容 macOS 系统 `/bin/bash 3.2`、Linux Bash 5+ 及 Codex CLI `0.172.x` 的 `exec`/`resume`/`review` 参数契约）。
 
 直接把下面这句话发给 **Antigravity**：
 
@@ -76,7 +76,7 @@ cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 
 | # | 机制 | 实际帮你省什么心 | 对应文件 |
 | :-: | :--- | :--- | :--- |
-| **01** | **零噪音封装（`run_codex.sh`）** | 屏蔽 MCP/Hook 刷屏日志，只回传 `-o` 干净终稿，顺手提取 `session_id` / `tokens_used` 方便续跑，支持 `--worktree` 隔离和中断时清理子进程。 | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) |
+| **01** | **零噪音封装（`run_codex.sh`）** | 机械屏蔽 MCP/Hook 刷屏日志、只回传 `-o` 干净终稿、`resume` 严格校验 UUID、通过 `CODEX_WORKER_ACTIVE=1` 阻止嵌套套娃、支持 `--worktree` 隔离，并在取消时清理整个子进程组（`TERM` → 有界 `KILL`）后再输出工作树快照。 | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) |
 | **02** | **双盲独立规划 + 至多 1 轮互批** | 只把你的原始需求和代码路径给 Codex（绝不给它看 Antigravity 草稿），避免客气附和；两边大方向真打架时才互挑 1 轮刺，绝不吵个没完。 | [`plan.md`](./skills/codex-worker/references/plan.md) |
 | **03** | **前后端分工 + 小活不派** | Antigravity 管整体方案、接口契约、全部前端界面和 Diff 验收；Codex 专攻后端与无 UI 纯逻辑。几十行小改或紧耦合联调直接自己干，省得派活比干活还慢。 | [`backend.md`](./skills/codex-worker/references/backend.md) |
 | **04** | **防过度防御 + 测试预算** | 约束 Codex 只在外层入口做参数校验，内部代码直来直去、不乱加无用抽象和水测试；交付必查 `git diff --stat`，臃肿就直接裁剪或续跑返修。 | [`backend.md`](./skills/codex-worker/references/backend.md) |
@@ -87,7 +87,9 @@ cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 
 ## 模型档位与额度纪律
 
-调用时都会显式传 `--effort`（不然 `codex` 默认回退成 `low`）。默认命令**不写死 `--model`**，直接沿用你的 `$CODEX_WORKER_MODEL` 或本地 `~/.codex/config.toml`，不会把没开通新模型的账号卡死：
+标准 Skill 调用都会显式传 `--effort`（省略时继承 Codex CLI 配置或模型默认值）。默认命令**不写死 `--model`**，直接沿用你的 `$CODEX_WORKER_MODEL` 或本地 `~/.codex/config.toml`——注意如果本地配置默认切成了旗舰档（Frontier），省略 `--model` 时脚本不会自动拦截，日常派活前请先确认有效模型，或设置 `CODEX_WORKER_MODEL` / 显式传主力档 `--model`：
+
+> **强制边界说明**：参数与 UUID 校验、`review` 模式强制 `-s read-only`、显式 `--model` 同步覆盖 `review_model`、输出路径碰撞保护、防嵌套重入和取消时进程组清理均由 `run_codex.sh` **机械强制执行**；模型档位审批、2 轮审查熔断、文件所有权隔离和 Diff/图片验收由 Antigravity 协调端按 Skill 规范执行。
 
 | 场景 / 档位 | 推荐模型档 | `--effort` | 怎么用、什么时候要问你 |
 | :--- | :--- | :--- | :--- |

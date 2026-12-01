@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "${CODEX_WORKER_ACTIVE:-0}" == "1" ]]; then
+  echo "error: nested run_codex.sh invocation is not allowed (CODEX_WORKER_ACTIVE=1)" >&2
+  exit 2
+fi
+
 MODE="exec"
 CWD=""
 CWD_SET=0
@@ -20,6 +25,9 @@ PROMPT_SET=0
 ADD_DIRS=()
 CLEANUP_FILES=()
 CHILD_PID=""
+CHILD_ISOLATED=0
+LAUNCHING=0
+PENDING_SIGNAL=""
 LOG_READY=0
 TERMINATING=0
 
@@ -89,15 +97,98 @@ emit_report() {
   fi
 }
 
+live_child_pids() {
+  local tracked="$1"
+  local processes pid
+  if [[ "$CHILD_ISOLATED" -eq 1 && -z "$tracked" ]] && ! kill -0 "$CHILD_PID" 2>/dev/null &&
+     ! kill -0 -- "-$CHILD_PID" 2>/dev/null; then
+    return
+  fi
+  if ! processes="$(ps -A -o pid= -o ppid= -o pgid= -o stat= 2>/dev/null)"; then
+    # Some sandboxes block ps. Keep polling the group or the known positive PIDs.
+    if [[ "$CHILD_ISOLATED" -eq 1 ]]; then
+      printf '%s\n' "$CHILD_PID"
+    else
+      for pid in ${tracked:-$CHILD_PID}; do
+        if kill -0 "$pid" 2>/dev/null; then printf '%s\n' "$pid"; fi
+      done
+    fi
+    return
+  fi
+  # Zombies can remain in the process table until their parent reaps them. They cannot write.
+  awk \
+    -v leader="$CHILD_PID" -v isolated="$CHILD_ISOLATED" -v tracked="${tracked//$'\n'/ }" '
+    BEGIN {
+      tree[leader] = 1
+      count = split(tracked, previous)
+      for (i = 1; i <= count; i++) tree[previous[i]] = 1
+    }
+    {
+      parent[$1] = $2
+      pgid[$1] = $3
+      if ($4 !~ /^Z/) live[$1] = 1
+      if (isolated && $3 == leader) tree[$1] = 1
+    }
+    END {
+      # Follow PPIDs (catches descendants that called setsid() into a new session)
+      # and keep previously seen descendants even if they were reparented.
+      do {
+        added = 0
+        for (pid in parent) {
+          if (!(pid in tree) && parent[pid] in tree) {
+            tree[pid] = 1
+            added = 1
+          }
+        }
+      } while (added)
+      for (pid in tree) if (pid in live) print pid
+    }' <<< "$processes"
+}
+
+signal_child_tree() {
+  local signal="$1"
+  local pids="$2"
+  local pid
+  if [[ "$CHILD_ISOLATED" -eq 1 ]]; then
+    # A signal can arrive before setsid() creates the group. Signal the direct child then.
+    if ! kill -"$signal" -- "-$CHILD_PID" 2>/dev/null || [[ "$signal" == KILL ]]; then
+      kill -"$signal" "$CHILD_PID" 2>/dev/null || true
+    fi
+  fi
+  for pid in $pids; do
+    kill -"$signal" "$pid" 2>/dev/null || true
+  done
+}
+
 terminate_child() {
   local sig="$1"
   [[ "$TERMINATING" -eq 1 ]] && return
+  if [[ "$LAUNCHING" -eq 1 ]]; then
+    [[ -n "$PENDING_SIGNAL" ]] || PENDING_SIGNAL="$sig"
+    return
+  fi
   TERMINATING=1
-  trap - TERM INT
   local exit_code=143
+  local live_pids="" grace_pid kill_tries=0
   [[ "$sig" == "INT" ]] && exit_code=130
   if [[ -n "$CHILD_PID" ]]; then
-    kill -TERM "$CHILD_PID" 2>/dev/null || true
+    live_pids="$(live_child_pids "")"
+    signal_child_tree TERM "$live_pids"
+    sleep "$TERM_GRACE_SECONDS" &
+    grace_pid=$!
+    live_pids="$(live_child_pids "$live_pids")"
+    while [[ -n "$live_pids" ]] && kill -0 "$grace_pid" 2>/dev/null; do
+      sleep 0.05
+      live_pids="$(live_child_pids "$live_pids")"
+    done
+    kill -TERM "$grace_pid" 2>/dev/null || true
+    wait "$grace_pid" 2>/dev/null || true
+    while [[ -n "$live_pids" && "$kill_tries" -lt 40 ]]; do
+      signal_child_tree KILL "$live_pids"
+      sleep 0.05
+      live_pids="$(live_child_pids "$live_pids")"
+      kill_tries=$((kill_tries + 1))
+    done
     wait "$CHILD_PID" 2>/dev/null || true
     CHILD_PID=""
   fi
@@ -209,7 +300,15 @@ while [[ $# -gt 0 ]]; do
     --sandbox) SANDBOX="${2:?missing value for --sandbox}"; SANDBOX_SET=1; shift 2 ;;
     --worktree) WORKTREE=1; shift ;;
     --add-dir) ADD_DIRS+=("${2:?missing value for --add-dir}"); shift 2 ;;
-    --session) SESSION_ID="${2:?missing value for --session}"; shift 2 ;;
+    --session)
+      SESSION_ID="${2-}"
+      uuid_pattern='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+      if [[ ! "$SESSION_ID" =~ $uuid_pattern ]]; then
+        echo "error: invalid --session value '$SESSION_ID' (expected an 8-4-4-4-12 hex UUID)" >&2
+        exit 2
+      fi
+      shift 2
+      ;;
     --review-flag)
       if [[ ${#REVIEW_SELECTOR[@]} -gt 0 ]]; then
         echo "error: --review-flag may only be specified once" >&2
@@ -277,14 +376,21 @@ if [[ "$MODE" == "resume" ]]; then
     echo "error: --session <id> is required for --mode resume (prevents Codex --last from silently starting a new thread when no matching session exists)" >&2
     exit 2
   fi
-  if [[ "$SESSION_ID" == -* ]]; then
-    echo "error: invalid --session value '$SESSION_ID'" >&2
-    exit 2
-  fi
 elif [[ -n "$SESSION_ID" ]]; then
   echo "error: --session is only supported in --mode resume" >&2
   exit 2
 fi
+
+TERM_GRACE_MS="${CODEX_WORKER_TERM_GRACE_MS:-3000}"
+# Strip leading zeroes before length and base-10 arithmetic checks.
+TERM_GRACE_MS="${TERM_GRACE_MS#"${TERM_GRACE_MS%%[!0]*}"}"
+TERM_GRACE_MS="${TERM_GRACE_MS:-0}"
+if [[ "$TERM_GRACE_MS" == *[!0123456789]* || "${#TERM_GRACE_MS}" -gt 10 ]] ||
+   (( TERM_GRACE_MS > 2147483647 )); then
+  echo "error: CODEX_WORKER_TERM_GRACE_MS must be an integer from 0 to 2147483647" >&2
+  exit 2
+fi
+printf -v TERM_GRACE_SECONDS '%d.%03d' "$((TERM_GRACE_MS / 1000))" "$((TERM_GRACE_MS % 1000))"
 
 if [[ "$CWD_SET" -eq 1 ]]; then
   CWD_ABS="$(to_abs_raw "$CWD")"
@@ -462,22 +568,36 @@ case "$MODE" in
     ;;
 esac
 
-LOG_READY=1
-set +e
-if [[ "$HAS_PROMPT" -eq 1 ]]; then
-  (
-    CDPATH= cd -P -- "$CWD" && exec "${CMD[@]}"
-  ) <"$PROMPT_FILE" >"$LOG_FILE" 2>&1 &
-else
-  (
-    CDPATH= cd -P -- "$CWD" && exec "${CMD[@]}"
-  ) </dev/null >"$LOG_FILE" 2>&1 &
+if command -v setsid >/dev/null 2>&1; then
+  CMD=(setsid "${CMD[@]}")
+  CHILD_ISOLATED=1
+elif command -v perl >/dev/null 2>&1; then
+  CMD=(perl -e 'use POSIX qw(setsid); setsid() or die $!; exec @ARGV' "${CMD[@]}")
+  CHILD_ISOLATED=1
+elif command -v python3 >/dev/null 2>&1; then
+  CMD=(python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "${CMD[@]}")
+  CHILD_ISOLATED=1
 fi
+
+CHILD_STDIN=/dev/null
+[[ "$HAS_PROMPT" -eq 1 ]] && CHILD_STDIN="$PROMPT_FILE"
+# With job control off, the launch subshell inherits our PGID. It can become a session
+# leader in place, so setsid does not fork and $! identifies both the child and its PGID.
+set +m
+LOG_READY=1
+LAUNCHING=1
+(
+  CDPATH= cd -P -- "$CWD" && export CODEX_WORKER_ACTIVE=1 && exec "${CMD[@]}"
+) <"$CHILD_STDIN" >"$LOG_FILE" 2>&1 &
 CHILD_PID=$!
-wait "$CHILD_PID"
-EXIT_CODE=$?
+LAUNCHING=0
+[[ -z "$PENDING_SIGNAL" ]] || terminate_child "$PENDING_SIGNAL"
+if wait "$CHILD_PID"; then
+  EXIT_CODE=0
+else
+  EXIT_CODE=$?
+fi
 CHILD_PID=""
-set -e
 
 if [[ "$OUT_USER_SET" -eq 1 && $EXIT_CODE -eq 0 && -s "$RUN_OUT_FILE" ]]; then
   cp -- "$RUN_OUT_FILE" "$OUT_FILE"

@@ -18,7 +18,7 @@ description: >-
 
 Coordinate **Antigravity (Gemini)** and **OpenAI Codex CLI** with explicit role ownership, a zero-noise wrapper script, anti-bloat guardrails, and strict diff gatekeeping — with zero always-on rules or daemon injection.
 
-> **Composable by design**: This skill only coordinates **Antigravity ↔ Codex delegation**. It does not hijack refactoring, UX polish, or preflight skills (such as `craft-architecture` or `craft-ux-motion`); when another skill owns the refactoring/QA playbook, `codex-worker` layers cleanly underneath for blind second-opinion planning, backend execution, or independent diff review.
+> **Composable & non-intrusive by design**: This skill runs on the **Antigravity coordinator** side only (`run_codex.sh` mechanically blocks nested re-entry via `CODEX_WORKER_ACTIVE=1`). It respects the user's existing local rules, budgets, and workflows, and never hijacks refactoring, UX polish, or preflight skills (such as `craft-architecture` or `craft-ux-motion`). If another active workflow already schedules an equivalent independent planning or review pass, reuse that pass instead of running a duplicate Codex turn.
 
 > **Wrapper path convention**: Invoke `scripts/run_codex.sh` relative to this skill's installed directory (typically `~/.gemini/config/skills/codex-worker/scripts/run_codex.sh` for global Antigravity installs, or `.agents/skills/codex-worker/scripts/run_codex.sh` for project-local installs).
 
@@ -34,11 +34,11 @@ Coordinate **Antigravity (Gemini)** and **OpenAI Codex CLI** with explicit role 
 
 ## Core Rules
 
-1. **Always run through [run_codex.sh](./scripts/run_codex.sh).** The wrapper enforces `--color never`, isolates noisy MCP/hook logs out of Antigravity's context, prints only the clean `-o` final report, forwards cancellation signals to the child process, and extracts `session_id` and `tokens_used` so you can `resume` cleanly.
+1. **Always run through [run_codex.sh](./scripts/run_codex.sh).** The wrapper mechanically enforces `--color never`, isolates noisy MCP/hook logs out of Antigravity's context, prints only the clean `-o` final report, extracts `session_id` and `tokens_used` (requiring strict UUID format on `resume`), blocks nested `run_codex.sh` re-entry (`CODEX_WORKER_ACTIVE=1`), and cancels Codex's entire dedicated process group (with bounded `TERM` → `KILL` escalation) before emitting an interrupted recovery snapshot.
 2. **Never blindly accept Codex output.** Always run post-task gatekeeping (`git status --short`, `git diff --stat`, key file/image inspection, real tests/checks) before integrating. For read-only reviews, verify every finding against actual source code first and only edit files when the user has authorized fixing.
 3. **Prevent over-defensiveness and test bloat at the gate.** Include the anti-bloat guardrails from [backend.md](./references/backend.md) in every backend prompt. If Codex still adds redundant internal null-checks or mock-heavy tests, strip them before integrating or run `--mode resume --session <session_id>` to trim.
-4. **Isolate concurrent edits.** Whenever Antigravity and Codex edit the same repository concurrently, pass `--worktree` (exec mode) or enforce strict disjoint file ownership (e.g., frontend vs backend/scripts). For planning or review, stay strictly read-only (`--sandbox read-only` or `--mode review`).
-5. **Respect user quota, plan availability, and spend limits.** Always pass `--effort` explicitly (`codex` defaults to `low` otherwise). Omit `--model` by default so `$CODEX_WORKER_MODEL` or the user's `~/.codex/config.toml` default applies; only pass an explicit `--model` after confirming the user's Codex account supports it, and **never auto-invoke a high-cost Frontier L3 model (such as `gpt-6.2-astra`) without explicit user approval or explicit user request**. Batch raster image requests into a single run.
+4. **Isolate concurrent edits (caller-enforced).** `run_codex.sh` prevents nested worker re-entry, while parallel edit isolation is owned by the coordinator: whenever Antigravity and Codex edit the same repository concurrently, pass `--worktree` (exec mode) or enforce strict disjoint file ownership (e.g., frontend vs backend/scripts). For planning or review, stay strictly read-only (`--sandbox read-only` or `--mode review`).
+5. **Respect user quota, plan availability, and spend limits (agent-enforced).** Always pass `--effort` explicitly in standard calls (omitting `--effort` inherits Codex CLI config / model defaults). Omitting `--model` inherits `$CODEX_WORKER_MODEL` or the user's `~/.codex/config.toml` (`model` / `review_model`) — `run_codex.sh` does not block a Frontier model already configured locally, so confirm the effective model before automatic dispatch and pass an explicit Workhorse `--model` if the user's local default is a Frontier tier. **Never auto-invoke a high-cost Frontier L3 model (such as `gpt-6.2-astra`) without explicit user approval or explicit user request.** Batch raster image requests into a single run.
 
 ## Mode Routing
 
@@ -51,7 +51,7 @@ Load only the reference file needed for the active task:
 
 ## Model & Reasoning Effort Policy (`--model`, `--effort`)
 
-Always pass `--effort` explicitly. Default commands omit `--model` so `$CODEX_WORKER_MODEL` or `~/.codex/config.toml` (`model` / `review_model`) applies safely across any Codex plan. When explicitly selecting a model (after verifying account availability), passing `--model` in `--mode review` also overrides `review_model` so local config cannot silently escalate tiers:
+Standard calls pass `--effort` explicitly (when omitted, Codex inherits CLI config / model defaults). Default commands omit `--model` so `$CODEX_WORKER_MODEL` or `~/.codex/config.toml` (`model` / `review_model`) applies cleanly across plans — if a user's local config defaults to a Frontier tier, pass an explicit Workhorse `--model` during routine dispatch rather than silently inheriting Frontier. Passing `--model` in `--mode review` also overrides `review_model` so local config cannot escalate tiers:
 
 - **Workhorse tier** (planning, backend, imagegen, L1/L2 review): default account Workhorse model (e.g., `gpt-6.2-sol` where available, or `gpt-5.4` / `gpt-5.3-codex`)
 - **Frontier tier** (L3 release/high-stakes audit only): account Frontier model (e.g., `gpt-6.2-astra` where available) — **always approval-gated**

@@ -58,11 +58,26 @@ echo "session id: 11111111-2222-3333-4444-555555555555"
 if [[ -n "${MOCK_CODEX_WRITE_FILE:-}" ]]; then
   printf 'partial edit before interrupt\n' >"$MOCK_CODEX_WRITE_FILE"
 fi
+if [[ -n "${MOCK_CODEX_NESTED_WRAPPER:-}" ]]; then
+  nested_status=0
+  MOCK_CODEX_NESTED_WRAPPER= bash "$MOCK_CODEX_NESTED_WRAPPER" --prompt "Nested task" || nested_status=$?
+  printf 'nested exit: %s\n' "$nested_status"
+fi
+if [[ -n "${MOCK_CODEX_LATE_FILE:-}" ]]; then
+  if [[ "${MOCK_CODEX_LATE_NEW_SESSION:-0}" == "1" ]] && command -v perl >/dev/null 2>&1; then
+    perl -MPOSIX=setsid -e 'setsid(); exec @ARGV' sh -c 'sleep 0.6; echo late > "$1"' _ "$MOCK_CODEX_LATE_FILE" &
+  else
+    (sleep 0.6; echo late >"$MOCK_CODEX_LATE_FILE") &
+  fi
+fi
+if [[ "${MOCK_CODEX_IGNORE_TERM:-0}" == "1" ]]; then
+  trap '' TERM
+fi
 if [[ -n "${MOCK_CODEX_PID_FILE:-}" ]]; then
-  printf '%s\n' "$$" >"$MOCK_CODEX_PID_FILE"
+  printf '%s %s\n' "$$" "$PPID" >"$MOCK_CODEX_PID_FILE"
 fi
 if [[ "${MOCK_CODEX_SLEEP:-0}" -gt 0 ]]; then
-  sleep "$MOCK_CODEX_SLEEP"
+  exec sleep "$MOCK_CODEX_SLEEP"
 fi
 if [[ "${MOCK_CODEX_PROMPT_TOKENS_NOISE:-0}" == "1" ]]; then
   echo "tokens used"
@@ -237,7 +252,7 @@ OUT_2="$(
   printf 'Trim bloated tests' | \
   PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_2" MOCK_CODEX_STDIN_FILE="$STDIN_2" \
   CODEX_WORKER_MODEL="gpt-6.2-sol" CODEX_WORKER_EFFORT="medium" \
-  bash "$WRAPPER" --mode resume --session "abc-123" --cwd "$WORK_REPO" --sandbox read-only
+  bash "$WRAPPER" --mode resume --session "11111111-2222-3333-4444-555555555555" --cwd "$WORK_REPO" --sandbox read-only
 )"
 ARGS_2_CONTENT="$(cat "$ARGS_2")"
 assert_contains "$OUT_2" "mode: resume" "resume mode header"
@@ -245,7 +260,7 @@ assert_adjacent_args "$ARGS_2" "--color" "never" "resume passes --color never"
 assert_adjacent_args "$ARGS_2" "-C" "$WORK_REPO" "resume passes -C before subcommand when --cwd set"
 assert_adjacent_args "$ARGS_2" "-s" "read-only" "resume passes -s read-only when --sandbox set"
 assert_contains "$ARGS_2_CONTENT" "ARG=resume" "resume subcommand"
-assert_adjacent_args "$ARGS_2" "abc-123" "-" "resume passes session id and stdin marker"
+assert_adjacent_args "$ARGS_2" "11111111-2222-3333-4444-555555555555" "-" "resume passes session id and stdin marker"
 assert_adjacent_args "$ARGS_2" "-m" "gpt-6.2-sol" "env CODEX_WORKER_MODEL applies"
 assert_adjacent_args "$ARGS_2" "-c" 'model_reasoning_effort="medium"' "env CODEX_WORKER_EFFORT applies"
 assert_eq "$(cat "$STDIN_2")" "Trim bloated tests" "stdin prompt forwarded in resume"
@@ -258,11 +273,16 @@ set -e
 assert_eq "$RC_NO_SESS" "2" "resume without --session fails fast with exit 2"
 assert_contains "$ERR_NO_SESS" "--session <id> is required" "resume missing-session error is clear"
 
+RC_INVALID_SESS=0
+ERR_INVALID_SESS="$(PATH="$FAKE_BIN:$PATH" bash "$WRAPPER" --mode resume --session "abc-123" --prompt "Continue" 2>&1)" || RC_INVALID_SESS=$?
+assert_eq "$RC_INVALID_SESS" "2" "resume rejects a non-UUID --session"
+assert_contains "$ERR_INVALID_SESS" "expected an 8-4-4-4-12 hex UUID" "resume invalid-session error is clear"
+
 # 3. resume mode without --cwd omits -C and reports actual workdir from Codex log
 ARGS_2B="$TMP_ROOT/args2b.txt"
 OUT_2B="$(
   PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_2B" MOCK_CODEX_WORKDIR="/original/session/repo" \
-  bash "$WRAPPER" --mode resume --session "abc-123" --prompt "Check status"
+  bash "$WRAPPER" --mode resume --session "ABCDEF01-2222-3333-4444-555555555555" --prompt "Check status"
 )"
 assert_not_contains "$(cat "$ARGS_2B")" "ARG=-C" "resume without --cwd does not force -C"
 assert_contains "$OUT_2B" "cwd: /original/session/repo" "resume reports workdir from Codex output"
@@ -366,43 +386,94 @@ OUT_TMP="$(
 )"
 assert_contains "$OUT_TMP" "CLEAN REPORT BODY" "relative TMPDIR still captures -o report across --cwd"
 
-# 9. SIGTERM mid-task (code written in worktree before -o summary) terminates child AND emits recovery metadata + dirty files
-SIG_WT="$TMP_ROOT/sig-worktree"
-mkdir -p -- "$SIG_WT"
-git -C "$SIG_WT" init -q
-PID_FILE="$TMP_ROOT/child.pid"
-ARGS_SIG="$TMP_ROOT/args_sig.txt"
-OUT_SIG_FILE="$TMP_ROOT/sig_stdout.txt"
-PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_SIG" MOCK_CODEX_PID_FILE="$PID_FILE" \
-  MOCK_CODEX_WORKDIR="$SIG_WT" MOCK_CODEX_WRITE_FILE="$SIG_WT/todo.txt" MOCK_CODEX_SLEEP=30 \
-  bash "$WRAPPER" --cwd "$WORK_REPO" --prompt "Long task" >"$OUT_SIG_FILE" 2>&1 &
-WRAP_PID=$!
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  [[ -s "$PID_FILE" ]] && break
-  sleep 0.1
-done
-CHILD_PID_CAPTURED="$(cat "$PID_FILE" 2>/dev/null || true)"
-kill -TERM "$WRAP_PID" 2>/dev/null || true
-set +e
-wait "$WRAP_PID" 2>/dev/null
-RC_SIG=$?
-set -e
-sleep 0.1
-if [[ -n "$CHILD_PID_CAPTURED" ]] && ! kill -0 "$CHILD_PID_CAPTURED" 2>/dev/null; then
-  PASS=$((PASS + 1))
-else
-  echo "FAIL: SIGTERM to wrapper left child codex alive (pid=$CHILD_PID_CAPTURED)" >&2
-  kill -9 "$CHILD_PID_CAPTURED" 2>/dev/null || true
-  FAIL=$((FAIL + 1))
-fi
-OUT_SIG="$(cat "$OUT_SIG_FILE")"
-assert_eq "$RC_SIG" "143" "wrapper exits 143 on SIGTERM"
-assert_contains "$OUT_SIG" "status: interrupted (SIGTERM) (exit 143)" "interrupted run reports SIGTERM status"
-assert_contains "$OUT_SIG" "cwd: $SIG_WT" "interrupted run emits actual worktree path"
-assert_contains "$OUT_SIG" "session_id: 11111111-2222-3333-4444-555555555555" "interrupted run emits session_id for resume"
-assert_contains "$OUT_SIG" "log_file:" "interrupted run emits log_file path"
-assert_contains "$OUT_SIG" "--- WORKTREE CHANGES ---" "interrupted run surfaces worktree changes section"
-assert_contains "$OUT_SIG" "?? todo.txt" "interrupted run lists files already written before interrupt"
+# 9. Both signals cancel descendants before reporting. A TERM-ignoring child requires KILL.
+assert_interruption() {
+  local label="$1" signal="$2" expected_rc="$3" ignore_term="$4"
+  local worktree="$TMP_ROOT/sig-$label" pid_file="$TMP_ROOT/$label.pid"
+  local report="$TMP_ROOT/$label.stdout" late_file="" wrapper_pid child_pid parent_pid watchdog_pid
+  local rc=0 timed_out=0 child_alive=0
+  mkdir -p -- "$worktree"
+  git -C "$worktree" init -q
+  [[ "$ignore_term" == "1" ]] || late_file="$worktree/late.txt"
+
+  # Job control gives the asynchronous wrapper a normal SIGINT disposition.
+  set -m
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$TMP_ROOT/$label.args" MOCK_CODEX_PID_FILE="$pid_file" \
+    MOCK_CODEX_WORKDIR="$worktree" MOCK_CODEX_WRITE_FILE="$worktree/todo.txt" MOCK_CODEX_SLEEP=30 \
+    MOCK_CODEX_IGNORE_TERM="$ignore_term" MOCK_CODEX_LATE_FILE="$late_file" CODEX_WORKER_TERM_GRACE_MS=200 \
+    bash "$WRAPPER" --cwd "$WORK_REPO" --prompt "Long task" >"$report" 2>&1 &
+  wrapper_pid=$!
+  set +m
+  for _ in {1..40}; do
+    [[ -s "$pid_file" ]] && break
+    sleep 0.05
+  done
+  if ! read -r child_pid parent_pid 2>/dev/null <"$pid_file"; then
+    kill -KILL "$wrapper_pid" 2>/dev/null || true
+    wait "$wrapper_pid" 2>/dev/null || true
+    echo "FAIL: $label: mock Codex did not start" >&2
+    cat "$report" >&2
+    FAIL=$((FAIL + 1))
+    return
+  fi
+
+  assert_eq "$parent_pid" "$wrapper_pid" "$label: Codex is the direct child of the wrapper"
+  if command -v setsid >/dev/null 2>&1 || command -v perl >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; then
+    local isolated=0
+    kill -0 -- "-$child_pid" 2>/dev/null && isolated=1
+    assert_eq "$isolated" "1" "$label: Codex PID matches its process group ID"
+  fi
+
+  kill -"$signal" "$wrapper_pid"
+  sleep 1.8 &
+  watchdog_pid=$!
+  while kill -0 "$wrapper_pid" 2>/dev/null && kill -0 "$watchdog_pid" 2>/dev/null; do
+    sleep 0.05
+  done
+  if kill -0 "$wrapper_pid" 2>/dev/null; then
+    timed_out=1
+    kill -KILL "$wrapper_pid" 2>/dev/null || true
+  fi
+  kill -TERM "$watchdog_pid" 2>/dev/null || true
+  wait "$watchdog_pid" 2>/dev/null || true
+  wait "$wrapper_pid" 2>/dev/null || rc=$?
+  if kill -0 "$child_pid" 2>/dev/null; then
+    child_alive=1
+    kill -KILL "$child_pid" 2>/dev/null || true
+  fi
+
+  assert_eq "$timed_out" "0" "$label: wrapper exits within 1.8 seconds of cancellation"
+  assert_eq "$child_alive" "0" "$label: Codex PID is gone when wrapper exits"
+  assert_eq "$rc" "$expected_rc" "$label: wrapper propagates the interruption exit code"
+  local output
+  output="$(cat "$report")"
+  assert_contains "$output" "status: interrupted (SIG$signal) (exit $expected_rc)" "$label: interrupted status"
+  assert_contains "$output" "cwd: $worktree" "$label: reports the actual worktree path"
+  assert_contains "$output" "session_id: 11111111-2222-3333-4444-555555555555" "$label: emits session_id for resume"
+  assert_contains "$output" "log_file:" "$label: reports the log file path"
+  assert_contains "$output" "--- WORKTREE CHANGES ---" "$label: reports worktree changes"
+  assert_contains "$output" "?? todo.txt" "$label: lists the partial edit"
+  if [[ -n "$late_file" ]]; then
+    sleep 0.85
+    assert_eq "$([[ -e "$late_file" ]] && echo present || echo absent)" "absent" "$label: descendant never writes late.txt"
+    assert_not_contains "$output" "?? late.txt" "$label: snapshot has no late write"
+  fi
+}
+
+assert_interruption term-descendant TERM 143 0
+MOCK_CODEX_LATE_NEW_SESSION=1 assert_interruption term-setsid-descendant TERM 143 0
+assert_interruption int-descendant INT 130 0
+assert_interruption stubborn TERM 143 1
+
+# 9b. A child that invokes the wrapper again is rejected by the inherited guard.
+NESTED_LOG="$TMP_ROOT/nested.log"
+NESTED_OUTPUT="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$TMP_ROOT/nested.args" MOCK_CODEX_NESTED_WRAPPER="$WRAPPER" \
+  CODEX_WORKER_ACTIVE=0 bash "$WRAPPER" --cwd "$WORK_REPO" --log "$NESTED_LOG" --prompt "Outer task"
+)"
+assert_contains "$NESTED_OUTPUT" "status: ok (exit 0)" "outer worker succeeds"
+assert_contains "$(cat "$NESTED_LOG")" "nested exit: 2" "nested worker exits 2"
+assert_contains "$(cat "$NESTED_LOG")" "nested run_codex.sh invocation is not allowed" "nested worker error is clear"
 
 # 10. argument validation: invalid --effort, --sandbox, --worktree in review, duplicate --review-flag
 set +e

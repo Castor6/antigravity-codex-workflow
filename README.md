@@ -24,7 +24,7 @@ This repo is **not** a heavy multi-agent framework and injects **nothing** into 
 
 ## Quick Start (10 Seconds, No Commands Needed)
 
-**Prerequisites**: [Google Antigravity](https://antigravity.google/) + a locally installed and signed-in [OpenAI Codex CLI](https://github.com/openai/codex) (`codex --version`).
+**Prerequisites**: [Google Antigravity](https://antigravity.google/) + a locally installed and signed-in [OpenAI Codex CLI](https://github.com/openai/codex) (`codex --version`; wrapper tested on macOS system `/bin/bash 3.2`, Linux GNU Bash 5+, and Codex CLI `0.172.x` exec/resume/review flag contracts).
 
 Just send this one sentence to **Antigravity**:
 
@@ -76,7 +76,7 @@ cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 
 | # | Mechanism | What Headache It Eliminates | Reference |
 | :-: | :--- | :--- | :--- |
-| **01** | **Zero-Noise Wrapper (`run_codex.sh`)** | Keeps MCP/hook log spam out of context, prints only the clean `-o` report, extracts `session_id` & `tokens_used` for `resume`, supports `--worktree` isolation, and cleans up child processes on cancel. | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) |
+| **01** | **Zero-Noise Wrapper (`run_codex.sh`)** | Mechanically strips MCP/hook spam, prints only `-o` output, validates strict UUID on `resume`, blocks nested re-entry (`CODEX_WORKER_ACTIVE=1`), supports `--worktree`, and terminates the entire child process group (`TERM` → bounded `KILL`) before snapshotting dirty files. | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) |
 | **02** | **Blind Planning + Max 1-Round Critique** | Sends **only** your raw goal + repo pointers (never Antigravity's draft) so Codex challenges assumptions instead of agreeing. Runs at most 1 critique round only on real structural disagreement. | [`plan.md`](./skills/codex-worker/references/plan.md) |
 | **03** | **Role Split + Small-Task Threshold** | Antigravity owns overall plan, API contracts, all UI/visuals, and diff review; Codex owns contract-locked backend & UI-free pure logic. Small or tightly coupled edits stay local so dispatch never costs more than the edit. | [`backend.md`](./skills/codex-worker/references/backend.md) |
 | **04** | **Anti-Over-Defense & Test Budget** | Enforces single-boundary validation, zero speculative abstractions, and proportional high-signal tests (`smoke-only` vs `high-signal`), backed by mandatory `git diff --stat` checks and `resume` trim passes. | [`backend.md`](./skills/codex-worker/references/backend.md) |
@@ -87,7 +87,9 @@ cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 
 ## Model Tiers & Quota Discipline
 
-Every call passes `--effort` explicitly (`codex` defaults to `low` otherwise). Default commands **omit `--model`** so `$CODEX_WORKER_MODEL` or your `~/.codex/config.toml` applies cleanly across any Codex plan:
+Standard skill calls pass `--effort` explicitly (when omitted, Codex inherits CLI config / model defaults). Default CLI examples omit `--model` to inherit `$CODEX_WORKER_MODEL` or `~/.codex/config.toml` — note that `run_codex.sh` does not block a Frontier model if your local config defaults to one, so set `CODEX_WORKER_MODEL` (or pass `--model <workhorse>`) when you want routine calls pinned to a Workhorse tier:
+
+> **Enforcement boundary**: `run_codex.sh` mechanically enforces argument/UUID validation, explicit `-s read-only` in `review`, `review_model` override when `--model` is passed, output collision safety, nested re-entry blocking, and process-group cleanup on cancel. Model tier approval, review round caps, file ownership isolation, and diff/image verification are workflow rules enforced by the Antigravity coordinator.
 
 | Tier | Recommended Model | `--effort` | Typical Use & Policy |
 | :--- | :--- | :--- | :--- |

@@ -4,7 +4,7 @@ Use Codex as an independent, read-only second pair of eyes before closing out no
 
 ## 1. Tiered Review Matrix (L0–L3)
 
-Always pass `--effort` explicitly (`codex` defaults to `low` otherwise). Model recommendations below use the Workhorse tier (`gpt-6.2-sol`, or user's configured Codex default) and Frontier tier (`gpt-6.2-astra`):
+Standard calls pass `--effort` explicitly (omitting `--effort` inherits CLI config / model defaults). Model recommendations below distinguish Workhorse (`gpt-6.2-sol`, or user's configured Workhorse default) from Frontier (`gpt-6.2-astra`) — check the effective model if `~/.codex/config.toml` defaults to Frontier and pass an explicit Workhorse `--model` for L1/L2:
 
 | Tier | Model Tier & Effort | When to Trigger | Authorization |
 | :--- | :--- | :--- | :--- |
