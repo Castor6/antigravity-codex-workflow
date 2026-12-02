@@ -569,6 +569,13 @@ OUT_OFF_UNACC="$(
 chmod 700 "$UNACCESSIBLE_DIR"
 assert_contains "$OUT_OFF_UNACC" "status: ok (exit 0)" "audit=off skips resolving unreachable audit dir"
 
+# 11j. Long repo/model names truncate within column width including ellipsis
+LONG_AUDIT="$TMP_ROOT/audit-colwidth"
+mkdir -p -- "$LONG_AUDIT"
+printf '{"schema_version":1,"run_id":"20261202T140000Z_wide0001","started_at":"2026-12-02T14:00:00Z","finished_at":"2026-12-02T14:00:01Z","duration_ms":100,"caller":"manual","antigravity_conversation_id":"","antigravity_trajectory_id":"","antigravity_project_id":"","mode":"exec","scene":"review.l2","requested_model":"","effective_model":"very-long-model-name-v2","requested_effort":"high","effective_effort":"high","sandbox":"read-only","worktree":false,"review_flag":"","repo_root":"/tmp/antigravity-codex-workflow","cwd":"/tmp/antigravity-codex-workflow","effective_cwd":"/tmp/antigravity-codex-workflow","git_branch":"main","git_head":"abc1234","session_id":"66666666-2222-3333-4444-555555555555","resumed_session_id":"","status":"ok","exit_code":0,"tokens_used":100,"prompt_chars":2,"output_chars":2,"prompt_preview":"hi","run_dir":"","prompt_file":"","out_file":"","log_file":""}\n' >"$LONG_AUDIT/audit.jsonl"
+WIDE_OUT="$(bash "$AUDITOR" --dir "$LONG_AUDIT" --recent 5)"
+assert_contains "$WIDE_OUT" "antigravity-c... review.l2 very-long-m..." "long repo/model values fit column width including ellipsis"
+
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
   exit 1

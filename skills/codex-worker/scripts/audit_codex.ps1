@@ -296,7 +296,8 @@ function Format-Trunc {
   param([string]$Text, [int]$MaxLen)
   if (-not $Text) { return '' }
   if ($Text.Length -le $MaxLen) { return $Text }
-  return ($Text.Substring(0, $MaxLen) + '...')
+  if ($MaxLen -le 3) { return ('...').Substring(0, [Math]::Max(0, $MaxLen)) }
+  return ($Text.Substring(0, $MaxLen - 3) + '...')
 }
 
 function Get-RepoBaseName {

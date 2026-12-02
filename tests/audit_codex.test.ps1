@@ -562,6 +562,13 @@ exit 0
   $badStatsJson = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $badAudit, '--stats', '--json')
   Assert-Eq "$($badStatsJson.ExitCode)" '0' '--stats --json handles Keys group names cleanly'
 
+  $wideAudit = Join-Path $TmpRoot 'audit-colwidth'
+  [void](New-Item -ItemType Directory -Path $wideAudit -Force)
+  $wideRec = '{"schema_version":1,"run_id":"20261202T140000Z_wide0001","started_at":"2026-12-02T14:00:00Z","finished_at":"2026-12-02T14:00:01Z","duration_ms":100,"caller":"manual","antigravity_conversation_id":"","antigravity_trajectory_id":"","antigravity_project_id":"","mode":"exec","scene":"review.l2","requested_model":"","effective_model":"very-long-model-name-v2","requested_effort":"high","effective_effort":"high","sandbox":"read-only","worktree":false,"review_flag":"","repo_root":"C:\\antigravity-codex-workflow","cwd":"C:\\antigravity-codex-workflow","effective_cwd":"C:\\antigravity-codex-workflow","git_branch":"main","git_head":"abc1234","session_id":"66666666-2222-3333-4444-555555555555","resumed_session_id":"","status":"ok","exit_code":0,"tokens_used":100,"prompt_chars":2,"output_chars":2,"prompt_preview":"hi","run_dir":"","prompt_file":"","out_file":"","log_file":""}'
+  [System.IO.File]::WriteAllText((Join-Path $wideAudit 'audit.jsonl'), ($wideRec + "`n"), $utf8NoBom)
+  $wideOut = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $wideAudit, '--recent', '5')
+  Assert-Contains $wideOut.Stdout 'antigravity-c... review.l2 very-long-m...' 'long repo/model values fit column width including ellipsis'
+
   Write-Output "Passed: $($script:Pass), Failed: $($script:Fail)"
   if ($script:Fail -gt 0) { exit 1 }
 } finally {

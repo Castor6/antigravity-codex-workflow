@@ -849,21 +849,26 @@ awk '
     if (i <= n) return 0
     return ("run_id" in out)
   }
-  function utf8_trunc(s, max_chars,    i, n, chars, b, step, out) {
+  function utf8_trunc(s, max_chars,    i, n, chars, keep, b, step, full, prefix) {
     n = length(s)
-    i = 1; chars = 0; out = ""
+    keep = (max_chars > 3 ? max_chars - 3 : 0)
+    i = 1; chars = 0; full = ""; prefix = ""
     while (i <= n) {
       b = ord[substr(s, i, 1)]
       if (b < 128) step = 1
       else if (b < 224) step = 2
       else if (b < 240) step = 3
       else step = 4
-      if (chars >= max_chars) return out "..."
-      out = out substr(s, i, step)
+      if (i + step - 1 > n) break
+      if (chars >= max_chars) {
+        return (max_chars > 3 ? prefix "..." : substr("...", 1, max_chars))
+      }
+      full = full substr(s, i, step)
+      if (chars < keep) prefix = prefix substr(s, i, step)
       i += step
       chars++
     }
-    return out
+    return full
   }
   function basename_str(p,    idx) {
     if (p == "") return "-"
