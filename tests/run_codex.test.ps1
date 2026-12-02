@@ -101,7 +101,8 @@ function Invoke-Wrapper {
     [string[]]$WrapperArgs,
     [hashtable]$EnvOverrides = @{},
     [string]$WorkingDir = $TmpRoot,
-    [string]$StdinText = $null
+    [string]$StdinText = $null,
+    [byte[]]$StdinBytes = $null
   )
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $PsExe
@@ -171,12 +172,16 @@ function Invoke-Wrapper {
   [void]$p.Start()
   $outTask = $p.StandardOutput.ReadToEndAsync()
   $errTask = $p.StandardError.ReadToEndAsync()
-  if ($null -ne $StdinText) {
+  $stdinBase = $p.StandardInput.BaseStream
+  if ($null -ne $StdinBytes) {
+    $stdinBase.Write($StdinBytes, 0, $StdinBytes.Length)
+    $stdinBase.Flush()
+  } elseif ($null -ne $StdinText) {
     $bytes = $utf8NoBom.GetBytes($StdinText)
-    $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-    $p.StandardInput.BaseStream.Flush()
+    $stdinBase.Write($bytes, 0, $bytes.Length)
+    $stdinBase.Flush()
   }
-  $p.StandardInput.Close()
+  $stdinBase.Close()
   $p.WaitForExit()
   $stdout = $outTask.GetAwaiter().GetResult()
   $stderr = $errTask.GetAwaiter().GetResult()
@@ -220,8 +225,14 @@ if ($argsLog) {
   [System.IO.File]::WriteAllLines($argsLog, $lines, $utf8NoBom)
 }
 if ($readStdin -and $stdinLog) {
-  $stdinData = [Console]::In.ReadToEnd()
-  [System.IO.File]::WriteAllText($stdinLog, $stdinData, $utf8NoBom)
+  $inStream = [Console]::OpenStandardInput()
+  $ms = New-Object System.IO.MemoryStream
+  try {
+    $inStream.CopyTo($ms)
+    [System.IO.File]::WriteAllBytes($stdinLog, $ms.ToArray())
+  } finally {
+    $ms.Dispose()
+  }
 }
 
 [Console]::Out.WriteLine('[mcp-noise] connecting to noisy server...')
@@ -604,6 +615,26 @@ exit /b 0
   Assert-Eq "$($resCmdShim.ExitCode)" '0' '.cmd shim invocation exits 0'
   Assert-Contains $resCmdShim.Stdout 'session_id: 22222222-2222-3333-4444-555555555555' '.cmd shim takes PATH precedence over later .ps1'
   Assert-Contains ([System.IO.File]::ReadAllText($cmdArgsFile, $utf8NoBom)) 'model_reasoning_effort' '.cmd shim receives -c effort arg'
+
+  # 10d. UTF-8 BOM on redirected stdin is stripped cleanly (BOM-only treated as empty; BOM+text stripped)
+  $bomOnly = [byte[]]@(0xEF, 0xBB, 0xBF)
+  $argsBomReview = Join-Path $TmpRoot 'args_bom_review.txt'
+  $resBomReview = Invoke-Wrapper -StdinBytes $bomOnly -EnvOverrides @{
+    PATH = $testPath
+    MOCK_CODEX_ARGS_FILE = $argsBomReview
+  } -WrapperArgs @('--mode', 'review', '--cwd', $WorkRepo, '--review-flag', '--uncommitted')
+  Assert-Eq "$($resBomReview.ExitCode)" '0' 'BOM-only stdin does not conflict with --review-flag'
+
+  $bomPromptBytes = $bomOnly + $utf8NoBom.GetBytes('BOM prefixed prompt')
+  $argsBomPrompt = Join-Path $TmpRoot 'args_bom_prompt.txt'
+  $stdinBomPrompt = Join-Path $TmpRoot 'stdin_bom_prompt.txt'
+  $resBomPrompt = Invoke-Wrapper -StdinBytes $bomPromptBytes -EnvOverrides @{
+    PATH = $testPath
+    MOCK_CODEX_ARGS_FILE = $argsBomPrompt
+    MOCK_CODEX_STDIN_FILE = $stdinBomPrompt
+  } -WrapperArgs @('--cwd', $WorkRepo)
+  Assert-Eq "$($resBomPrompt.ExitCode)" '0' 'BOM-prefixed stdin succeeds'
+  Assert-Eq ([System.IO.File]::ReadAllText($stdinBomPrompt, $utf8NoBom)) 'BOM prefixed prompt' 'leading UTF-8 BOM stripped from stdin prompt'
 
   # 11. Agent Skills spec guard: SKILL.md frontmatter description must be <= 1024 characters
   $skillLines = [System.IO.File]::ReadAllLines($SkillFile, $utf8NoBom)

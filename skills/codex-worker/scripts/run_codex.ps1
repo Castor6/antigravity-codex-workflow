@@ -702,9 +702,27 @@ if ($script:PromptSet) {
     $hasPrompt = $true
   }
 } elseif ([Console]::IsInputRedirected) {
-  $stdinText = [Console]::In.ReadToEnd()
-  if ($stdinText -and $stdinText.Length -gt 0) {
-    [System.IO.File]::WriteAllText($promptFile, $stdinText, $utf8NoBom)
+  $inStream = [Console]::OpenStandardInput()
+  $ms = New-Object System.IO.MemoryStream
+  try {
+    $inStream.CopyTo($ms)
+    $rawBytes = $ms.ToArray()
+  } finally {
+    $ms.Dispose()
+  }
+  # Strip a leading UTF-8 BOM (EF BB BF) that Windows PowerShell hosts may prepend to redirected stdin.
+  $offset = 0
+  if ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
+    $offset = 3
+  }
+  $remaining = $rawBytes.Length - $offset
+  if ($remaining -gt 0) {
+    $fs = [System.IO.File]::Open($promptFile, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+    try {
+      $fs.Write($rawBytes, $offset, $remaining)
+    } finally {
+      $fs.Dispose()
+    }
     $hasPrompt = $true
   }
 }
@@ -913,12 +931,14 @@ try {
   $stdoutTask = $proc.StandardOutput.BaseStream.CopyToAsync($outStream)
   $stderrTask = $proc.StandardError.BaseStream.CopyToAsync($errStream)
 
+  $stdinBase = $proc.StandardInput.BaseStream
   if ($hasPrompt) {
     $promptBytes = [System.IO.File]::ReadAllBytes($promptFile)
-    $proc.StandardInput.BaseStream.Write($promptBytes, 0, $promptBytes.Length)
-    $proc.StandardInput.BaseStream.Flush()
+    $stdinBase.Write($promptBytes, 0, $promptBytes.Length)
+    $stdinBase.Flush()
   }
-  $proc.StandardInput.Close()
+  # Close BaseStream directly so StreamWriter never flushes a UTF-8 BOM preamble into stdin.
+  $stdinBase.Close()
 
   # Poll WaitForExit in short slices so Ctrl+C / pipeline stop interrupts promptly in PowerShell.
   while (-not $proc.WaitForExit(100)) {
