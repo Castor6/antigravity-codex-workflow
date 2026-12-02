@@ -634,7 +634,9 @@ exit /b 0
     MOCK_CODEX_STDIN_FILE = $stdinBomPrompt
   } -WrapperArgs @('--cwd', $WorkRepo)
   Assert-Eq "$($resBomPrompt.ExitCode)" '0' 'BOM-prefixed stdin succeeds'
-  Assert-Eq ([System.IO.File]::ReadAllText($stdinBomPrompt, $utf8NoBom)) 'BOM prefixed prompt' 'leading UTF-8 BOM stripped from stdin prompt'
+  $rawForwarded = [System.IO.File]::ReadAllBytes($stdinBomPrompt)
+  $expectedForwarded = $utf8NoBom.GetBytes('BOM prefixed prompt')
+  Assert-Eq ([BitConverter]::ToString($rawForwarded)) ([BitConverter]::ToString($expectedForwarded)) 'leading UTF-8 BOM stripped cleanly without re-adding BOM'
 
   # 11. Agent Skills spec guard: SKILL.md frontmatter description must be <= 1024 characters
   $skillLines = [System.IO.File]::ReadAllLines($SkillFile, $utf8NoBom)

@@ -2,9 +2,10 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# Ensure UTF-8 console output without BOM when redirected.
+# Ensure UTF-8 console streams without BOM so Process.Start() never prepends a BOM to child stdin.
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 try {
+  [Console]::InputEncoding = $utf8NoBom
   [Console]::OutputEncoding = $utf8NoBom
 } catch {
   # Ignore if no console handle is attached.
@@ -710,10 +711,13 @@ if ($script:PromptSet) {
   } finally {
     $ms.Dispose()
   }
-  # Strip a leading UTF-8 BOM (EF BB BF) that Windows PowerShell hosts may prepend to redirected stdin.
+  # Strip leading UTF-8 BOM(s) (EF BB BF) that Windows PowerShell hosts may prepend to redirected stdin.
   $offset = 0
-  if ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
-    $offset = 3
+  while (($offset + 3) -le $rawBytes.Length -and
+         $rawBytes[$offset] -eq 0xEF -and
+         $rawBytes[$offset + 1] -eq 0xBB -and
+         $rawBytes[$offset + 2] -eq 0xBF) {
+    $offset += 3
   }
   $remaining = $rawBytes.Length - $offset
   if ($remaining -gt 0) {
