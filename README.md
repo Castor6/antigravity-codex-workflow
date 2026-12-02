@@ -18,18 +18,18 @@ If you use both tools day to day, you already know the pairing makes sense: Gemi
 3. **Defensive bloat & bad delegation**: Left unchecked, Codex pads internal helpers with redundant null-checks and mock-heavy tests — or you waste more time prompting and reviewing a 20-line edit than just making it locally.
 4. **Runaway reviews & quota surprises**: Code reviews either spiral into endless nitpick loops or silently burn your most expensive frontier model.
 
-This repo is **not** a heavy multi-agent framework and injects **nothing** into global rules or background daemons. It packages one on-demand `SKILL.md` and a zero-dependency Bash wrapper to solve those exact friction points cleanly.
+This repo is **not** a heavy multi-agent framework and injects **nothing** into global rules or background daemons. It packages one on-demand `SKILL.md` and zero-dependency native wrappers (`run_codex.sh` for macOS/Linux Bash and `run_codex.ps1` for Windows PowerShell) to solve those exact friction points cleanly.
 
 ---
 
 ## Quick Start (10 Seconds, No Commands Needed)
 
-**Prerequisites**: [Google Antigravity](https://antigravity.google/) + a locally installed and signed-in [OpenAI Codex CLI](https://github.com/openai/codex) (`codex --version`; wrapper tested on macOS system `/bin/bash 3.2`, Linux GNU Bash 5+, and Codex CLI `0.172.x` exec/resume/review flag contracts).
+**Prerequisites**: [Google Antigravity](https://antigravity.google/) + a locally installed and signed-in [OpenAI Codex CLI](https://github.com/openai/codex) (`codex --version`; wrappers tested on macOS system `/bin/bash 3.2`, Linux GNU Bash 5+, Windows PowerShell 5.1 / 7+, and Codex CLI `0.172.x` exec/resume/review flag contracts).
 
 Just send this one sentence to **Antigravity**:
 
 ```text
-Please install the codex-worker skill from https://github.com/jevonhou/antigravity-codex-workflow: clone it to a clean local directory, run `bash tests/run_codex.test.sh` first to confirm the wrapper passes, then link skills/codex-worker into ~/.gemini/config/skills/codex-worker (if a non-symlink directory already exists there, stop and ask me first).
+Please install the codex-worker skill from https://github.com/Castor6/antigravity-codex-workflow: clone it to a clean local directory, run the OS-appropriate offline test first (`bash tests/run_codex.test.sh` on macOS/Linux or `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_codex.test.ps1` on Windows) to confirm the wrapper passes, then link or install skills/codex-worker into ~/.gemini/config/skills/codex-worker (if a non-symlink directory already exists there, stop and ask me first).
 ```
 
 ### How to Use It (You Don't Even Need to Mention "Codex")
@@ -49,7 +49,7 @@ No need to memorize terms like "anti-bloat guardrails" or "L2 audit", and no nee
 <summary>Manual CLI installation (for advanced users)</summary>
 
 ```bash
-git clone https://github.com/jevonhou/antigravity-codex-workflow.git && cd antigravity-codex-workflow
+git clone https://github.com/Castor6/antigravity-codex-workflow.git && cd antigravity-codex-workflow
 
 # Run zero-token offline self-test first; abort install if anything fails
 bash tests/run_codex.test.sh && {
@@ -68,6 +68,21 @@ mkdir -p /path/to/your-repo/.agents/skills
 cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 ```
 
+**Windows (PowerShell):**
+
+```powershell
+git clone https://github.com/Castor6/antigravity-codex-workflow.git
+Set-Location antigravity-codex-workflow
+
+# Run zero-token offline self-test first
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_codex.test.ps1
+
+# Global install into ~/.gemini/config/skills/codex-worker
+$Target = Join-Path $HOME '.gemini\config\skills\codex-worker'
+New-Item -ItemType Directory -Path (Split-Path $Target -Parent) -Force | Out-Null
+Copy-Item -Path 'skills\codex-worker' -Destination $Target -Recurse -Force
+```
+
 </details>
 
 ---
@@ -76,7 +91,7 @@ cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 
 | # | Mechanism | What Headache It Eliminates | Reference |
 | :-: | :--- | :--- | :--- |
-| **01** | **Zero-Noise Wrapper (`run_codex.sh`)** | Mechanically strips MCP/hook spam, prints only `-o` output, validates strict UUID on `resume`, blocks nested re-entry (`CODEX_WORKER_ACTIVE=1`), supports `--worktree`, and terminates the entire child process group (`TERM` → bounded `KILL`) before snapshotting dirty files. | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) |
+| **01** | **Cross-Platform Zero-Noise Wrapper (`run_codex.sh` / `run_codex.ps1`)** | Automatically selects native Bash (macOS/Linux) or PowerShell (Windows): mechanically strips MCP/hook spam, prints only `-o` output, resolves `~/.codex-worker/config.toml`, validates strict UUID on `resume`, blocks nested re-entry (`CODEX_WORKER_ACTIVE=1`), supports `--worktree`, and terminates the entire child process group/tree before snapshotting dirty files. | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) / [`run_codex.ps1`](./skills/codex-worker/scripts/run_codex.ps1) |
 | **02** | **Blind Planning + Max 1-Round Critique** | Sends **only** your raw goal + repo pointers (never Antigravity's draft) so Codex challenges assumptions instead of agreeing. Runs at most 1 critique round only on real structural disagreement. | [`plan.md`](./skills/codex-worker/references/plan.md) |
 | **03** | **Role Split + Small-Task Threshold** | Antigravity owns overall plan, API contracts, all UI/visuals, and diff review; Codex owns contract-locked backend & UI-free pure logic. Small or tightly coupled edits stay local so dispatch never costs more than the edit. | [`backend.md`](./skills/codex-worker/references/backend.md) |
 | **04** | **Anti-Over-Defense & Test Budget** | Enforces single-boundary validation, zero speculative abstractions, and proportional high-signal tests (`smoke-only` vs `high-signal`), backed by mandatory `git diff --stat` checks and `resume` trim passes. | [`backend.md`](./skills/codex-worker/references/backend.md) |
@@ -85,69 +100,118 @@ cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 
 ---
 
-## Model Tiers & Quota Discipline
+## Per-Scene Configuration & Quota Discipline (`~/.codex-worker/config.toml`)
 
-Standard skill calls pass `--effort` explicitly (when omitted, Codex inherits CLI config / model defaults). Default CLI examples omit `--model` to inherit `$CODEX_WORKER_MODEL` or `~/.codex/config.toml` — note that `run_codex.sh` does not block a Frontier model if your local config defaults to one, so set `CODEX_WORKER_MODEL` (or pass `--model <workhorse>`) when you want routine calls pinned to a Workhorse tier:
+All operating systems share a unified optional config file at **`~/.codex-worker/config.toml`** (Windows: `%USERPROFILE%\.codex-worker\config.toml`; template: [`config.example.toml`](./skills/codex-worker/config.example.toml)). **Every field is optional** — leave any key empty or omit the file completely to fall back automatically:
 
-> **Enforcement boundary**: `run_codex.sh` mechanically enforces argument/UUID validation, explicit `-s read-only` in `review`, `review_model` override when `--model` is passed, output collision safety, nested re-entry blocking, and process-group cleanup on cancel. Model tier approval, review round caps, file ownership isolation, and diff/image verification are workflow rules enforced by the Antigravity coordinator.
+```toml
+# ~/.codex-worker/config.toml (all fields optional; leave empty to fall back)
 
-| Tier | Recommended Model | `--effort` | Typical Use & Policy |
+[default]
+model = ""
+effort = ""
+
+[plan]
+model = ""
+effort = ""       # built-in default: xhigh
+
+[backend]
+model = ""
+effort = ""       # built-in default: high
+
+[review.l1]
+model = ""
+effort = ""       # built-in default: high
+
+[review.l2]
+model = ""
+effort = ""       # built-in default: xhigh
+
+[review.l3]
+model = ""
+effort = ""       # built-in default: max (Frontier final gate; approval-gated)
+
+[imagegen]
+model = ""
+effort = ""       # built-in default: medium
+```
+
+Resolution priority:
+- **Model**: CLI `--model` > `[scene].model` > `$CODEX_WORKER_MODEL` > `[default].model` > `~/.codex/config.toml`
+- **Effort**: CLI `--effort` > `[scene].effort` > `$CODEX_WORKER_EFFORT` > `[default].effort` > built-in scene default > `~/.codex/config.toml`
+
+> **Enforcement boundary**: Both `run_codex.sh` and `run_codex.ps1` mechanically enforce argument/UUID validation, `~/.codex-worker/config.toml` scene resolution, explicit `-s read-only` in `review`, `review_model` override whenever a model is resolved, output collision safety, nested re-entry blocking, and process-group/tree cleanup on cancel. L3 approval gating, review round caps, file ownership isolation, and diff/image verification are workflow rules enforced by the Antigravity coordinator.
+
+| Scene (`--scene`) | Recommended Tier | Built-in Default Effort | Typical Use & Policy |
 | :--- | :--- | :--- | :--- |
-| **Fast / Trim** | Workhorse (e.g. `gpt-6.2-sol`) | `medium` | Targeted follow-ups, `resume` diff-trimming, batched `imagegen` |
-| **Standard / L1** | Workhorse (e.g. `gpt-6.2-sol`) | `high` | Standard backend features, L1 routine review |
-| **Deep / Blind Plan / L2** | Workhorse (e.g. `gpt-6.2-sol`) | `xhigh` / `max` | Blind architecture planning & 1-round critique (`xhigh` default; `max` for irreversible migrations/auth/sync), concurrency, cross-module closeout (`xhigh`), high-risk auth/billing/release scripts (`max`) |
-| **Final Gate / L3** | Frontier (e.g. `gpt-6.2-astra`) | `max` | High-stakes release audit or unsolved RCA — **explicit user approval required, never auto-triggered** |
+| `imagegen` | Workhorse | `medium` | Batched raster asset generation |
+| `backend` | Workhorse | `high` | Standard backend features (`--effort xhigh` for hard concurrency, `--effort medium` for `resume` trims) |
+| `review.l1` | Workhorse | `high` | Single-module routine review |
+| `plan` | Workhorse | `xhigh` | Blind architecture planning & 1-round critique (`--effort max` for irreversible migrations/auth/sync) |
+| `review.l2` | Workhorse | `xhigh` | Cross-module / pre-commit closeout (`--effort max` for high-risk auth/billing/migrations/release scripts) |
+| `review.l3` | Frontier | `max` | High-stakes release audit or unsolved RCA — **explicit user approval required, never auto-triggered** |
 
 ---
 
 ## Standalone Wrapper CLI Usage
 
-You can also invoke `run_codex.sh` directly from your terminal or scripts (omit `--model` to inherit `$CODEX_WORKER_MODEL` or `~/.codex/config.toml`; pass `--model <name>` only when intentionally overriding for a model enabled on your account):
+`run_codex.sh` (macOS/Linux) and `run_codex.ps1` (Windows PowerShell) expose identical flags and can also be invoked directly from your terminal or scripts:
 
 ```bash
-# Blind read-only architectural pass (default xhigh; escalate to max for irreversible core migrations/auth/sync)
+# Blind read-only architectural pass (reads [plan], built-in xhigh; add --effort max for high-risk designs)
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
+  --scene plan \
   --sandbox read-only \
-  --effort xhigh \
   --cwd /path/to/repo \
   --prompt "Perform a read-only architecture and failure-mode analysis..."
 
-# Isolated backend implementation in a managed Git worktree
+# Isolated backend implementation in a managed Git worktree (reads [backend], built-in high)
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
+  --scene backend \
   --sandbox workspace-write \
   --worktree \
-  --effort high \
   --cwd /path/to/repo \
   --prompt "Implement backend/ under the agreed contract..."
 
 # Built-in scoped read-only L2 review (uncommitted, --base main, or --commit <sha>; no --prompt)
 skills/codex-worker/scripts/run_codex.sh \
   --mode review \
-  --effort xhigh \
+  --scene review.l2 \
   --cwd /path/to/repo \
   --review-flag --uncommitted
 
 # Custom-criteria read-only L2 audit (combine explicit scope + custom checklist)
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
+  --scene review.l2 \
   --sandbox read-only \
-  --effort xhigh \
   --cwd /path/to/repo \
   --prompt "Audit uncommitted changes for real reproducible bugs, contract drift, and race conditions."
 
 # Resume a previous session (--session is required; pass the exact `cwd:` printed in Round 1.
-# If Round 1 used --worktree, pass that worktree path — never the main repo path — so older and newer Codex CLIs stay isolated.)
+# If Round 1 used --worktree, pass that worktree path — never the main repo path.)
 skills/codex-worker/scripts/run_codex.sh \
   --mode resume \
+  --scene backend \
   --session "<session_id>" \
   --cwd "<cwd_from_round_1>" \
   --effort medium \
   --prompt "Keep the core fix, remove redundant internal null-checks."
 ```
 
-Optional environment defaults (CLI flags always take precedence):
+On Windows PowerShell, pass the exact same flags to `run_codex.ps1`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File skills/codex-worker/scripts/run_codex.ps1 `
+  --mode review `
+  --scene review.l2 `
+  --cwd D:\path\to\repo `
+  --review-flag --uncommitted
+```
+
+Optional environment overrides remain supported (and `CODEX_WORKER_CONFIG` overrides the config file path):
 
 ```bash
 export CODEX_WORKER_MODEL="gpt-6.2-sol"
@@ -167,15 +231,18 @@ antigravity-codex-workflow/
 ├── skills/
 │   └── codex-worker/
 │       ├── SKILL.md
+│       ├── config.example.toml
 │       ├── references/
 │       │   ├── plan.md
 │       │   ├── backend.md
 │       │   ├── review.md
 │       │   └── imagegen.md
 │       └── scripts/
-│           └── run_codex.sh
+│           ├── run_codex.sh
+│           └── run_codex.ps1
 ├── tests/
-│   └── run_codex.test.sh
+│   ├── run_codex.test.sh
+│   └── run_codex.test.ps1
 ├── README.md
 ├── README.zh-CN.md
 └── LICENSE

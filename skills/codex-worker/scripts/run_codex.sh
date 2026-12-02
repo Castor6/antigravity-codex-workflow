@@ -7,10 +7,13 @@ if [[ "${CODEX_WORKER_ACTIVE:-0}" == "1" ]]; then
 fi
 
 MODE="exec"
+SCENE=""
 CWD=""
 CWD_SET=0
-MODEL="${CODEX_WORKER_MODEL:-}"
-EFFORT="${CODEX_WORKER_EFFORT:-}"
+MODEL=""
+MODEL_CLI_SET=0
+EFFORT=""
+EFFORT_CLI_SET=0
 SANDBOX="workspace-write"
 SANDBOX_SET=0
 WORKTREE=0
@@ -67,6 +70,7 @@ emit_report() {
 
   echo "status: $status_label (exit $exit_code)"
   echo "mode: $MODE"
+  [[ -n "$SCENE" ]] && echo "scene: $SCENE"
   echo "cwd: $report_cwd"
   [[ -n "$extracted_session" ]] && echo "session_id: $extracted_session"
   [[ -n "$tokens_used" ]] && echo "tokens_used: $tokens_used"
@@ -210,13 +214,16 @@ extracts session_id and token usage, and prints only the clean final report (-o)
 
 Options:
   --mode <exec|resume|review>   Execution mode (default: exec)
+  --scene <name>                Optional workflow scene for config.toml lookup and default effort:
+                                plan | backend | review.l1 | review.l2 | review.l3 | imagegen
   --cwd <dir>                   Working directory (default: current directory;
                                 in resume mode, omit to keep the session's original cwd)
-  --model <name>                Optional model override (defaults to $CODEX_WORKER_MODEL
-                                or ~/.codex/config.toml; in review mode also overrides
-                                review_model)
+  --model <name>                Optional model override (overrides ~/.codex-worker/config.toml,
+                                $CODEX_WORKER_MODEL, and ~/.codex/config.toml; in review mode
+                                also overrides review_model)
   --effort <level>              Reasoning effort: low | medium | high | xhigh | max | ultra
-                                (defaults to $CODEX_WORKER_EFFORT if set)
+                                (overrides ~/.codex-worker/config.toml, $CODEX_WORKER_EFFORT,
+                                and built-in scene defaults)
   --sandbox <mode>              exec / resume: read-only | workspace-write | danger-full-access
                                 (review mode always enforces read-only)
   --worktree                    exec only: run in a new managed Git worktree
@@ -291,12 +298,80 @@ toml_escape_string() {
   printf '%s' "$raw"
 }
 
+read_config_value() {
+  local file="$1"
+  local target_section="$2"
+  local target_key="$3"
+  awk -v target_sec="$target_section" -v target_key="$target_key" '
+    function trim(s) {
+      sub(/^[[:space:]]+/, "", s)
+      sub(/[[:space:]]+$/, "", s)
+      return s
+    }
+    function parse_val(raw,    q, i, c, esc, out, len) {
+      raw = trim(raw)
+      if (raw == "") return ""
+      q = substr(raw, 1, 1)
+      if (q == "\"" || q == "\047") {
+        out = ""
+        esc = 0
+        len = length(raw)
+        for (i = 2; i <= len; i++) {
+          c = substr(raw, i, 1)
+          if (q == "\"" && esc) {
+            if (c == "n") out = out "\n"
+            else if (c == "t") out = out "\t"
+            else out = out c
+            esc = 0
+          } else if (q == "\"" && c == "\\") {
+            esc = 1
+          } else if (c == q) {
+            return out
+          } else {
+            out = out c
+          }
+        }
+        return out
+      }
+      sub(/[[:space:]]*#.*$/, "", raw)
+      return trim(raw)
+    }
+    BEGIN {
+      sec = "default"
+      val = ""
+    }
+    {
+      sub(/\r$/, "")
+      line = trim($0)
+      if (line == "" || substr(line, 1, 1) == "#") next
+      if (substr(line, 1, 1) == "[") {
+        end_idx = index(line, "]")
+        if (end_idx > 1) {
+          sec = trim(substr(line, 2, end_idx - 2))
+        }
+        next
+      }
+      eq = index(line, "=")
+      if (eq > 1 && sec == target_sec) {
+        k = trim(substr(line, 1, eq - 1))
+        if (k == target_key) {
+          val = parse_val(substr(line, eq + 1))
+        }
+      }
+    }
+    END {
+      if (val != "") printf "%s", val
+    }
+  ' "$file"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --mode) MODE="${2:?missing value for --mode}"; shift 2 ;;
+    --scene) SCENE="${2:?missing value for --scene}"; shift 2 ;;
     --cwd) CWD="${2:?missing value for --cwd}"; CWD_SET=1; shift 2 ;;
-    --model) MODEL="${2:?missing value for --model}"; shift 2 ;;
-    --effort) EFFORT="${2:?missing value for --effort}"; shift 2 ;;
+    --model) MODEL="${2:?missing value for --model}"; MODEL_CLI_SET=1; shift 2 ;;
+    --effort) EFFORT="${2:?missing value for --effort}"; EFFORT_CLI_SET=1; shift 2 ;;
     --sandbox) SANDBOX="${2:?missing value for --sandbox}"; SANDBOX_SET=1; shift 2 ;;
     --worktree) WORKTREE=1; shift ;;
     --add-dir) ADD_DIRS+=("${2:?missing value for --add-dir}"); shift 2 ;;
@@ -410,6 +485,65 @@ case "$SANDBOX" in
     exit 2
     ;;
 esac
+
+SCENE_DEFAULT_EFFORT=""
+if [[ -n "$SCENE" ]]; then
+  case "$SCENE" in
+    plan) SCENE_DEFAULT_EFFORT="xhigh" ;;
+    backend) SCENE_DEFAULT_EFFORT="high" ;;
+    review.l1) SCENE_DEFAULT_EFFORT="high" ;;
+    review.l2) SCENE_DEFAULT_EFFORT="xhigh" ;;
+    review.l3) SCENE_DEFAULT_EFFORT="max" ;;
+    imagegen) SCENE_DEFAULT_EFFORT="medium" ;;
+    *)
+      echo "error: unsupported --scene '$SCENE' (expected plan|backend|review.l1|review.l2|review.l3|imagegen)" >&2
+      exit 2
+      ;;
+  esac
+fi
+
+if [[ "${CODEX_WORKER_CONFIG+x}" == "x" ]]; then
+  CONFIG_FILE="$CODEX_WORKER_CONFIG"
+elif [[ -n "${HOME:-}" ]]; then
+  CONFIG_FILE="${HOME%/}/.codex-worker/config.toml"
+else
+  CONFIG_FILE=""
+fi
+
+CFG_SCENE_MODEL=""
+CFG_SCENE_EFFORT=""
+CFG_DEFAULT_MODEL=""
+CFG_DEFAULT_EFFORT=""
+if [[ -n "$CONFIG_FILE" && -f "$CONFIG_FILE" ]]; then
+  CFG_DEFAULT_MODEL="$(read_config_value "$CONFIG_FILE" "default" "model")"
+  CFG_DEFAULT_EFFORT="$(read_config_value "$CONFIG_FILE" "default" "effort")"
+  if [[ -n "$SCENE" ]]; then
+    CFG_SCENE_MODEL="$(read_config_value "$CONFIG_FILE" "$SCENE" "model")"
+    CFG_SCENE_EFFORT="$(read_config_value "$CONFIG_FILE" "$SCENE" "effort")"
+  fi
+fi
+
+if [[ "$MODEL_CLI_SET" -eq 0 ]]; then
+  if [[ -n "$CFG_SCENE_MODEL" ]]; then
+    MODEL="$CFG_SCENE_MODEL"
+  elif [[ -n "${CODEX_WORKER_MODEL:-}" ]]; then
+    MODEL="$CODEX_WORKER_MODEL"
+  elif [[ -n "$CFG_DEFAULT_MODEL" ]]; then
+    MODEL="$CFG_DEFAULT_MODEL"
+  fi
+fi
+
+if [[ "$EFFORT_CLI_SET" -eq 0 ]]; then
+  if [[ -n "$CFG_SCENE_EFFORT" ]]; then
+    EFFORT="$CFG_SCENE_EFFORT"
+  elif [[ -n "${CODEX_WORKER_EFFORT:-}" ]]; then
+    EFFORT="$CODEX_WORKER_EFFORT"
+  elif [[ -n "$CFG_DEFAULT_EFFORT" ]]; then
+    EFFORT="$CFG_DEFAULT_EFFORT"
+  elif [[ -n "$SCENE_DEFAULT_EFFORT" ]]; then
+    EFFORT="$SCENE_DEFAULT_EFFORT"
+  fi
+fi
 
 if [[ -n "$EFFORT" ]]; then
   case "$EFFORT" in

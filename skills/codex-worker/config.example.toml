@@ -1,0 +1,35 @@
+# Copy to ~/.codex-worker/config.toml (macOS/Linux: ~/.codex-worker/config.toml,
+# Windows: %USERPROFILE%\.codex-worker\config.toml).
+# All fields are optional; leave empty or omit to fall back automatically.
+#
+# Resolution priority:
+#   Model : CLI --model > [scene].model > env CODEX_WORKER_MODEL > [default].model > ~/.codex/config.toml
+#   Effort: CLI --effort > [scene].effort > env CODEX_WORKER_EFFORT > [default].effort > scene built-in default > ~/.codex/config.toml
+
+[default]
+model = ""
+effort = ""
+
+[plan]
+model = ""
+effort = ""       # built-in default: xhigh (Agent may pass --effort max for high-risk designs)
+
+[backend]
+model = ""
+effort = ""       # built-in default: high (Agent may pass --effort xhigh for hard concurrency, medium for trims)
+
+[review.l1]
+model = ""
+effort = ""       # built-in default: high (routine single-module review)
+
+[review.l2]
+model = ""
+effort = ""       # built-in default: xhigh (cross-module/deep review; Agent may pass --effort max for high-risk)
+
+[review.l3]
+model = ""
+effort = ""       # built-in default: max (Frontier final gate; still requires explicit user approval)
+
+[imagegen]
+model = ""
+effort = ""       # built-in default: medium

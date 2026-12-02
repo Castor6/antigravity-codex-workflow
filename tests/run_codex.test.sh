@@ -14,6 +14,8 @@ trap 'rm -rf -- "$TMP_ROOT"' EXIT
 
 # Keep all default wrapper temp files contained inside TMP_ROOT so the test leaves no leftovers.
 export TMPDIR="$TMP_ROOT"
+# Isolate tests from any real ~/.codex-worker/config.toml on the host machine.
+export CODEX_WORKER_CONFIG=""
 
 FAKE_BIN="$TMP_ROOT/bin"
 WORK_REPO="$TMP_ROOT/repo"
@@ -495,6 +497,95 @@ assert_contains "$ERR_SANDBOX" "unsupported --sandbox" "prints sandbox error mes
 assert_eq "$RC_WT" "2" "rejects --worktree outside exec mode"
 assert_eq "$RC_DUP" "2" "rejects duplicate --review-flag"
 assert_eq "$RC_BADBASE" "2" "rejects flag-like value for --base"
+
+# 10b. --scene and ~/.codex-worker/config.toml resolution, priority, comments, CRLF, and validation
+CFG_FILE="$TMP_ROOT/config.toml"
+printf '# Global and per-scene config\r\n[default]\r\nmodel = "cfg-default-model" # inline comment\r\neffort = ""\r\n\r\n[plan]\r\nmodel = "gpt-plan"\r\neffort = "max" # override built-in xhigh\r\n\r\n[backend]\r\nmodel = \x27gpt-backend\x27\r\neffort = ""\r\n\r\n[review.l1]\r\nmodel = "gpt-l1"\r\neffort = medium # unquoted with comment\r\n\r\n[review.l2]\r\nmodel = "gpt-l2"\r\n\r\n[review.l3]\r\nmodel = "gpt-l3"\r\n\r\n[imagegen]\r\nmodel = ""\r\n' >"$CFG_FILE"
+
+# Scene config model + effort override built-in scene default
+ARGS_CFG_PLAN="$TMP_ROOT/args_cfg_plan.txt"
+OUT_CFG_PLAN="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_CFG_PLAN" CODEX_WORKER_CONFIG="$CFG_FILE" \
+  bash "$WRAPPER" --scene plan --cwd "$WORK_REPO" --prompt "Design schema"
+)"
+assert_contains "$OUT_CFG_PLAN" "scene: plan" "report prints active scene"
+assert_adjacent_args "$ARGS_CFG_PLAN" "-m" "gpt-plan" "config.toml [plan] model applies"
+assert_adjacent_args "$ARGS_CFG_PLAN" "-c" 'model_reasoning_effort="max"' "config.toml [plan] effort overrides built-in xhigh"
+
+# Scene with empty effort falls back to built-in scene default when [default] effort is empty
+ARGS_CFG_BE="$TMP_ROOT/args_cfg_be.txt"
+OUT_CFG_BE="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_CFG_BE" CODEX_WORKER_CONFIG="$CFG_FILE" \
+  bash "$WRAPPER" --scene backend --cwd "$WORK_REPO" --prompt "Build API"
+)"
+assert_adjacent_args "$ARGS_CFG_BE" "-m" "gpt-backend" "single-quoted [backend] model applies"
+assert_adjacent_args "$ARGS_CFG_BE" "-c" 'model_reasoning_effort="high"' "backend falls back to built-in high effort"
+
+# review.l1 / review.l2 / review.l3 all resolve independently and override review_model in review mode
+ARGS_CFG_L1="$TMP_ROOT/args_cfg_l1.txt"
+OUT_CFG_L1="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_CFG_L1" CODEX_WORKER_CONFIG="$CFG_FILE" \
+  bash "$WRAPPER" --mode review --scene review.l1 --cwd "$WORK_REPO" --review-flag --uncommitted </dev/null
+)"
+assert_adjacent_args "$ARGS_CFG_L1" "-m" "gpt-l1" "config.toml [review.l1] model applies"
+assert_adjacent_args "$ARGS_CFG_L1" "-c" 'review_model="gpt-l1"' "config.toml [review.l1] also overrides review_model"
+assert_adjacent_args "$ARGS_CFG_L1" "-c" 'model_reasoning_effort="medium"' "unquoted [review.l1] effort with comment applies"
+
+ARGS_CFG_L2="$TMP_ROOT/args_cfg_l2.txt"
+OUT_CFG_L2="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_CFG_L2" CODEX_WORKER_CONFIG="$CFG_FILE" \
+  bash "$WRAPPER" --mode review --scene review.l2 --cwd "$WORK_REPO" --review-flag --uncommitted </dev/null
+)"
+assert_adjacent_args "$ARGS_CFG_L2" "-m" "gpt-l2" "config.toml [review.l2] model applies"
+assert_adjacent_args "$ARGS_CFG_L2" "-c" 'model_reasoning_effort="xhigh"' "review.l2 falls back to built-in xhigh"
+
+ARGS_CFG_L3="$TMP_ROOT/args_cfg_l3.txt"
+OUT_CFG_L3="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_CFG_L3" CODEX_WORKER_CONFIG="$CFG_FILE" \
+  bash "$WRAPPER" --scene review.l3 --sandbox read-only --cwd "$WORK_REPO" --prompt "Final gate"
+)"
+assert_adjacent_args "$ARGS_CFG_L3" "-m" "gpt-l3" "config.toml [review.l3] model applies"
+assert_adjacent_args "$ARGS_CFG_L3" "-c" 'model_reasoning_effort="max"' "review.l3 falls back to built-in max"
+
+# Empty scene model falls back to [default] model; env overrides [default]; CLI overrides everything
+ARGS_CFG_IMG="$TMP_ROOT/args_cfg_img.txt"
+OUT_CFG_IMG="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_CFG_IMG" CODEX_WORKER_CONFIG="$CFG_FILE" \
+  bash "$WRAPPER" --scene imagegen --cwd "$WORK_REPO" --prompt "Draw hero"
+)"
+assert_adjacent_args "$ARGS_CFG_IMG" "-m" "cfg-default-model" "empty [imagegen] model falls back to [default]"
+assert_adjacent_args "$ARGS_CFG_IMG" "-c" 'model_reasoning_effort="medium"' "imagegen falls back to built-in medium"
+
+ARGS_CFG_ENV="$TMP_ROOT/args_cfg_env.txt"
+OUT_CFG_ENV="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_CFG_ENV" CODEX_WORKER_CONFIG="$CFG_FILE" \
+  CODEX_WORKER_MODEL="env-model" CODEX_WORKER_EFFORT="low" \
+  bash "$WRAPPER" --scene imagegen --cwd "$WORK_REPO" --prompt "Env beats default"
+)"
+assert_adjacent_args "$ARGS_CFG_ENV" "-m" "env-model" "env CODEX_WORKER_MODEL beats [default] model"
+assert_adjacent_args "$ARGS_CFG_ENV" "-c" 'model_reasoning_effort="low"' "env CODEX_WORKER_EFFORT beats built-in scene default"
+
+ARGS_CFG_CLI="$TMP_ROOT/args_cfg_cli.txt"
+OUT_CFG_CLI="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_CFG_CLI" CODEX_WORKER_CONFIG="$CFG_FILE" \
+  bash "$WRAPPER" --scene plan --model cli-model --effort high --cwd "$WORK_REPO" --prompt "CLI wins"
+)"
+assert_adjacent_args "$ARGS_CFG_CLI" "-m" "cli-model" "CLI --model overrides config.toml [plan]"
+assert_adjacent_args "$ARGS_CFG_CLI" "-c" 'model_reasoning_effort="high"' "CLI --effort overrides config.toml [plan]"
+
+# Invalid --scene and invalid effort inside config.toml are rejected with exit 2
+BAD_CFG="$TMP_ROOT/bad-config.toml"
+printf '[plan]\neffort = "turbo"\n' >"$BAD_CFG"
+set +e
+ERR_SCENE="$(PATH="$FAKE_BIN:$PATH" bash "$WRAPPER" --scene unknown --cwd "$WORK_REPO" --prompt "hi" 2>&1)"
+RC_SCENE=$?
+ERR_BAD_CFG="$(PATH="$FAKE_BIN:$PATH" CODEX_WORKER_CONFIG="$BAD_CFG" bash "$WRAPPER" --scene plan --cwd "$WORK_REPO" --prompt "hi" 2>&1)"
+RC_BAD_CFG=$?
+set -e
+assert_eq "$RC_SCENE" "2" "rejects unsupported --scene with exit 2"
+assert_contains "$ERR_SCENE" "unsupported --scene" "prints scene error message"
+assert_eq "$RC_BAD_CFG" "2" "rejects invalid effort from config.toml with exit 2"
+assert_contains "$ERR_BAD_CFG" "unsupported --effort" "prints effort validation error for config.toml"
 
 # 11. Agent Skills spec guard: SKILL.md frontmatter description must be <= 1024 characters
 DESC_LEN="$(awk '

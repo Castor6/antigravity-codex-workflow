@@ -14,10 +14,9 @@ Before invoking Codex:
 
 1. Lock down **scope & writable paths** (e.g., `backend/` only; never touch `frontend/`).
 2. Define a **minimal API / data contract** (endpoints, request/response shapes, status codes, error format) so Codex does not invent defensive fallbacks for unknown callers.
-3. Choose the **reasoning effort** (`--effort`):
-   - `high` (default): standard endpoints, CRUD/business logic, migrations.
-   - `xhigh` (or `max` only for the hardest race/algorithmic problems): complex architecture, concurrency/transactions, tricky root-cause debugging.
-   - `medium`: small targeted follow-ups and `resume` trim passes.
+3. Pass `--scene backend` so `~/.codex-worker/config.toml` `[backend]` applies (built-in default: `high` for standard endpoints/CRUD/migrations); only pass explicit `--effort` when deviating:
+   - `--effort xhigh` (or `max` only for the hardest race/algorithmic problems): complex architecture, concurrency/transactions, tricky root-cause debugging.
+   - `--effort medium`: small targeted follow-ups and `resume` trim passes.
 4. Set an explicit **test budget**:
    - `smoke-only`: prototype or small change — run existing checks + 1 happy-path smoke check.
    - `high-signal` (default for production features): core business rules, real boundary errors, and main integration path only.
@@ -50,7 +49,7 @@ HANDOFF REPORT (keep concise):
 
 ## 3. Post-Task Gatekeeping (Mandatory)
 
-After `run_codex.sh` returns:
+After the wrapper returns:
 
 1. Run `git status --short` and `git diff --stat` (or inspect the worktree branch if `--worktree` was used).
 2. **Check for bloat red flags**:
@@ -59,6 +58,6 @@ After `run_codex.sh` returns:
    - Repeated `if x is None` / `try/except Exception` wrappers inside internal helpers
 3. **Act on bloat immediately**:
    - Small excess: trim directly before integrating.
-   - Substantial excess or contract drift: call `<skill_dir>/scripts/run_codex.sh --mode resume --session <session_id> --cwd "<cwd_from_round_1>" --effort medium` with exact instructions on what to strip or align (pass the exact `cwd:` printed in Round 1 — i.e., the created worktree path if `--worktree` was used, never the main repo path).
+   - Substantial excess or contract drift: call `<wrapper> --mode resume --scene backend --session <session_id> --cwd "<cwd_from_round_1>" --effort medium` with exact instructions on what to strip or align (pass the exact `cwd:` printed in Round 1 — i.e., the created worktree path if `--worktree` was used, never the main repo path).
 4. Run the real backend + frontend integration check yourself before reporting completion to the user.
-5. **Interrupted or missing-summary recovery**: If `run_codex.sh` exits `interrupted` or fails before writing `-o`, check the reported `cwd:` (worktree path), `session_id:`, and `--- WORKTREE CHANGES ---` (`git -C <cwd> diff --stat`) **before** re-running anything. If the code edits are already complete on disk, verify and review that diff directly instead of spending another Codex turn; if only partially done, resume with `--mode resume --session <session_id> --cwd "<cwd>"` and explicitly tell Codex to inspect existing uncommitted changes first and finish only the remaining work without redoing completed edits.
+5. **Interrupted or missing-summary recovery**: If the wrapper exits `interrupted` or fails before writing `-o`, check the reported `cwd:` (worktree path), `session_id:`, and `--- WORKTREE CHANGES ---` (`git -C <cwd> diff --stat`) **before** re-running anything. If the code edits are already complete on disk, verify and review that diff directly instead of spending another Codex turn; if only partially done, resume with `--mode resume --scene backend --session <session_id> --cwd "<cwd>"` and explicitly tell Codex to inspect existing uncommitted changes first and finish only the remaining work without redoing completed edits.

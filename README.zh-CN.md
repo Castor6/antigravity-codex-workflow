@@ -18,18 +18,18 @@
 3. **写代码爱加戏**：让它写后端，动不动塞一堆多余判空和凑数的 Mock 测试；改几十行小活也派出去，写需求加审 Diff 比自己改还累。
 4. **审查容易跑偏**：要么为了风格细节来回拉扯死循环，要么一不留神直接烧掉最贵的旗舰档额度。
 
-这个仓库**不做**大而全的多 Agent 框架，也不往全局 Rules 或后台塞任何常驻进程——就靠一套按需加载的 Skill 和一个零依赖 Bash 封装脚本，把上面的坑一次性堵住。
+这个仓库**不做**大而全的多 Agent 框架，也不往全局 Rules 或后台塞任何常驻进程——就靠一套按需加载的 Skill 和零依赖原生封装脚本（macOS/Linux 用 Bash `run_codex.sh`，Windows 用 PowerShell `run_codex.ps1`），把上面的坑一次性堵住。
 
 ---
 
 ## 快速开始（10 秒装好，不用敲命令）
 
-**前置条件**：已安装 [Google Antigravity](https://antigravity.google/)，且本地终端能直接跑通已登录的 [OpenAI Codex CLI](https://github.com/openai/codex)（`codex --version`；封装脚本已实测兼容 macOS 系统 `/bin/bash 3.2`、Linux Bash 5+ 及 Codex CLI `0.172.x` 的 `exec`/`resume`/`review` 参数契约）。
+**前置条件**：已安装 [Google Antigravity](https://antigravity.google/)，且本地终端能直接跑通已登录的 [OpenAI Codex CLI](https://github.com/openai/codex)（`codex --version`；封装脚本已实测兼容 macOS 系统 `/bin/bash 3.2`、Linux Bash 5+、Windows PowerShell 5.1 / 7+ 及 Codex CLI `0.172.x` 的 `exec`/`resume`/`review` 参数契约）。
 
 直接把下面这句话发给 **Antigravity**：
 
 ```text
-帮我装一下 https://github.com/jevonhou/antigravity-codex-workflow 里的 codex-worker Skill：克隆到本地合适目录，先跑一遍 bash tests/run_codex.test.sh 确认脚本没问题，再把 skills/codex-worker 软链到 ~/.gemini/config/skills/codex-worker（如果那里原本就有实体目录，先停下来问我）。
+帮我装一下 https://github.com/Castor6/antigravity-codex-workflow 里的 codex-worker Skill：克隆到本地合适目录，先按当前系统跑一遍离线自测（macOS/Linux 跑 bash tests/run_codex.test.sh，Windows 跑 powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_codex.test.ps1）确认脚本没问题，再把 skills/codex-worker 链接或安装到 ~/.gemini/config/skills/codex-worker（如果那里原本就有实体目录，先停下来问我）。
 ```
 
 ### 装完怎么用？（全程不用提 “Codex” 两个字）
@@ -49,7 +49,7 @@
 <summary>进阶用户：手动命令行安装</summary>
 
 ```bash
-git clone https://github.com/jevonhou/antigravity-codex-workflow.git && cd antigravity-codex-workflow
+git clone https://github.com/Castor6/antigravity-codex-workflow.git && cd antigravity-codex-workflow
 
 # 先运行零 Token 离线自测；自测未通过则中止安装
 bash tests/run_codex.test.sh && {
@@ -68,6 +68,21 @@ mkdir -p /path/to/your-repo/.agents/skills
 cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 ```
 
+**Windows（PowerShell）：**
+
+```powershell
+git clone https://github.com/Castor6/antigravity-codex-workflow.git
+Set-Location antigravity-codex-workflow
+
+# 先运行零 Token 离线自测
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_codex.test.ps1
+
+# 全局安装（复制到 ~/.gemini/config/skills/codex-worker，或以管理员/开发者模式建目录联接）
+$Target = Join-Path $HOME '.gemini\config\skills\codex-worker'
+New-Item -ItemType Directory -Path (Split-Path $Target -Parent) -Force | Out-Null
+Copy-Item -Path 'skills\codex-worker' -Destination $Target -Recurse -Force
+```
+
 </details>
 
 ---
@@ -76,7 +91,7 @@ cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 
 | # | 机制 | 实际帮你省什么心 | 对应文件 |
 | :-: | :--- | :--- | :--- |
-| **01** | **零噪音封装（`run_codex.sh`）** | 机械屏蔽 MCP/Hook 刷屏日志、只回传 `-o` 干净终稿、`resume` 严格校验 UUID、通过 `CODEX_WORKER_ACTIVE=1` 阻止嵌套套娃、支持 `--worktree` 隔离，并在取消时清理整个子进程组（`TERM` → 有界 `KILL`）后再输出工作树快照。 | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) |
+| **01** | **零噪音跨平台封装（`run_codex.sh` / `run_codex.ps1`）** | 按系统自动选择 Bash 或 Windows PowerShell 原生脚本：机械屏蔽 MCP/Hook 刷屏日志、只回传 `-o` 干净终稿、`resume` 严格校验 UUID、读取 `~/.codex-worker/config.toml`、通过 `CODEX_WORKER_ACTIVE=1` 阻止嵌套套娃、支持 `--worktree` 隔离，并在取消时清理整个子进程树/进程组后再输出工作树快照。 | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) / [`run_codex.ps1`](./skills/codex-worker/scripts/run_codex.ps1) |
 | **02** | **双盲独立规划 + 至多 1 轮互批** | 只把你的原始需求和代码路径给 Codex（绝不给它看 Antigravity 草稿），避免客气附和；两边大方向真打架时才互挑 1 轮刺，绝不吵个没完。 | [`plan.md`](./skills/codex-worker/references/plan.md) |
 | **03** | **前后端分工 + 小活不派** | Antigravity 管整体方案、接口契约、全部前端界面和 Diff 验收；Codex 专攻后端与无 UI 纯逻辑。几十行小改或紧耦合联调直接自己干，省得派活比干活还慢。 | [`backend.md`](./skills/codex-worker/references/backend.md) |
 | **04** | **防过度防御 + 测试预算** | 约束 Codex 只在外层入口做参数校验，内部代码直来直去、不乱加无用抽象和水测试；交付必查 `git diff --stat`，臃肿就直接裁剪或续跑返修。 | [`backend.md`](./skills/codex-worker/references/backend.md) |
@@ -85,69 +100,118 @@ cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
 
 ---
 
-## 模型档位与额度纪律
+## 场景配置与额度纪律（`~/.codex-worker/config.toml`）
 
-标准 Skill 调用都会显式传 `--effort`（省略时继承 Codex CLI 配置或模型默认值）。默认命令**不写死 `--model`**，直接沿用你的 `$CODEX_WORKER_MODEL` 或本地 `~/.codex/config.toml`——注意如果本地配置默认切成了旗舰档（Frontier），省略 `--model` 时脚本不会自动拦截，日常派活前请先确认有效模型，或设置 `CODEX_WORKER_MODEL` / 显式传主力档 `--model`：
+所有系统统一支持在 **`~/.codex-worker/config.toml`**（Windows 对应 `%USERPROFILE%\.codex-worker\config.toml`，模板见 [`config.example.toml`](./skills/codex-worker/config.example.toml)）里按场景配置模型与推理强度。**所有字段均可留空或不配置**，留空即自动回退：
 
-> **强制边界说明**：参数与 UUID 校验、`review` 模式强制 `-s read-only`、显式 `--model` 同步覆盖 `review_model`、输出路径碰撞保护、防嵌套重入和取消时进程组清理均由 `run_codex.sh` **机械强制执行**；模型档位审批、2 轮审查熔断、文件所有权隔离和 Diff/图片验收由 Antigravity 协调端按 Skill 规范执行。
+```toml
+# ~/.codex-worker/config.toml（所有字段均可选，留空或注释掉即回退）
 
-| 场景 / 档位 | 推荐模型档 | `--effort` | 怎么用、什么时候要问你 |
+[default]
+model = ""
+effort = ""
+
+[plan]
+model = ""
+effort = ""       # 留空默认 xhigh
+
+[backend]
+model = ""
+effort = ""       # 留空默认 high
+
+[review.l1]
+model = ""
+effort = ""       # 留空默认 high
+
+[review.l2]
+model = ""
+effort = ""       # 留空默认 xhigh
+
+[review.l3]
+model = ""
+effort = ""       # 留空默认 max（旗舰终审，仍需你明确同意才触发）
+
+[imagegen]
+model = ""
+effort = ""       # 留空默认 medium
+```
+
+解析优先级：
+- **模型**：命令行 `--model` ＞ `[场景].model` ＞ 环境变量 `CODEX_WORKER_MODEL` ＞ `[default].model` ＞ `~/.codex/config.toml`
+- **强度**：命令行 `--effort` ＞ `[场景].effort` ＞ 环境变量 `CODEX_WORKER_EFFORT` ＞ `[default].effort` ＞ 场景内置默认 ＞ `~/.codex/config.toml`
+
+> **强制边界说明**：参数与 UUID 校验、`~/.codex-worker/config.toml` 场景解析、`review` 模式强制 `-s read-only`、模型生效时同步覆盖 `review_model`、输出路径碰撞保护、防嵌套重入和取消时进程树/进程组清理均由封装脚本 **机械强制执行**；L3 旗舰审批、2 轮审查熔断、文件所有权隔离和 Diff/图片验收由 Antigravity 协调端按 Skill 规范执行。
+
+| `--scene` 场景 | 推荐模型档 | 内置默认强度 | 怎么用、什么时候要问你 |
 | :--- | :--- | :--- | :--- |
-| **轻量 / 裁剪 / 出图** | 主力档（如 `gpt-6.2-sol`） | `medium` | 小幅返修、`resume` 裁剪臃肿测试、批量 `imagegen` |
-| **常规开发 / L1 审查** | 主力档（如 `gpt-6.2-sol`） | `high` | 标准后端接口、单模块 L1 审查 |
-| **双盲规划 / 深度开发 / L2** | 主力档（如 `gpt-6.2-sol`） | `xhigh` / `max` | 双盲架构规划与 1 轮互批（默认 `xhigh`，不可逆核心迁移/鉴权/同步升 `max`）、并发难题、跨模块收口（`xhigh`）、鉴权/资金/发版脚本高风险审查（`max`） |
-| **终审门禁 / L3 审查** | 旗舰档（如 `gpt-6.2-astra`） | `max` | 关键发版终审或 L2 没挖出来的疑难 Bug——**必须先征得你同意，绝不自动调用** |
+| `imagegen` | 主力档 | `medium` | 批量 `imagegen` 出图 |
+| `backend` | 主力档 | `high` | 标准后端接口（并发难题传 `--effort xhigh`，返修裁剪传 `--effort medium`） |
+| `review.l1` | 主力档 | `high` | 单模块常规 L1 审查 |
+| `plan` | 主力档 | `xhigh` | 双盲架构规划与 1 轮互批（不可逆核心迁移/鉴权/同步传 `--effort max`） |
+| `review.l2` | 主力档 | `xhigh` | 跨模块/提交前深度 L2 审查（鉴权/资金/发版脚本等高风险传 `--effort max`） |
+| `review.l3` | 旗舰档 | `max` | 关键发版终审或 L2 没挖出来的疑难 Bug——**必须先征得你同意，绝不自动调用** |
 
 ---
 
 ## 封装脚本独立用法
 
-`run_codex.sh` 也可以直接在终端或自己的脚本里单跑（默认省略 `--model` 继承本地配置；确认账号支持目标型号时再手传 `--model`）：
+`run_codex.sh`（macOS/Linux）和 `run_codex.ps1`（Windows PowerShell）参数完全一致，也可以直接在终端或自己的脚本里单跑：
 
 ```bash
-# 只读双盲架构规划（默认 xhigh；不可逆核心迁移/鉴权/同步架构升 max）
+# 只读双盲架构规划（读取 [plan]，内置默认 xhigh；高危可加 --effort max）
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
+  --scene plan \
   --sandbox read-only \
-  --effort xhigh \
   --cwd /path/to/repo \
   --prompt "Perform a read-only architecture and failure-mode analysis..."
 
-# 在独立 Git worktree 中并发开发后端模块
+# 在独立 Git worktree 中并发开发后端模块（读取 [backend]，内置默认 high）
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
+  --scene backend \
   --sandbox workspace-write \
   --worktree \
-  --effort high \
   --cwd /path/to/repo \
   --prompt "Implement backend/ under the agreed contract..."
 
 # 内置范围只读 L2 审查（支持 --uncommitted / --base main / --commit <sha>，不传 --prompt）
 skills/codex-worker/scripts/run_codex.sh \
   --mode review \
-  --effort xhigh \
+  --scene review.l2 \
   --cwd /path/to/repo \
   --review-flag --uncommitted
 
 # 带自定义检查清单的只读 L2 审计（同时指定范围与自定义要求时用 exec read-only）
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
+  --scene review.l2 \
   --sandbox read-only \
-  --effort xhigh \
   --cwd /path/to/repo \
   --prompt "Audit uncommitted changes for real reproducible bugs, contract drift, and race conditions."
 
 # 按 session_id 续跑（必须传 --session，并显式传入第一轮报告里输出的 `cwd:` 路径；
-# 若第一轮开了 --worktree，这里必须填那个 worktree 路径，绝不要填主仓库路径，避免新旧版 Codex 漂回主目录）
+# 若第一轮开了 --worktree，这里必须填那个 worktree 路径，绝不要填主仓库路径）
 skills/codex-worker/scripts/run_codex.sh \
   --mode resume \
+  --scene backend \
   --session "<session_id>" \
   --cwd "<cwd_from_round_1>" \
   --effort medium \
   --prompt "Keep the core fix, remove redundant internal null-checks."
 ```
 
-也支持通过环境变量设个人默认模型和推理强度（命令行参数优先）：
+Windows PowerShell 用法完全相同（把脚本换成 `run_codex.ps1`）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File skills/codex-worker/scripts/run_codex.ps1 `
+  --mode review `
+  --scene review.l2 `
+  --cwd D:\path\to\repo `
+  --review-flag --uncommitted
+```
+
+也兼容通过环境变量临时覆盖全局默认（或用 `CODEX_WORKER_CONFIG` 指定自定义配置文件路径）：
 
 ```bash
 export CODEX_WORKER_MODEL="gpt-6.2-sol"
@@ -167,15 +231,18 @@ antigravity-codex-workflow/
 ├── skills/
 │   └── codex-worker/
 │       ├── SKILL.md
+│       ├── config.example.toml
 │       ├── references/
 │       │   ├── plan.md
 │       │   ├── backend.md
 │       │   ├── review.md
 │       │   └── imagegen.md
 │       └── scripts/
-│           └── run_codex.sh
+│           ├── run_codex.sh
+│           └── run_codex.ps1
 ├── tests/
-│   └── run_codex.test.sh
+│   ├── run_codex.test.sh
+│   └── run_codex.test.ps1
 ├── README.md
 ├── README.zh-CN.md
 └── LICENSE

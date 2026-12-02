@@ -20,7 +20,10 @@ Coordinate **Antigravity (Gemini)** and **OpenAI Codex CLI** with explicit role 
 
 > **Composable & non-intrusive by design**: This skill runs on the **Antigravity coordinator** side only (`run_codex.sh` mechanically blocks nested re-entry via `CODEX_WORKER_ACTIVE=1`). It respects the user's existing local rules, budgets, and workflows, and never hijacks refactoring, UX polish, or preflight skills (such as `craft-architecture` or `craft-ux-motion`). If another active workflow already schedules an equivalent independent planning or review pass, reuse that pass instead of running a duplicate Codex turn.
 
-> **Wrapper path convention**: Invoke `scripts/run_codex.sh` relative to this skill's installed directory (typically `~/.gemini/config/skills/codex-worker/scripts/run_codex.sh` for global Antigravity installs, or `.agents/skills/codex-worker/scripts/run_codex.sh` for project-local installs).
+> **OS-based wrapper selection (`<wrapper>`)**: Select the native wrapper matching the active OS relative to this skill's installed directory (typically `~/.gemini/config/skills/codex-worker` or `~/.agents/skills/codex-worker` for global installs, or `.agents/skills/codex-worker` for project-local installs):
+> - **macOS / Linux (Bash)**: `<skill_dir>/scripts/run_codex.sh`
+> - **Windows (PowerShell 5.1 / 7+)**: `powershell -NoProfile -ExecutionPolicy Bypass -File <skill_dir>\scripts\run_codex.ps1` (or `pwsh -NoProfile -File ...`)
+> Both wrappers share identical CLI flags, exit codes, guardrails, output format, and `~/.codex-worker/config.toml` lookup.
 
 ## Role Split
 
@@ -34,11 +37,11 @@ Coordinate **Antigravity (Gemini)** and **OpenAI Codex CLI** with explicit role 
 
 ## Core Rules
 
-1. **Always run through [run_codex.sh](./scripts/run_codex.sh).** The wrapper mechanically enforces `--color never`, isolates noisy MCP/hook logs out of Antigravity's context, prints only the clean `-o` final report, extracts `session_id` and `tokens_used` (requiring strict UUID format on `resume`), blocks nested `run_codex.sh` re-entry (`CODEX_WORKER_ACTIVE=1`), and cancels Codex's entire dedicated process group (with bounded `TERM` → `KILL` escalation) before emitting an interrupted recovery snapshot.
+1. **Always run through the OS-appropriate wrapper (`run_codex.sh` on macOS/Linux, `run_codex.ps1` on Windows).** The wrapper mechanically enforces `--color never`, isolates noisy MCP/hook logs out of Antigravity's context, prints only the clean `-o` final report, extracts `session_id` and `tokens_used` (requiring strict UUID format on `resume`), resolves per-scene model/effort from `~/.codex-worker/config.toml`, blocks nested re-entry (`CODEX_WORKER_ACTIVE=1`), and cancels Codex's entire process tree/group before emitting an interrupted recovery snapshot.
 2. **Never blindly accept Codex output.** Always run post-task gatekeeping (`git status --short`, `git diff --stat`, key file/image inspection, real tests/checks) before integrating. For read-only reviews, verify every finding against actual source code first and only edit files when the user has authorized fixing.
 3. **Prevent over-defensiveness and test bloat at the gate.** Include the anti-bloat guardrails from [backend.md](./references/backend.md) in every backend prompt. If Codex still adds redundant internal null-checks or mock-heavy tests, strip them before integrating or run `--mode resume --session <session_id>` to trim.
-4. **Isolate concurrent edits (caller-enforced).** `run_codex.sh` prevents nested worker re-entry, while parallel edit isolation is owned by the coordinator: whenever Antigravity and Codex edit the same repository concurrently, pass `--worktree` (exec mode) or enforce strict disjoint file ownership (e.g., frontend vs backend/scripts). For planning or review, stay strictly read-only (`--sandbox read-only` or `--mode review`).
-5. **Respect user quota, plan availability, and spend limits (agent-enforced).** Always pass `--effort` explicitly in standard calls (omitting `--effort` inherits Codex CLI config / model defaults). Omitting `--model` inherits `$CODEX_WORKER_MODEL` or the user's `~/.codex/config.toml` (`model` / `review_model`) — `run_codex.sh` does not block a Frontier model already configured locally, so confirm the effective model before automatic dispatch and pass an explicit Workhorse `--model` if the user's local default is a Frontier tier. **Never auto-invoke a high-cost Frontier L3 model (such as `gpt-6.2-astra`) without explicit user approval or explicit user request.** Batch raster image requests into a single run.
+4. **Isolate concurrent edits (caller-enforced).** The wrapper prevents nested worker re-entry, while parallel edit isolation is owned by the coordinator: whenever Antigravity and Codex edit the same repository concurrently, pass `--worktree` (exec mode) or enforce strict disjoint file ownership (e.g., frontend vs backend/scripts). For planning or review, stay strictly read-only (`--sandbox read-only` or `--mode review`).
+5. **Respect user quota, plan availability, and spend limits (agent-enforced).** Pass `--scene <plan|backend|review.l1|review.l2|review.l3|imagegen>` on standard calls and omit `--model`/`--effort` unless intentionally escalating or trimming, so the user's `~/.codex-worker/config.toml` applies cleanly (with built-in scene defaults when unset). If neither `config.toml` nor `$CODEX_WORKER_MODEL` pins a Workhorse model and `~/.codex/config.toml` defaults to a Frontier tier, pass an explicit Workhorse `--model` during routine dispatch. **Never auto-invoke `--scene review.l3` or a high-cost Frontier L3 model (such as `gpt-6.2-astra`) without explicit user approval or explicit user request.** Batch raster image requests into a single run.
 
 ## Mode Routing
 
@@ -49,71 +52,74 @@ Load only the reference file needed for the active task:
 - **Independent code review**: Read [review.md](./references/review.md). Follow the L0–L3 tier matrix, apply strict Blocker vs Advisory rules and the **2-round circuit breaker**, verify every finding in source, and only edit files when fixes are authorized (with zero file overlap and mechanical guards).
 - **Unified raster image generation / editing**: Read [imagegen.md](./references/imagegen.md). Antigravity owns art direction, aspect ratio, and layout negative space while automatically routing single or batched raster assets through Codex (`imagegen`). Respect explicit requests to use Antigravity's native generator, and fall back gracefully if `codex` or `imagegen` is unavailable on the user's account.
 
-## Model & Reasoning Effort Policy (`--model`, `--effort`)
+## Model & Reasoning Effort Policy (`--scene`, `~/.codex-worker/config.toml`)
 
-Standard calls pass `--effort` explicitly (when omitted, Codex inherits CLI config / model defaults). Default commands omit `--model` so `$CODEX_WORKER_MODEL` or `~/.codex/config.toml` (`model` / `review_model`) applies cleanly across plans — if a user's local config defaults to a Frontier tier, pass an explicit Workhorse `--model` during routine dispatch rather than silently inheriting Frontier. Passing `--model` in `--mode review` also overrides `review_model` so local config cannot escalate tiers:
+Users can optionally configure per-scene `model` and `effort` (plus `[default]`) in `~/.codex-worker/config.toml` (template: [config.example.toml](./config.example.toml); Windows path: `%USERPROFILE%\.codex-worker\config.toml`). Resolution priority:
 
-- **Workhorse tier** (planning, backend, imagegen, L1/L2 review): default account Workhorse model (e.g., `gpt-6.2-sol` where available, or `gpt-5.4` / `gpt-5.3-codex`)
-- **Frontier tier** (L3 release/high-stakes audit only): account Frontier model (e.g., `gpt-6.2-astra` where available) — **always approval-gated**
+- **Model**: CLI `--model` > `[scene].model` > `$CODEX_WORKER_MODEL` > `[default].model` > `~/.codex/config.toml`
+- **Effort**: CLI `--effort` > `[scene].effort` > `$CODEX_WORKER_EFFORT` > `[default].effort` > built-in scene default > `~/.codex/config.toml`
 
-| Task / Review Tier | Model Tier | `--effort` | Authorization & Rationale |
+Standard calls pass `--scene <name>` and omit `--model`/`--effort` so user config applies automatically; pass explicit `--effort` only for targeted overrides (e.g., `--effort max` on high-risk escalations or `--effort medium` on `resume` trims). Passing `--model` (or resolving one from config/env) in `--mode review` also overrides `review_model` so local Codex config cannot silently escalate tiers:
+
+| Scene (`--scene`) | Model Tier | Built-in Default Effort | Authorization & Rationale |
 | :--- | :--- | :--- | :--- |
-| **Targeted fixes, `resume` diff-trimming, `imagegen`** | Workhorse (default) | `medium` | Fast, economical, and focused |
-| **Standard backend features & L1 routine review** | Workhorse (default) | `high` | Strong rigor without over-engineering |
-| **Blind planning (default), 1-round critique, hard architecture/concurrency & L2 cross-module review** | Workhorse (default) | `xhigh` | High-leverage default for parallel blind design and multi-file closeout |
-| **High-risk blind planning & L2 review** (irreversible schema/migrations, auth/permissions, billing, distributed sync, release/signing scripts, large refactors) | Workhorse (default) | `max` | Direct escalation allowed where supported; high yield at much lower cost than Frontier |
-| **L3 final-gate audit** (high-stakes release, major merge, unsolved RCA after L2) | Frontier (explicit `--model`) | `max` | **Requires explicit user approval** (or explicit user model request); never auto-trigger |
+| `imagegen` | Workhorse | `medium` | Batched raster asset generation |
+| `backend` | Workhorse | `high` | Standard backend features (pass `--effort xhigh` for hard concurrency, `--effort medium` for `resume` trims) |
+| `review.l1` | Workhorse | `high` | Single-module routine review |
+| `plan` | Workhorse | `xhigh` | Blind independent planning & 1-round critique (pass `--effort max` for irreversible migrations/auth/sync) |
+| `review.l2` | Workhorse | `xhigh` | Cross-module / pre-commit deep review (pass `--effort max` for high-risk auth/billing/migrations/release scripts) |
+| `review.l3` | Frontier | `max` | **Requires explicit user approval** (or explicit user model request); never auto-trigger |
 
 ## Quick Wrapper Usage
 
-Replace `<skill_dir>` with this skill's directory (e.g. `~/.gemini/config/skills/codex-worker`). Omit `--model` by default to inherit `$CODEX_WORKER_MODEL` or `~/.codex/config.toml` (pass `--model <name>` only when intentionally overriding):
+Replace `<wrapper>` with `<skill_dir>/scripts/run_codex.sh` (macOS/Linux) or `powershell -NoProfile -ExecutionPolicy Bypass -File <skill_dir>\scripts\run_codex.ps1` (Windows). Standard calls pass `--scene` so `~/.codex-worker/config.toml` and built-in scene defaults apply automatically:
 
 ```bash
-# 0. Blind independent planning (read-only; default xhigh, escalate to max for irreversible core migrations/auth/sync)
-<skill_dir>/scripts/run_codex.sh \
+# 0. Blind independent planning (read-only; built-in xhigh, add --effort max for irreversible core migrations/auth/sync)
+<wrapper> \
   --mode exec \
+  --scene plan \
   --sandbox read-only \
-  --effort xhigh \
   --cwd /path/to/repo \
   --prompt "..."
 
-# 1. Standard backend / pure-logic task (use --effort xhigh for hard concurrency/architecture)
-<skill_dir>/scripts/run_codex.sh \
+# 1. Standard backend / pure-logic task (built-in high; add --effort xhigh for hard concurrency/architecture)
+<wrapper> \
+  --scene backend \
   --cwd /path/to/repo \
-  --effort high \
   --sandbox workspace-write \
   --prompt "..."
 
 # 2. Resume previous session (requires --session; pass the exact `cwd:` printed in Round 1 —
 #    if Round 1 used --worktree, pass that worktree path, never the main repo path)
-<skill_dir>/scripts/run_codex.sh \
+<wrapper> \
   --mode resume \
+  --scene backend \
   --session "<session_id>" \
   --cwd "<cwd_from_round_1>" \
   --effort medium \
   --prompt "Keep the core implementation, remove redundant internal null-checks and mock-heavy tests in ..."
 
 # 3a. Built-in scoped review (uncommitted / --base main / --commit <sha>; no --prompt allowed by Codex CLI)
-<skill_dir>/scripts/run_codex.sh \
+<wrapper> \
   --mode review \
-  --effort xhigh \
+  --scene review.l2 \
   --cwd /path/to/repo \
   --review-flag --uncommitted
 
-# 3b. Custom-criteria read-only audit with explicit scope (L1: high, L2: xhigh, L2 high-risk: max)
-<skill_dir>/scripts/run_codex.sh \
+# 3b. Custom-criteria read-only audit with explicit scope (use --scene review.l1 or review.l2; add --effort max for high-risk)
+<wrapper> \
   --mode exec \
+  --scene review.l2 \
   --sandbox read-only \
-  --effort xhigh \
   --cwd /path/to/repo \
   --prompt "Audit uncommitted git changes for real reproducible bugs, contract drift, race conditions, and boundary failures."
 
 # 4. L3 final-gate audit (ONLY after explicit user approval or explicit user request)
-<skill_dir>/scripts/run_codex.sh \
+<wrapper> \
   --mode exec \
+  --scene review.l3 \
   --sandbox read-only \
-  --model <frontier_model> \
-  --effort max \
   --cwd /path/to/repo \
   --prompt "Perform a read-only L3 release/security audit of uncommitted changes..."
 ```

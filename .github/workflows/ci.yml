@@ -21,3 +21,14 @@ jobs:
         run: |
           /bin/bash --version
           /bin/bash tests/run_codex.test.sh
+
+  test-windows-powershell:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run wrapper tests (Windows PowerShell 5.1)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_codex.test.ps1
+      - name: Run wrapper tests (PowerShell 7+)
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/run_codex.test.ps1

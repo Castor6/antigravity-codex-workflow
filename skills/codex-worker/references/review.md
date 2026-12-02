@@ -4,21 +4,21 @@ Use Codex as an independent, read-only second pair of eyes before closing out no
 
 ## 1. Tiered Review Matrix (L0–L3)
 
-Standard calls pass `--effort` explicitly (omitting `--effort` inherits CLI config / model defaults). Model recommendations below distinguish Workhorse (`gpt-6.2-sol`, or user's configured Workhorse default) from Frontier (`gpt-6.2-astra`) — check the effective model if `~/.codex/config.toml` defaults to Frontier and pass an explicit Workhorse `--model` for L1/L2:
+Pass `--scene review.l1`, `--scene review.l2`, or `--scene review.l3` so the wrapper reads the matching section from `~/.codex-worker/config.toml` (falling back to built-in defaults below). For high-risk L2 audits, add `--effort max`. If neither `config.toml` nor `$CODEX_WORKER_MODEL` pins a Workhorse model and `~/.codex/config.toml` defaults to Frontier, pass an explicit Workhorse `--model` for L1/L2:
 
-| Tier | Model Tier & Effort | When to Trigger | Authorization |
+| Tier & `--scene` | Model Tier & Default Effort | When to Trigger | Authorization |
 | :--- | :--- | :--- | :--- |
 | **L0 Skip** | None | Docs/copy edits, small CSS/UI tweaks, isolated single-file edits without state/contract/build risk | Self-check + normal verification |
-| **L1 Routine** | Workhorse (`gpt-6.2-sol`) + `high` | Standard single-module feature, normal bugfix, medium localized change | Auto-trigger allowed |
-| **L2 Deep (Default)** | Workhorse (`gpt-6.2-sol`) + `xhigh` | Cross-module or frontend+backend closeout, multi-file refactor, async/concurrency race conditions, pre-commit closeout after multi-round edits | Auto-trigger allowed |
-| **L2 Deep (High-Risk)** | Workhorse (`gpt-6.2-sol`) + `max` | Auth/permissions, data persistence/migrations, billing/payments, build/release/signing scripts, complex cross-layer refactors | Auto-trigger allowed (strong audit yield at much lower cost than Frontier) |
-| **L3 Final Gate** | Frontier (`gpt-6.2-astra`) + `max` | High-stakes release/security final audit, major branch merge, or tough bugs that L2 (`xhigh`/`max`) failed to uncover | **Must ask user first** (or run directly when user explicitly requests the Frontier model) |
+| **L1 Routine (`review.l1`)** | Workhorse + `high` | Standard single-module feature, normal bugfix, medium localized change | Auto-trigger allowed |
+| **L2 Deep (`review.l2`)** | Workhorse + `xhigh` | Cross-module or frontend+backend closeout, multi-file refactor, async/concurrency race conditions, pre-commit closeout after multi-round edits | Auto-trigger allowed |
+| **L2 High-Risk (`review.l2` + `--effort max`)** | Workhorse + `max` | Auth/permissions, data persistence/migrations, billing/payments, build/release/signing scripts, complex cross-layer refactors | Auto-trigger allowed (strong audit yield at much lower cost than Frontier) |
+| **L3 Final Gate (`review.l3`)** | Frontier + `max` | High-stakes release/security final audit, major branch merge, or tough bugs that L2 (`xhigh`/`max`) failed to uncover | **Must ask user first** (or run directly when user explicitly requests the Frontier model) |
 
 ## 2. Dispatch Rules
 
-1. **Strictly read-only**:
-   - For Codex's built-in scoped diff review, run `<skill_dir>/scripts/run_codex.sh --mode review` with `--review-flag --uncommitted`, `--base <branch>`, or `--commit <sha>` (**without** `--prompt`, because `codex exec review` forbids combining scope flags with a custom prompt; the wrapper enforces `-s read-only` and overrides `review_model` whenever `--model` is passed).
-   - For custom review criteria (the template below) with explicit git diff / branch / file scope, run `<skill_dir>/scripts/run_codex.sh --mode exec --sandbox read-only --prompt "..."` (or `--mode review --prompt "..."` without `--review-flag`).
+1. **Strictly read-only** (`<wrapper>` is `scripts/run_codex.sh` on macOS/Linux or `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run_codex.ps1` on Windows):
+   - For Codex's built-in scoped diff review, run `<wrapper> --mode review --scene review.l1|review.l2` with `--review-flag --uncommitted`, `--base <branch>`, or `--commit <sha>` (**without** `--prompt`, because `codex exec review` forbids combining scope flags with a custom prompt; the wrapper enforces `-s read-only` and overrides `review_model` whenever a model is resolved).
+   - For custom review criteria (the template below) with explicit git diff / branch / file scope, run `<wrapper> --mode exec --scene review.l1|review.l2|review.l3 --sandbox read-only --prompt "..."` (or `--mode review --scene ... --prompt "..."` without `--review-flag`).
 2. **State the tier in progress updates**: Tell the user which model and reasoning tier is running (e.g., `L2 read-only review: gpt-6.2-sol + xhigh`).
 3. **Never let the reviewer edit files**: Findings come back as a structured report first; edits happen only after Antigravity verifies each item in real source code.
 
