@@ -18,6 +18,7 @@ $FakeHome = Join-Path $TmpRoot 'home'
 $FakeConfigDir = Join-Path $FakeHome '.codex-worker'
 [void](New-Item -ItemType Directory -Path $FakeConfigDir -Force)
 [System.IO.File]::WriteAllText((Join-Path $FakeConfigDir 'config.toml'), "[default]`nmodel = `"user-pinned`"`n", $utf8NoBom)
+[System.IO.File]::WriteAllText((Join-Path $FakeConfigDir 'audit.jsonl'), "{`"run_id`":`"existing`"}`n", $utf8NoBom)
 
 $script:Pass = 0
 $script:Fail = 0
@@ -116,6 +117,7 @@ try {
   [void](New-Item -ItemType Directory -Path (Join-Path $archiveStage 'tests') -Force)
   Copy-Item -LiteralPath (Join-Path $RootDir 'skills\codex-worker') -Destination (Join-Path $archiveStage 'skills\codex-worker') -Recurse -Force
   Copy-Item -LiteralPath (Join-Path $RootDir 'tests\run_codex.test.ps1') -Destination (Join-Path $archiveStage 'tests\run_codex.test.ps1') -Force
+  Copy-Item -LiteralPath (Join-Path $RootDir 'tests\audit_codex.test.ps1') -Destination (Join-Path $archiveStage 'tests\audit_codex.test.ps1') -Force
 
   $archiveV1 = Join-Path $TmpRoot 'repo-v1.zip'
   Compress-Archive -Path $archiveStage -DestinationPath $archiveV1 -Force
@@ -144,6 +146,7 @@ try {
   Assert-Contains $res.Combined "Installed: $defaultTarget" 'fresh install targets ~/.gemini/config/skills/codex-worker'
   Assert-PathExists (Join-Path $defaultTarget 'SKILL.md') 'SKILL.md installed'
   Assert-PathExists (Join-Path $defaultTarget 'scripts\run_codex.ps1') 'run_codex.ps1 installed'
+  Assert-PathExists (Join-Path $defaultTarget 'scripts\audit_codex.ps1') 'audit_codex.ps1 installed'
   Assert-PathExists (Join-Path $defaultTarget '.codex-worker-install.json') 'install metadata written'
   Assert-PathMissing (Join-Path $FakeHome '.agents') 'never creates ~/.agents'
 
@@ -161,6 +164,7 @@ try {
   Assert-Contains $res.Combined "Uninstalled: $defaultTarget" 'uninstall removes managed dir'
   Assert-PathMissing $defaultTarget 'target directory removed'
   Assert-PathExists (Join-Path $FakeConfigDir 'config.toml') 'user config.toml preserved on uninstall'
+  Assert-PathExists (Join-Path $FakeConfigDir 'audit.jsonl') 'user audit.jsonl preserved on uninstall'
 
   # 5. Idempotent uninstall on missing target exits 0
   $res = Invoke-Installer @('--uninstall')

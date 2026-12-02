@@ -22,7 +22,11 @@ SESSION_ID=""
 REVIEW_SELECTOR=()
 OUT_FILE=""
 OUT_USER_SET=0
+OUT_WRITTEN=0
 LOG_FILE=""
+LOG_USER_SET=0
+REPORT_OUT_FILE=""
+REPORT_LOG_FILE=""
 PROMPT=""
 PROMPT_SET=0
 ADD_DIRS=()
@@ -34,36 +38,575 @@ PENDING_SIGNAL=""
 LOG_READY=0
 TERMINATING=0
 
+AUDIT_MODE="full"
+AUDIT_RAW_LOG="on-error"
+AUDIT_RETENTION_DAYS="0"
+AUDIT_DIR=""
+AUDIT_LOCK_HELD=""
+
+RUN_ID=""
+STARTED_AT=""
+STARTED_MS=""
+FINISHED_AT=""
+DURATION_MS=0
+
+EXTRACTED_SESSION=""
+EXTRACTED_WORKDIR=""
+EXTRACTED_MODEL=""
+EXTRACTED_EFFORT=""
+EXTRACTED_SANDBOX=""
+TOKENS_USED=""
+TOKENS_USED_INT=""
+EFFECTIVE_MODEL=""
+EFFECTIVE_EFFORT=""
+EFFECTIVE_SANDBOX=""
+FINALIZED=0
+
 cleanup() {
+  if [[ -n "$AUDIT_LOCK_HELD" && -d "$AUDIT_LOCK_HELD" ]]; then
+    rmdir -- "$AUDIT_LOCK_HELD" 2>/dev/null || true
+    AUDIT_LOCK_HELD=""
+  fi
   if [[ ${#CLEANUP_FILES[@]} -gt 0 ]]; then
     rm -f -- "${CLEANUP_FILES[@]}"
   fi
 }
 
+now_ms() {
+  if command -v perl >/dev/null 2>&1; then
+    perl -MTime::HiRes=time -e 'printf "%.0f\n", time() * 1000' 2>/dev/null && return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import time; print(int(time.time() * 1000))' 2>/dev/null && return 0
+  fi
+  printf '%s000\n' "$(date +%s)"
+}
+
+generate_run_id() {
+  local stamp="$1"
+  local rand=""
+  stamp="${stamp//-/}"
+  stamp="${stamp//:/}"
+  if [[ -r /dev/urandom ]] && command -v od >/dev/null 2>&1; then
+    rand="$(od -An -tx1 -N4 /dev/urandom 2>/dev/null | tr -d ' \t\r\n' || true)"
+  fi
+  if [[ -z "$rand" ]]; then
+    printf -v rand '%04x%04x' "$(( $$ % 65536 ))" "$(( ${RANDOM:-0} % 65536 ))"
+  fi
+  printf '%s_%s\n' "$stamp" "$rand"
+}
+
+expand_tilde_path() {
+  local p="$1"
+  case "$p" in
+    "~")
+      printf '%s\n' "${HOME:-}"
+      ;;
+    "~/"*)
+      printf '%s/%s\n' "${HOME%/}" "${p:2}"
+      ;;
+    *)
+      printf '%s\n' "$p"
+      ;;
+  esac
+}
+
+format_cutoff_stamp() {
+  local days="$1"
+  local now_sec cutoff_sec out=""
+  now_sec="$(date +%s)"
+  if [[ "$days" -gt 36500 ]]; then
+    printf '00000000T000000Z\n'
+    return 0
+  fi
+  cutoff_sec=$((now_sec - days * 86400))
+  if [[ "$cutoff_sec" -le 0 ]]; then
+    printf '19700101T000000Z\n'
+    return 0
+  fi
+  out="$(date -u -r "$cutoff_sec" '+%Y%m%dT%H%M%SZ' 2>/dev/null || true)"
+  if [[ -z "$out" ]]; then
+    out="$(date -u -d "@$cutoff_sec" '+%Y%m%dT%H%M%SZ' 2>/dev/null || true)"
+  fi
+  if [[ -z "$out" ]] && command -v perl >/dev/null 2>&1; then
+    out="$(perl -MPOSIX=strftime -e 'print strftime("%Y%m%dT%H%M%SZ", gmtime($ARGV[0]))' "$cutoff_sec" 2>/dev/null || true)"
+  fi
+  if [[ -z "$out" ]] && command -v python3 >/dev/null 2>&1; then
+    out="$(python3 -c 'import datetime,sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"))' "$cutoff_sec" 2>/dev/null || true)"
+  fi
+  if [[ "$out" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
+    printf '%s\n' "$out"
+  fi
+}
+
+extract_log_metadata() {
+  EXTRACTED_SESSION=""
+  EXTRACTED_WORKDIR=""
+  EXTRACTED_MODEL=""
+  EXTRACTED_EFFORT=""
+  EXTRACTED_SANDBOX=""
+  TOKENS_USED=""
+  TOKENS_USED_INT=""
+
+  if [[ "$LOG_READY" -eq 1 && -f "$LOG_FILE" ]]; then
+    local parsed line key val
+    parsed="$(awk '
+      {
+        sub(/\r$/, "")
+        if (sess == "" && $0 ~ /^session id:[[:space:]]*/) {
+          v = $0; sub(/^session id:[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v); sess = v
+        }
+        if (wd == "" && $0 ~ /^workdir:[[:space:]]*/) {
+          v = $0; sub(/^workdir:[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v); wd = v
+        }
+        if (mod == "" && $0 ~ /^model:[[:space:]]*/) {
+          v = $0; sub(/^model:[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v); mod = v
+        }
+        if (eff == "" && $0 ~ /^reasoning effort:[[:space:]]*/) {
+          v = $0; sub(/^reasoning effort:[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v); eff = v
+        }
+        if (sb == "" && $0 ~ /^sandbox:[[:space:]]*/) {
+          v = $0; sub(/^sandbox:[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v); sb = v
+        }
+        if (prev == "tokens used" && $0 ~ /^[[:space:]]*[0-9][0-9,]*[[:space:]]*$/) {
+          v = $0; gsub(/[[:space:]]/, "", v); tok = v
+        }
+        prev = $0
+      }
+      END {
+        if (sess != "") printf "session=%s\n", sess
+        if (wd != "") printf "workdir=%s\n", wd
+        if (mod != "") printf "model=%s\n", mod
+        if (eff != "") printf "effort=%s\n", eff
+        if (sb != "") printf "sandbox=%s\n", sb
+        if (tok != "") printf "tokens=%s\n", tok
+      }
+    ' "$LOG_FILE" 2>/dev/null || true)"
+    while IFS= read -r line; do
+      key="${line%%=*}"
+      val="${line#*=}"
+      case "$key" in
+        session) EXTRACTED_SESSION="$val" ;;
+        workdir) EXTRACTED_WORKDIR="$val" ;;
+        model) EXTRACTED_MODEL="$val" ;;
+        effort) EXTRACTED_EFFORT="$val" ;;
+        sandbox) EXTRACTED_SANDBOX="$val" ;;
+        tokens) TOKENS_USED="$val" ;;
+      esac
+    done <<< "$parsed"
+  fi
+
+  if [[ -n "$TOKENS_USED" ]]; then
+    TOKENS_USED_INT="${TOKENS_USED//,/}"
+  fi
+
+  EFFECTIVE_MODEL="${EXTRACTED_MODEL:-$MODEL}"
+  EFFECTIVE_EFFORT="${EXTRACTED_EFFORT:-$EFFORT}"
+  if [[ "$MODE" == "review" ]]; then
+    EFFECTIVE_SANDBOX="read-only"
+  elif [[ "$MODE" == "resume" && "$SANDBOX_SET" -eq 0 ]]; then
+    EFFECTIVE_SANDBOX="${EXTRACTED_SANDBOX:-}"
+  else
+    EFFECTIVE_SANDBOX="${EXTRACTED_SANDBOX:-$SANDBOX}"
+  fi
+}
+
+make_prompt_preview() {
+  local file="$1"
+  if [[ ! -f "$file" || ! -s "$file" ]]; then
+    return 0
+  fi
+  LC_ALL=C awk '
+    BEGIN {
+      for (i = 0; i < 256; i++) ord[sprintf("%c", i)] = i
+      buf = ""
+      chars = 0
+      truncated = 0
+      prev_space = 1
+    }
+    {
+      if (NR > 1 && !prev_space && chars < 161) {
+        buf = buf " "
+        chars++
+        prev_space = 1
+      }
+      n = length($0)
+      i = 1
+      while (i <= n && chars < 161) {
+        b = ord[substr($0, i, 1)]
+        if (b < 128) step = 1
+        else if (b < 224) step = 2
+        else if (b < 240) step = 3
+        else step = 4
+        if (i + step - 1 > n) break
+        tok = substr($0, i, step)
+        i += step
+        if (step == 1 && (tok == " " || tok == "\t" || tok == "\r" || tok == "\n")) {
+          if (!prev_space) {
+            buf = buf " "
+            chars++
+            prev_space = 1
+          }
+        } else {
+          buf = buf tok
+          chars++
+          prev_space = 0
+        }
+      }
+      if (chars >= 161) {
+        truncated = 1
+        exit
+      }
+    }
+    END {
+      sub(/ +$/, "", buf)
+      # Recount UTF-8 codepoints and truncate cleanly to 157 chars + "..." if > 160.
+      n = length(buf)
+      i = 1; c = 0; cut = ""
+      while (i <= n) {
+        b = ord[substr(buf, i, 1)]
+        if (b < 128) step = 1
+        else if (b < 224) step = 2
+        else if (b < 240) step = 3
+        else step = 4
+        if (i + step - 1 > n) break
+        c++
+        if (c <= 157) cut = cut substr(buf, i, step)
+        i += step
+      }
+      if (truncated || c > 160) printf "%s...", cut
+      else printf "%s", buf
+    }
+  ' "$file" 2>/dev/null || true
+}
+
+count_file_chars() {
+  local file="$1"
+  local cnt=""
+  if [[ ! -f "$file" || ! -s "$file" ]]; then
+    printf '0\n'
+    return 0
+  fi
+  cnt="$(wc -m <"$file" 2>/dev/null | tr -d '[:space:]' || true)"
+  if [[ -z "$cnt" || "$cnt" == *[!0-9]* ]]; then
+    cnt="$(wc -c <"$file" 2>/dev/null | tr -d '[:space:]' || true)"
+  fi
+  printf '%s\n' "${cnt:-0}"
+}
+
+prune_expired_runs() {
+  local runs_root="$1"
+  local days="$2"
+  local cutoff runs_real month_dir run_dir run_real base stamp
+  if [[ "$days" -le 0 || ! -d "$runs_root" || -L "$runs_root" ]]; then
+    return 0
+  fi
+  runs_real="$(resolve_existing_dir "$runs_root" 2>/dev/null || true)"
+  [[ -n "$runs_real" && "$runs_real" != "/" ]] || return 0
+  cutoff="$(format_cutoff_stamp "$days")"
+  [[ "$cutoff" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || return 0
+  for month_dir in "$runs_real"/*; do
+    [[ -d "$month_dir" && ! -L "$month_dir" ]] || continue
+    for run_dir in "$month_dir"/*; do
+      [[ -d "$run_dir" && ! -L "$run_dir" ]] || continue
+      base="$(basename -- "$run_dir")"
+      stamp="${base%%_*}"
+      if [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ && "$stamp" < "$cutoff" ]]; then
+        run_real="$(resolve_existing_dir "$run_dir" 2>/dev/null || true)"
+        if [[ -n "$run_real" && "$run_real" == "${runs_real%/}/"* ]]; then
+          rm -rf -- "$run_real" 2>/dev/null || true
+        fi
+      fi
+    done
+    rmdir -- "$month_dir" 2>/dev/null || true
+  done
+}
+
+record_audit() {
+  local norm_status="$1"
+  local exit_code="$2"
+
+  REPORT_OUT_FILE="$OUT_FILE"
+  REPORT_LOG_FILE="$LOG_FILE"
+
+  if [[ "$AUDIT_MODE" == "off" ]]; then
+    return 0
+  fi
+  if [[ -z "$AUDIT_DIR" ]]; then
+    echo "warning: codex-worker audit directory could not be resolved; skipping audit record" >&2
+    return 0
+  fi
+
+  local old_umask audit_ok=1
+  old_umask="$(umask)"
+  umask 077
+
+  local month_part="${STARTED_AT:0:7}"
+  [[ -n "$month_part" ]] || month_part="unknown"
+
+  local run_dir="" saved_prompt="" saved_out="" saved_log=""
+  local save_raw_log=0
+  if [[ "$AUDIT_RAW_LOG" == "always" ]] || [[ "$AUDIT_RAW_LOG" == "on-error" && "$exit_code" -ne 0 ]]; then
+    save_raw_log=1
+  fi
+
+  local audit_dir_existed=0
+  [[ -d "$AUDIT_DIR" ]] && audit_dir_existed=1
+  if ! mkdir -p -- "$AUDIT_DIR" 2>/dev/null; then
+    audit_ok=0
+  elif [[ "$audit_dir_existed" -eq 0 ]]; then
+    chmod 700 -- "$AUDIT_DIR" 2>/dev/null || true
+  fi
+
+  if [[ "$audit_ok" -eq 1 && "$AUDIT_MODE" == "full" ]]; then
+    local runs_base="${AUDIT_DIR%/}/runs"
+    local month_base="${runs_base}/${month_part}"
+    run_dir="${month_base}/${RUN_ID}"
+    if [[ -L "$runs_base" || -L "$month_base" ]]; then
+      audit_ok=0
+      run_dir=""
+    elif ! mkdir -p -- "$run_dir" 2>/dev/null; then
+      audit_ok=0
+      run_dir=""
+    else
+      chmod 700 -- "$run_dir" 2>/dev/null || true
+      if [[ "${HAS_PROMPT:-0}" -eq 1 && -f "${PROMPT_FILE:-}" && -s "${PROMPT_FILE:-}" ]]; then
+        if cp -- "$PROMPT_FILE" "$run_dir/prompt.txt" 2>/dev/null; then
+          chmod 600 -- "$run_dir/prompt.txt" 2>/dev/null || true
+          saved_prompt="$run_dir/prompt.txt"
+        else
+          audit_ok=0
+        fi
+      fi
+      if [[ -n "${RUN_OUT_FILE:-}" && -f "$RUN_OUT_FILE" && -s "$RUN_OUT_FILE" ]]; then
+        if cp -- "$RUN_OUT_FILE" "$run_dir/output.md" 2>/dev/null; then
+          chmod 600 -- "$run_dir/output.md" 2>/dev/null || true
+          saved_out="$run_dir/output.md"
+        else
+          audit_ok=0
+        fi
+      fi
+      if [[ "$save_raw_log" -eq 1 && "$LOG_READY" -eq 1 && -f "$LOG_FILE" ]]; then
+        if cp -- "$LOG_FILE" "$run_dir/raw.log" 2>/dev/null; then
+          chmod 600 -- "$run_dir/raw.log" 2>/dev/null || true
+          saved_log="$run_dir/raw.log"
+        else
+          audit_ok=0
+        fi
+      fi
+    fi
+  fi
+
+  local caller="manual"
+  if [[ "${ANTIGRAVITY_AGENT:-}" == "1" || -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]]; then
+    caller="antigravity"
+  fi
+
+  local caller_cwd="$CWD"
+  if [[ "$MODE" == "resume" && "$CWD_SET" -eq 0 ]]; then
+    caller_cwd=""
+  fi
+  local effective_cwd="${EXTRACTED_WORKDIR:-$caller_cwd}"
+
+  local git_probe_dir="$caller_cwd"
+  if [[ -z "$git_probe_dir" && -n "$effective_cwd" && -d "$effective_cwd" ]]; then
+    git_probe_dir="$effective_cwd"
+  fi
+  local repo_root="" git_branch="" git_head=""
+  if [[ -n "$git_probe_dir" && -d "$git_probe_dir" ]] && command -v git >/dev/null 2>&1; then
+    repo_root="$(git -C "$git_probe_dir" rev-parse --show-toplevel 2>/dev/null || true)"
+    if [[ -n "$repo_root" && -d "$repo_root" ]]; then
+      repo_root="$(resolve_existing_dir "$repo_root" 2>/dev/null || printf '%s' "$repo_root")"
+    fi
+    git_branch="$(git -C "$git_probe_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    git_head="$(git -C "$git_probe_dir" rev-parse --short HEAD 2>/dev/null || true)"
+  fi
+
+  local review_flag_str=""
+  if [[ ${#REVIEW_SELECTOR[@]} -gt 0 ]]; then
+    review_flag_str="${REVIEW_SELECTOR[*]}"
+  fi
+
+  local record_session="$EXTRACTED_SESSION"
+  local resumed_session=""
+  if [[ "$MODE" == "resume" ]]; then
+    resumed_session="$SESSION_ID"
+    [[ -n "$record_session" ]] || record_session="$SESSION_ID"
+  fi
+
+  local prompt_chars=0 output_chars=0 prompt_preview=""
+  if [[ "${HAS_PROMPT:-0}" -eq 1 && -f "${PROMPT_FILE:-}" ]]; then
+    prompt_chars="$(count_file_chars "$PROMPT_FILE")"
+    prompt_preview="$(make_prompt_preview "$PROMPT_FILE")"
+  fi
+  if [[ -n "${RUN_OUT_FILE:-}" && -f "$RUN_OUT_FILE" ]]; then
+    output_chars="$(count_file_chars "$RUN_OUT_FILE")"
+  fi
+
+  local record_out_file="$saved_out"
+  local record_log_file="$saved_log"
+  if [[ "$AUDIT_MODE" == "index" ]]; then
+    [[ "$OUT_USER_SET" -eq 1 && "$OUT_WRITTEN" -eq 1 ]] && record_out_file="$OUT_FILE"
+    [[ "$LOG_USER_SET" -eq 1 && "$LOG_READY" -eq 1 ]] && record_log_file="$LOG_FILE"
+  fi
+
+  local worktree_bool="false"
+  [[ "$WORKTREE" -eq 1 ]] && worktree_bool="true"
+  local tokens_json="null"
+  if [[ -n "$TOKENS_USED_INT" && "$TOKENS_USED_INT" =~ ^[0-9]+$ ]]; then
+    tokens_json="$TOKENS_USED_INT"
+  fi
+
+  if [[ "$audit_ok" -eq 1 ]]; then
+    local json_line=""
+    json_line="$(
+      LC_ALL=C \
+      A_RUN_ID="$RUN_ID" \
+      A_STARTED_AT="$STARTED_AT" \
+      A_FINISHED_AT="$FINISHED_AT" \
+      A_DURATION_MS="$DURATION_MS" \
+      A_CALLER="$caller" \
+      A_AGY_CONV="${ANTIGRAVITY_CONVERSATION_ID:-}" \
+      A_AGY_TRAJ="${ANTIGRAVITY_TRAJECTORY_ID:-}" \
+      A_AGY_PROJ="${ANTIGRAVITY_PROJECT_ID:-}" \
+      A_MODE="$MODE" \
+      A_SCENE="$SCENE" \
+      A_REQ_MODEL="$MODEL" \
+      A_EFF_MODEL="$EFFECTIVE_MODEL" \
+      A_REQ_EFFORT="$EFFORT" \
+      A_EFF_EFFORT="$EFFECTIVE_EFFORT" \
+      A_SANDBOX="$EFFECTIVE_SANDBOX" \
+      A_WORKTREE="$worktree_bool" \
+      A_REVIEW_FLAG="$review_flag_str" \
+      A_REPO_ROOT="$repo_root" \
+      A_CWD="$caller_cwd" \
+      A_EFF_CWD="$effective_cwd" \
+      A_GIT_BRANCH="$git_branch" \
+      A_GIT_HEAD="$git_head" \
+      A_SESSION_ID="$record_session" \
+      A_RESUMED_SESSION_ID="$resumed_session" \
+      A_STATUS="$norm_status" \
+      A_EXIT_CODE="$exit_code" \
+      A_TOKENS_JSON="$tokens_json" \
+      A_PROMPT_CHARS="$prompt_chars" \
+      A_OUTPUT_CHARS="$output_chars" \
+      A_PROMPT_PREVIEW="$prompt_preview" \
+      A_RUN_DIR="$run_dir" \
+      A_PROMPT_FILE="$saved_prompt" \
+      A_OUT_FILE="$record_out_file" \
+      A_LOG_FILE="$record_log_file" \
+      awk '
+        function jstr(s,    i, n, c, out) {
+          out = "\""
+          n = length(s)
+          for (i = 1; i <= n; i++) {
+            c = substr(s, i, 1)
+            if (c == "\\") out = out "\\\\"
+            else if (c == "\"") out = out "\\\""
+            else if (c in ctrl) out = out ctrl[c]
+            else out = out c
+          }
+          return out "\""
+        }
+        BEGIN {
+          for (i = 0; i < 32; i++) ctrl[sprintf("%c", i)] = sprintf("\\u%04x", i)
+          ctrl["\b"] = "\\b"; ctrl["\f"] = "\\f"; ctrl["\n"] = "\\n"; ctrl["\r"] = "\\r"; ctrl["\t"] = "\\t"
+          printf "{\"schema_version\":1"
+          printf ",\"run_id\":%s", jstr(ENVIRON["A_RUN_ID"])
+          printf ",\"started_at\":%s", jstr(ENVIRON["A_STARTED_AT"])
+          printf ",\"finished_at\":%s", jstr(ENVIRON["A_FINISHED_AT"])
+          printf ",\"duration_ms\":%s", ENVIRON["A_DURATION_MS"]
+          printf ",\"caller\":%s", jstr(ENVIRON["A_CALLER"])
+          printf ",\"antigravity_conversation_id\":%s", jstr(ENVIRON["A_AGY_CONV"])
+          printf ",\"antigravity_trajectory_id\":%s", jstr(ENVIRON["A_AGY_TRAJ"])
+          printf ",\"antigravity_project_id\":%s", jstr(ENVIRON["A_AGY_PROJ"])
+          printf ",\"mode\":%s", jstr(ENVIRON["A_MODE"])
+          printf ",\"scene\":%s", jstr(ENVIRON["A_SCENE"])
+          printf ",\"requested_model\":%s", jstr(ENVIRON["A_REQ_MODEL"])
+          printf ",\"effective_model\":%s", jstr(ENVIRON["A_EFF_MODEL"])
+          printf ",\"requested_effort\":%s", jstr(ENVIRON["A_REQ_EFFORT"])
+          printf ",\"effective_effort\":%s", jstr(ENVIRON["A_EFF_EFFORT"])
+          printf ",\"sandbox\":%s", jstr(ENVIRON["A_SANDBOX"])
+          printf ",\"worktree\":%s", ENVIRON["A_WORKTREE"]
+          printf ",\"review_flag\":%s", jstr(ENVIRON["A_REVIEW_FLAG"])
+          printf ",\"repo_root\":%s", jstr(ENVIRON["A_REPO_ROOT"])
+          printf ",\"cwd\":%s", jstr(ENVIRON["A_CWD"])
+          printf ",\"effective_cwd\":%s", jstr(ENVIRON["A_EFF_CWD"])
+          printf ",\"git_branch\":%s", jstr(ENVIRON["A_GIT_BRANCH"])
+          printf ",\"git_head\":%s", jstr(ENVIRON["A_GIT_HEAD"])
+          printf ",\"session_id\":%s", jstr(ENVIRON["A_SESSION_ID"])
+          printf ",\"resumed_session_id\":%s", jstr(ENVIRON["A_RESUMED_SESSION_ID"])
+          printf ",\"status\":%s", jstr(ENVIRON["A_STATUS"])
+          printf ",\"exit_code\":%s", ENVIRON["A_EXIT_CODE"]
+          printf ",\"tokens_used\":%s", ENVIRON["A_TOKENS_JSON"]
+          printf ",\"prompt_chars\":%s", ENVIRON["A_PROMPT_CHARS"]
+          printf ",\"output_chars\":%s", ENVIRON["A_OUTPUT_CHARS"]
+          printf ",\"prompt_preview\":%s", jstr(ENVIRON["A_PROMPT_PREVIEW"])
+          printf ",\"run_dir\":%s", jstr(ENVIRON["A_RUN_DIR"])
+          printf ",\"prompt_file\":%s", jstr(ENVIRON["A_PROMPT_FILE"])
+          printf ",\"out_file\":%s", jstr(ENVIRON["A_OUT_FILE"])
+          printf ",\"log_file\":%s", jstr(ENVIRON["A_LOG_FILE"])
+          printf "}\n"
+        }
+      ' 2>/dev/null || true)"
+
+    if [[ -z "$json_line" ]]; then
+      audit_ok=0
+    else
+      local audit_file="${AUDIT_DIR%/}/audit.jsonl"
+      local lock_dir="${AUDIT_DIR%/}/.audit.lock"
+      local got_lock=0 tries=0
+      while [[ "$tries" -lt 100 ]]; do
+        if mkdir -- "$lock_dir" 2>/dev/null; then
+          got_lock=1
+          AUDIT_LOCK_HELD="$lock_dir"
+          break
+        fi
+        sleep 0.02 2>/dev/null || true
+        tries=$((tries + 1))
+      done
+      if [[ "$got_lock" -eq 1 ]]; then
+        if printf '%s\n' "$json_line" >>"$audit_file" 2>/dev/null; then
+          chmod 600 -- "$audit_file" 2>/dev/null || true
+        else
+          audit_ok=0
+        fi
+        rmdir -- "$lock_dir" 2>/dev/null || true
+        AUDIT_LOCK_HELD=""
+      else
+        audit_ok=0
+      fi
+    fi
+  fi
+
+  if [[ "$audit_ok" -eq 1 && "$AUDIT_MODE" == "full" ]]; then
+    if [[ "$OUT_USER_SET" -eq 0 ]]; then
+      CLEANUP_FILES+=("$OUT_FILE")
+      REPORT_OUT_FILE="$saved_out"
+    fi
+    if [[ "$LOG_USER_SET" -eq 0 ]]; then
+      CLEANUP_FILES+=("$LOG_FILE")
+      REPORT_LOG_FILE="$saved_log"
+    fi
+    if [[ "$AUDIT_RETENTION_DAYS" -gt 0 ]]; then
+      prune_expired_runs "${AUDIT_DIR%/}/runs" "$AUDIT_RETENTION_DAYS" || true
+    fi
+  elif [[ "$audit_ok" -eq 0 ]]; then
+    echo "warning: codex-worker failed to write audit record to $AUDIT_DIR; continuing" >&2
+  fi
+
+  umask "$old_umask"
+  return 0
+}
+
 emit_report() {
   local status_label="$1"
   local exit_code="$2"
-  local extracted_session=""
-  local extracted_workdir=""
-  local tokens_used=""
   local report_cwd="${CWD:-$(pwd -P)}"
   local git_dirty=""
 
-  if [[ "$LOG_READY" -eq 1 && -f "$LOG_FILE" ]]; then
-    extracted_session="$(grep -m1 '^session id:' "$LOG_FILE" | sed 's/^session id:[[:space:]]*//' || true)"
-    extracted_workdir="$(grep -m1 '^workdir:' "$LOG_FILE" | sed 's/^workdir:[[:space:]]*//' || true)"
-    tokens_used="$(awk '
-      prev == "tokens used" && $0 ~ /^[[:space:]]*[0-9][0-9,]*[[:space:]]*$/ {
-        gsub(/[[:space:]]/, "", $0)
-        last = $0
-      }
-      { prev = $0 }
-      END { if (last != "") print last }
-    ' "$LOG_FILE" || true)"
-  fi
-
-  if [[ -n "$extracted_workdir" ]]; then
-    report_cwd="$extracted_workdir"
+  if [[ -n "$EXTRACTED_WORKDIR" ]]; then
+    report_cwd="$EXTRACTED_WORKDIR"
   elif [[ "$MODE" == "resume" && "$CWD_SET" -eq 0 ]]; then
     report_cwd="(session default)"
   fi
@@ -71,11 +614,15 @@ emit_report() {
   echo "status: $status_label (exit $exit_code)"
   echo "mode: $MODE"
   [[ -n "$SCENE" ]] && echo "scene: $SCENE"
+  [[ -n "$RUN_ID" ]] && echo "run_id: $RUN_ID"
+  [[ -n "$EFFECTIVE_MODEL" ]] && echo "model: $EFFECTIVE_MODEL"
+  [[ -n "$EFFECTIVE_EFFORT" ]] && echo "effort: $EFFECTIVE_EFFORT"
+  echo "duration_ms: $DURATION_MS"
   echo "cwd: $report_cwd"
-  [[ -n "$extracted_session" ]] && echo "session_id: $extracted_session"
-  [[ -n "$tokens_used" ]] && echo "tokens_used: $tokens_used"
-  [[ -n "$LOG_FILE" ]] && echo "log_file: $LOG_FILE"
-  [[ -n "$OUT_FILE" ]] && echo "out_file: $OUT_FILE"
+  [[ -n "$EXTRACTED_SESSION" ]] && echo "session_id: $EXTRACTED_SESSION"
+  [[ -n "$TOKENS_USED" ]] && echo "tokens_used: $TOKENS_USED"
+  [[ -n "$REPORT_LOG_FILE" ]] && echo "log_file: $REPORT_LOG_FILE"
+  [[ -n "$REPORT_OUT_FILE" ]] && echo "out_file: $REPORT_OUT_FILE"
 
   if [[ "$exit_code" -ne 0 && -d "$report_cwd" ]] && command -v git >/dev/null 2>&1; then
     git_dirty="$(git -C "$report_cwd" status --short 2>/dev/null | head -n 20 || true)"
@@ -99,6 +646,32 @@ emit_report() {
     echo "--- ERROR LOG TAIL ---"
     tail -n 40 -- "$LOG_FILE"
   fi
+}
+
+finalize_run() {
+  local status_label="$1"
+  local norm_status="$2"
+  local exit_code="$3"
+  [[ "$FINALIZED" -eq 1 ]] && return 0
+  # Defer termination signals once finalization starts so audit + report always finish atomically.
+  trap '' TERM INT
+  FINALIZED=1
+  FINISHED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  if [[ -z "$STARTED_AT" ]]; then
+    STARTED_AT="$FINISHED_AT"
+  fi
+  if [[ -z "$RUN_ID" ]]; then
+    RUN_ID="$(generate_run_id "$STARTED_AT")"
+  fi
+  local finished_ms
+  finished_ms="$(now_ms)"
+  if [[ -n "$STARTED_MS" && -n "$finished_ms" ]]; then
+    DURATION_MS=$((finished_ms - STARTED_MS))
+    [[ "$DURATION_MS" -lt 0 ]] && DURATION_MS=0
+  fi
+  extract_log_metadata
+  record_audit "$norm_status" "$exit_code"
+  emit_report "$status_label" "$exit_code"
 }
 
 live_child_pids() {
@@ -196,7 +769,7 @@ terminate_child() {
     wait "$CHILD_PID" 2>/dev/null || true
     CHILD_PID=""
   fi
-  emit_report "interrupted (SIG$sig)" "$exit_code"
+  finalize_run "interrupted (SIG$sig)" "interrupted" "$exit_code"
   cleanup
   exit "$exit_code"
 }
@@ -263,7 +836,9 @@ resolve_abs_path() {
   parent="$(dirname -- "$abs_target")"
   base="$(basename -- "$abs_target")"
   if [[ -d "$parent" ]]; then
-    canonical_parent="$(resolve_existing_dir "$parent")"
+    if ! canonical_parent="$(resolve_existing_dir "$parent")" || [[ -z "$canonical_parent" ]]; then
+      return 1
+    fi
     if [[ "$canonical_parent" == "/" ]]; then
       printf '/%s\n' "$base"
     else
@@ -514,12 +1089,78 @@ CFG_SCENE_MODEL=""
 CFG_SCENE_EFFORT=""
 CFG_DEFAULT_MODEL=""
 CFG_DEFAULT_EFFORT=""
+CFG_AUDIT_MODE=""
+CFG_AUDIT_RAW_LOG=""
+CFG_AUDIT_RETENTION_DAYS=""
+CFG_AUDIT_DIR=""
 if [[ -n "$CONFIG_FILE" && -f "$CONFIG_FILE" ]]; then
   CFG_DEFAULT_MODEL="$(read_config_value "$CONFIG_FILE" "default" "model")"
   CFG_DEFAULT_EFFORT="$(read_config_value "$CONFIG_FILE" "default" "effort")"
+  CFG_AUDIT_MODE="$(read_config_value "$CONFIG_FILE" "audit" "mode")"
+  CFG_AUDIT_RAW_LOG="$(read_config_value "$CONFIG_FILE" "audit" "raw_log")"
+  CFG_AUDIT_RETENTION_DAYS="$(read_config_value "$CONFIG_FILE" "audit" "retention_days")"
+  CFG_AUDIT_DIR="$(read_config_value "$CONFIG_FILE" "audit" "dir")"
   if [[ -n "$SCENE" ]]; then
     CFG_SCENE_MODEL="$(read_config_value "$CONFIG_FILE" "$SCENE" "model")"
     CFG_SCENE_EFFORT="$(read_config_value "$CONFIG_FILE" "$SCENE" "effort")"
+  fi
+fi
+
+if [[ -n "${CODEX_WORKER_AUDIT:-}" ]]; then
+  AUDIT_MODE="$CODEX_WORKER_AUDIT"
+elif [[ -n "$CFG_AUDIT_MODE" ]]; then
+  AUDIT_MODE="$CFG_AUDIT_MODE"
+fi
+case "$AUDIT_MODE" in
+  off|index|full) ;;
+  *)
+    echo "error: unsupported audit mode '$AUDIT_MODE' (expected off|index|full)" >&2
+    exit 2
+    ;;
+esac
+
+if [[ -n "${CODEX_WORKER_AUDIT_RAW_LOG:-}" ]]; then
+  AUDIT_RAW_LOG="$CODEX_WORKER_AUDIT_RAW_LOG"
+elif [[ -n "$CFG_AUDIT_RAW_LOG" ]]; then
+  AUDIT_RAW_LOG="$CFG_AUDIT_RAW_LOG"
+fi
+case "$AUDIT_RAW_LOG" in
+  always|on-error|never) ;;
+  *)
+    echo "error: unsupported audit raw_log '$AUDIT_RAW_LOG' (expected always|on-error|never)" >&2
+    exit 2
+    ;;
+esac
+
+if [[ -n "${CODEX_WORKER_AUDIT_RETENTION_DAYS:-}" ]]; then
+  AUDIT_RETENTION_DAYS="$CODEX_WORKER_AUDIT_RETENTION_DAYS"
+elif [[ -n "$CFG_AUDIT_RETENTION_DAYS" ]]; then
+  AUDIT_RETENTION_DAYS="$CFG_AUDIT_RETENTION_DAYS"
+fi
+AUDIT_RETENTION_DAYS="${AUDIT_RETENTION_DAYS#"${AUDIT_RETENTION_DAYS%%[!0]*}"}"
+AUDIT_RETENTION_DAYS="${AUDIT_RETENTION_DAYS:-0}"
+if [[ "$AUDIT_RETENTION_DAYS" == *[!0123456789]* || "${#AUDIT_RETENTION_DAYS}" -gt 6 ]]; then
+  echo "error: audit retention_days must be a non-negative integer" >&2
+  exit 2
+fi
+
+if [[ -n "${CODEX_WORKER_AUDIT_DIR:-}" ]]; then
+  AUDIT_DIR="$CODEX_WORKER_AUDIT_DIR"
+elif [[ -n "$CFG_AUDIT_DIR" ]]; then
+  AUDIT_DIR="$CFG_AUDIT_DIR"
+elif [[ -n "${HOME:-}" ]]; then
+  AUDIT_DIR="${HOME%/}/.codex-worker"
+fi
+if [[ "$AUDIT_MODE" != "off" && -n "$AUDIT_DIR" ]]; then
+  AUDIT_DIR="$(expand_tilde_path "$AUDIT_DIR")"
+  if [[ -d "$AUDIT_DIR" ]]; then
+    if ! AUDIT_DIR="$(resolve_existing_dir "$AUDIT_DIR")" || [[ -z "$AUDIT_DIR" ]]; then
+      AUDIT_DIR=""
+    fi
+  else
+    if ! AUDIT_DIR="$(resolve_abs_path "$AUDIT_DIR")" || [[ -z "$AUDIT_DIR" ]]; then
+      AUDIT_DIR=""
+    fi
   fi
 fi
 
@@ -715,6 +1356,9 @@ fi
 
 CHILD_STDIN=/dev/null
 [[ "$HAS_PROMPT" -eq 1 ]] && CHILD_STDIN="$PROMPT_FILE"
+STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+STARTED_MS="$(now_ms)"
+RUN_ID="$(generate_run_id "$STARTED_AT")"
 # With job control off, the launch subshell inherits our PGID. It can become a session
 # leader in place, so setsid does not fork and $! identifies both the child and its PGID.
 set +m
@@ -735,9 +1379,14 @@ CHILD_PID=""
 
 if [[ "$OUT_USER_SET" -eq 1 && $EXIT_CODE -eq 0 && -s "$RUN_OUT_FILE" ]]; then
   cp -- "$RUN_OUT_FILE" "$OUT_FILE"
+  OUT_WRITTEN=1
 fi
 
-emit_report "$([[ $EXIT_CODE -eq 0 ]] && echo "ok" || echo "failed")" "$EXIT_CODE"
+if [[ $EXIT_CODE -eq 0 ]]; then
+  finalize_run "ok" "ok" "$EXIT_CODE"
+else
+  finalize_run "failed" "failed" "$EXIT_CODE"
+fi
 
 if [[ $EXIT_CODE -ne 0 ]]; then
   exit "$EXIT_CODE"

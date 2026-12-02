@@ -52,6 +52,8 @@ No need to memorize terms like "anti-bloat guardrails" or "L2 audit", and no nee
   *(Automatically picks the right L0–L3 tier, enforces read-only review, verifies every finding against source code, and caps reviews at 2 rounds.)*
 - **Need page illustrations**: *"The landing page still needs a few hero and feature illustrations — generate and wire them in."*
   *(Antigravity sets art direction, ratios, and negative space, batches all raster assets in one Codex `imagegen` call, and inspects them before wiring up — falling back cleanly if unavailable or if you prefer the native generator.)*
+- **Audit past Codex calls**: *"Audit my Codex usage from the past week and check whether any prompts leaked drafts or over-delegated small edits."*
+  *(Antigravity summarizes locally via `audit_codex` without dumping raw logs into context, spot-checks specific `prompt.txt` / `output.md` snapshots, and links straight back to each originating Antigravity chat with clickable `conversation://` links.)*
 
 <details>
 <summary>More install options (pin version, uninstall, local clone / --link, or ask Antigravity)</summary>
@@ -104,7 +106,7 @@ Please install the codex-worker skill from https://github.com/Castor6/antigravit
 
 | # | Mechanism | What Headache It Eliminates | Reference |
 | :-: | :--- | :--- | :--- |
-| **01** | **Cross-Platform Zero-Noise Wrapper (`run_codex.sh` / `run_codex.ps1`)** | Automatically selects native Bash (macOS/Linux) or PowerShell (Windows): mechanically strips MCP/hook spam, prints only `-o` output, resolves `~/.codex-worker/config.toml`, validates strict UUID on `resume`, blocks nested re-entry (`CODEX_WORKER_ACTIVE=1`), supports `--worktree`, and terminates the entire child process group/tree before snapshotting dirty files. | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) / [`run_codex.ps1`](./skills/codex-worker/scripts/run_codex.ps1) |
+| **01** | **Cross-Platform Zero-Noise Wrapper (`run_codex.sh` / `run_codex.ps1`)** | Automatically selects native Bash (macOS/Linux) or PowerShell (Windows): mechanically strips MCP/hook spam, prints only `-o` output, resolves `~/.codex-worker/config.toml`, validates strict UUID on `resume`, blocks nested re-entry (`CODEX_WORKER_ACTIVE=1`), supports `--worktree`, records a fail-open local audit ledger in `~/.codex-worker/audit.jsonl`, and terminates the entire child process group/tree before snapshotting dirty files. | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) / [`run_codex.ps1`](./skills/codex-worker/scripts/run_codex.ps1) |
 | **02** | **Blind Planning + Max 1-Round Critique** | Sends **only** your raw goal + repo pointers (never Antigravity's draft) so Codex challenges assumptions instead of agreeing. Runs at most 1 critique round only on real structural disagreement. | [`plan.md`](./skills/codex-worker/references/plan.md) |
 | **03** | **Role Split + Small-Task Threshold** | Antigravity owns overall plan, API contracts, all UI/visuals, and diff review; Codex owns contract-locked backend & UI-free pure logic. Small or tightly coupled edits stay local so dispatch never costs more than the edit. | [`backend.md`](./skills/codex-worker/references/backend.md) |
 | **04** | **Anti-Over-Defense & Test Budget** | Enforces single-boundary validation, zero speculative abstractions, and proportional high-signal tests (`smoke-only` vs `high-signal`), backed by mandatory `git diff --stat` checks and `resume` trim passes. | [`backend.md`](./skills/codex-worker/references/backend.md) |
@@ -147,6 +149,12 @@ effort = ""       # built-in default: max (Frontier final gate; approval-gated)
 [imagegen]
 model = ""
 effort = ""       # built-in default: medium
+
+[audit]
+mode = "full"             # off | index | full (default: full ledger + prompt.txt / output.md)
+raw_log = "on-error"      # always | on-error | never (default: keep raw.log on error/interrupt)
+retention_days = 0        # 0 = never auto-delete (prune manually via audit_codex --prune --days 30)
+dir = ""                  # leave empty for ~/.codex-worker
 ```
 
 Resolution priority:
@@ -233,6 +241,32 @@ export CODEX_WORKER_EFFORT="high"
 
 ---
 
+## Local Audit Ledger & Review (`audit_codex.sh` / `audit_codex.ps1`)
+
+Every wrapper invocation (whether `ok`, `failed`, or `interrupted`) appends a lightweight local record under `~/.codex-worker/` (**never touching the target repository**, Unix `0700`/`0600` permissions, fail-open so audit I/O errors never affect the main run):
+
+- **`~/.codex-worker/audit.jsonl`**: One compact JSON line per run — automatically capturing `ANTIGRAVITY_CONVERSATION_ID` (distinguishing `antigravity` vs `manual` calls), repo/branch, `scene`, requested vs effective `model` & `effort`, duration, Codex `session_id`, token usage, and a prompt preview.
+- **`~/.codex-worker/runs/YYYY-MM/<run_id>/`**: Stores the exact `prompt.txt` and `output.md` snapshots (plus `raw.log` on errors/interrupts by default), kept indefinitely unless you configure `retention_days` or prune manually.
+
+Query and summarize locally with zero external dependencies (use `audit_codex.ps1` on Windows):
+
+```bash
+# List recent runs (combinable with --repo . / --scene / --status / --days / --conversation / --session / --grep)
+skills/codex-worker/scripts/audit_codex.sh --recent 20
+skills/codex-worker/scripts/audit_codex.sh --repo . --days 7
+
+# Aggregated stats by scene, model, and repo (deduplicates resumed Codex sessions; supports --json)
+skills/codex-worker/scripts/audit_codex.sh --stats --days 7
+
+# Inspect full metadata, prompt.txt, and output.md for one run (supports unique run_id prefix)
+skills/codex-worker/scripts/audit_codex.sh --show 20261202T143245Z
+
+# Prune old run snapshots while keeping audit.jsonl intact (add --dry-run to preview)
+skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
+```
+
+---
+
 ## Repository Structure
 
 ```text
@@ -252,12 +286,16 @@ antigravity-codex-workflow/
 │       │   └── imagegen.md
 │       └── scripts/
 │           ├── run_codex.sh
-│           └── run_codex.ps1
+│           ├── run_codex.ps1
+│           ├── audit_codex.sh
+│           └── audit_codex.ps1
 ├── tests/
 │   ├── install.test.sh
 │   ├── install.test.ps1
 │   ├── run_codex.test.sh
-│   └── run_codex.test.ps1
+│   ├── run_codex.test.ps1
+│   ├── audit_codex.test.sh
+│   └── audit_codex.test.ps1
 ├── install.sh
 ├── install.ps1
 ├── README.md

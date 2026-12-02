@@ -1,0 +1,575 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Offline end-to-end tests for codex-worker audit recording (run_codex.sh)
+# and audit inspection / aggregation / pruning (audit_codex.sh).
+# Compatible with macOS system /bin/bash 3.2 and Linux GNU Bash 5+.
+
+ROOT_DIR="$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd -P)"
+WRAPPER="$ROOT_DIR/skills/codex-worker/scripts/run_codex.sh"
+AUDITOR="$ROOT_DIR/skills/codex-worker/scripts/audit_codex.sh"
+
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"
+[[ -z "$TMP_BASE" ]] && TMP_BASE="/"
+TMP_ROOT="$(mktemp -d "${TMP_BASE}/acw-audit-test.XXXXXX")"
+TMP_ROOT="$(CDPATH= cd -P -- "$TMP_ROOT" && pwd -P)"
+trap 'rm -rf -- "$TMP_ROOT"' EXIT
+
+RUN_TMP="$TMP_ROOT/run-tmp"
+FAKE_BIN="$TMP_ROOT/bin"
+REPO_A="$TMP_ROOT/repo-alpha"
+REPO_B="$TMP_ROOT/repo-beta"
+AUDIT_DIR="$TMP_ROOT/audit-home"
+mkdir -p -- "$RUN_TMP" "$FAKE_BIN" "$REPO_A/subdir" "$REPO_B"
+
+# Isolate git commands from any caller GIT_DIR/GIT_WORK_TREE/signing/hook environment.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT 2>/dev/null || true
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_GLOBAL="$TMP_ROOT/empty-gitconfig"
+: >"$GIT_CONFIG_GLOBAL"
+EMPTY_HOOKS="$TMP_ROOT/empty-hooks"
+mkdir -p -- "$EMPTY_HOOKS"
+
+# Initialize real git repos so repo_root / git_branch / git_head are populated.
+git -C "$REPO_A" init -q
+git -C "$REPO_A" config user.email "test@example.com"
+git -C "$REPO_A" config user.name "Test"
+printf 'hello\n' >"$REPO_A/README.md"
+git -C "$REPO_A" add README.md
+git -C "$REPO_A" -c commit.gpgsign=false -c "core.hooksPath=$EMPTY_HOOKS" commit -q -m "init alpha"
+
+git -C "$REPO_B" init -q
+git -C "$REPO_B" config user.email "test@example.com"
+git -C "$REPO_B" config user.name "Test"
+printf 'beta\n' >"$REPO_B/README.md"
+git -C "$REPO_B" add README.md
+git -C "$REPO_B" -c commit.gpgsign=false -c "core.hooksPath=$EMPTY_HOOKS" commit -q -m "init beta"
+
+cat >"$FAKE_BIN/codex" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+OUT_PATH=""
+prev=""
+READ_STDIN=0
+for arg in "$@"; do
+  if [[ "$prev" == "-o" ]]; then
+    OUT_PATH="$arg"
+  fi
+  if [[ "$arg" == "-" ]]; then
+    READ_STDIN=1
+  fi
+  prev="$arg"
+done
+
+if [[ "$READ_STDIN" -eq 1 ]]; then
+  cat >/dev/null
+fi
+
+echo "[mcp-noise] connecting..."
+echo "workdir: ${MOCK_CODEX_WORKDIR:-$(pwd -P)}"
+echo "model: ${MOCK_CODEX_MODEL:-gpt-6.2-sol}"
+echo "sandbox: ${MOCK_CODEX_SANDBOX:-read-only}"
+echo "reasoning effort: ${MOCK_CODEX_EFFORT:-xhigh}"
+echo "session id: ${MOCK_CODEX_SESSION:-11111111-2222-3333-4444-555555555555}"
+
+if [[ -n "${MOCK_CODEX_PID_FILE:-}" ]]; then
+  printf '%s\n' "$$" >"$MOCK_CODEX_PID_FILE"
+fi
+if [[ "${MOCK_CODEX_SLEEP:-0}" -gt 0 ]]; then
+  exec sleep "$MOCK_CODEX_SLEEP"
+fi
+
+if [[ "${MOCK_CODEX_OMIT_TOKENS:-0}" != "1" ]]; then
+  echo "tokens used"
+  echo "${MOCK_CODEX_TOKENS:-20,000}"
+fi
+
+if [[ "${MOCK_CODEX_FAIL:-0}" == "1" ]]; then
+  echo "fatal: simulated audit error" >&2
+  exit 17
+fi
+
+if [[ -n "$OUT_PATH" ]]; then
+  printf '%s\n' "${MOCK_CODEX_OUTPUT:-DEFAULT AUDIT OUTPUT}" >"$OUT_PATH"
+fi
+EOF
+chmod +x "$FAKE_BIN/codex"
+
+PASS=0
+FAIL=0
+
+assert_contains() {
+  local haystack="$1" needle="$2" label="$3"
+  if grep -Fq -- "$needle" <<<"$haystack"; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: $label (expected to find: $needle)" >&2
+    echo "--- actual output ---" >&2
+    echo "$haystack" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+assert_not_contains() {
+  local haystack="$1" needle="$2" label="$3"
+  if grep -Fq -- "$needle" <<<"$haystack"; then
+    echo "FAIL: $label (did not expect to find: $needle)" >&2
+    echo "--- actual output ---" >&2
+    echo "$haystack" >&2
+    FAIL=$((FAIL + 1))
+  else
+    PASS=$((PASS + 1))
+  fi
+}
+
+assert_eq() {
+  local actual="$1" expected="$2" label="$3"
+  if [[ "$actual" == "$expected" ]]; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: $label (expected '$expected', got '$actual')" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+assert_path_exists() {
+  local p="$1" label="$2"
+  if [[ -e "$p" ]]; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: $label (expected path to exist: $p)" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+assert_path_missing() {
+  local p="$1" label="$2"
+  if [[ ! -e "$p" ]]; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: $label (expected path not to exist: $p)" >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+get_octal_mode() {
+  local p="$1"
+  if stat -f '%Lp' "$p" >/dev/null 2>&1; then
+    stat -f '%Lp' "$p"
+  else
+    stat -c '%a' "$p"
+  fi
+}
+
+echo "Running offline tests for audit recording & audit_codex.sh..."
+
+# Isolate all test runs from real host config and Antigravity env unless set per test.
+export CODEX_WORKER_CONFIG=""
+export CODEX_WORKER_AUDIT="full"
+export CODEX_WORKER_AUDIT_RAW_LOG="on-error"
+export CODEX_WORKER_AUDIT_RETENTION_DAYS="0"
+export CODEX_WORKER_AUDIT_DIR="$AUDIT_DIR"
+export TMPDIR="$RUN_TMP"
+
+# 1. Antigravity-triggered exec run with UTF-8 Chinese prompt, special JSON chars, and default raw_log=on-error
+CONV_1="aaaaaaaa-1111-2222-3333-444444444444"
+SESS_1="11111111-2222-3333-4444-555555555555"
+CHINESE_PROMPT=$'设计离线同步方案："引号"\\反斜杠\n第二行\t含制表符，确认 DEEP_PROMPT_TOKEN_ALPHA 在正文里。'
+OUT_1="$(
+  PATH="$FAKE_BIN:$PATH" \
+  ANTIGRAVITY_AGENT=1 \
+  ANTIGRAVITY_CONVERSATION_ID="$CONV_1" \
+  ANTIGRAVITY_TRAJECTORY_ID="traj-100" \
+  ANTIGRAVITY_PROJECT_ID="proj-alpha" \
+  MOCK_CODEX_MODEL="gpt-6.2-sol" \
+  MOCK_CODEX_EFFORT="xhigh" \
+  MOCK_CODEX_SESSION="$SESS_1" \
+  MOCK_CODEX_TOKENS="20,000" \
+  MOCK_CODEX_OUTPUT="PLAN REPORT: DEEP_OUTPUT_MARKER_OMEGA" \
+  bash "$WRAPPER" \
+    --mode exec \
+    --scene plan \
+    --sandbox read-only \
+    --cwd "$REPO_A" \
+    --prompt "$CHINESE_PROMPT"
+)"
+RUN_ID_1="$(grep -m1 '^run_id:' <<<"$OUT_1" | sed 's/^run_id:[[:space:]]*//')"
+OUT_FILE_1="$(grep -m1 '^out_file:' <<<"$OUT_1" | sed 's/^out_file:[[:space:]]*//')"
+assert_contains "$OUT_1" "status: ok (exit 0)" "run 1 succeeds"
+assert_contains "$OUT_1" "model: gpt-6.2-sol" "run 1 emits effective model"
+assert_contains "$OUT_1" "effort: xhigh" "run 1 emits effective effort"
+assert_contains "$OUT_1" "duration_ms:" "run 1 emits duration_ms"
+assert_not_contains "$OUT_1" "log_file:" "ok run with raw_log=on-error omits deleted temp log_file"
+assert_contains "$OUT_FILE_1" "$AUDIT_DIR/runs/" "default out_file relocated to audit snapshot"
+assert_path_exists "$AUDIT_DIR/audit.jsonl" "audit.jsonl created"
+assert_path_exists "$OUT_FILE_1" "output.md snapshot created"
+RUN_DIR_1="$(dirname -- "$OUT_FILE_1")"
+assert_path_exists "$RUN_DIR_1/prompt.txt" "prompt.txt snapshot created"
+assert_path_missing "$RUN_DIR_1/raw.log" "raw.log skipped on ok run under raw_log=on-error"
+assert_eq "$(cat "$RUN_DIR_1/prompt.txt")" "$CHINESE_PROMPT" "prompt.txt preserves UTF-8 and special chars verbatim"
+assert_eq "$(git -C "$REPO_A" status --short)" "" "target git repo remains completely clean"
+# Zero stray temp files left in RUN_TMP when mode=full
+STRAY_TMP="$(find "$RUN_TMP" -maxdepth 1 -name 'codex-*' | wc -l | tr -d ' ')"
+assert_eq "$STRAY_TMP" "0" "zero stray codex-* temp files left in TMPDIR on mode=full"
+
+# Unix permission checks (0700 dirs, 0600 files)
+assert_eq "$(get_octal_mode "$AUDIT_DIR")" "700" "audit dir has 0700 permissions"
+assert_eq "$(get_octal_mode "$RUN_DIR_1")" "700" "run dir has 0700 permissions"
+assert_eq "$(get_octal_mode "$AUDIT_DIR/audit.jsonl")" "600" "audit.jsonl has 0600 permissions"
+assert_eq "$(get_octal_mode "$RUN_DIR_1/prompt.txt")" "600" "prompt.txt has 0600 permissions"
+
+# 2. Resume run on SAME session_id with cumulative tokens 20,000 -> 35,000 (tests dedup!)
+OUT_2="$(
+  PATH="$FAKE_BIN:$PATH" \
+  ANTIGRAVITY_AGENT=1 \
+  ANTIGRAVITY_CONVERSATION_ID="$CONV_1" \
+  ANTIGRAVITY_TRAJECTORY_ID="traj-101" \
+  ANTIGRAVITY_PROJECT_ID="proj-alpha" \
+  MOCK_CODEX_MODEL="gpt-6.2-sol" \
+  MOCK_CODEX_EFFORT="medium" \
+  MOCK_CODEX_SESSION="$SESS_1" \
+  MOCK_CODEX_TOKENS="35,000" \
+  MOCK_CODEX_OUTPUT="TRIMMED BACKEND OUTPUT" \
+  bash "$WRAPPER" \
+    --mode resume \
+    --scene backend \
+    --session "$SESS_1" \
+    --cwd "$REPO_A" \
+    --effort medium \
+    --prompt "Trim redundant null-checks"
+)"
+RUN_ID_2="$(grep -m1 '^run_id:' <<<"$OUT_2" | sed 's/^run_id:[[:space:]]*//')"
+assert_contains "$OUT_2" "status: ok (exit 0)" "resumed run 2 succeeds"
+
+# 3. Manual caller run in REPO_B with Frontier L3 scene
+SESS_2="22222222-2222-3333-4444-555555555555"
+OUT_3="$(
+  PATH="$FAKE_BIN:$PATH" \
+  ANTIGRAVITY_AGENT="" \
+  ANTIGRAVITY_CONVERSATION_ID="" \
+  ANTIGRAVITY_TRAJECTORY_ID="" \
+  ANTIGRAVITY_PROJECT_ID="" \
+  MOCK_CODEX_MODEL="gpt-6.2-astra" \
+  MOCK_CODEX_EFFORT="max" \
+  MOCK_CODEX_SESSION="$SESS_2" \
+  MOCK_CODEX_TOKENS="10,000" \
+  MOCK_CODEX_OUTPUT="L3 RELEASE GATE PASSED" \
+  bash "$WRAPPER" \
+    --mode exec \
+    --scene review.l3 \
+    --sandbox read-only \
+    --cwd "$REPO_B" \
+    --prompt "Final release gate audit"
+)"
+RUN_ID_3="$(grep -m1 '^run_id:' <<<"$OUT_3" | sed 's/^run_id:[[:space:]]*//')"
+assert_contains "$OUT_3" "status: ok (exit 0)" "manual L3 run 3 succeeds"
+
+# 4. Failed run keeps raw.log under raw_log=on-error
+SESS_3="33333333-2222-3333-4444-555555555555"
+set +e
+OUT_4="$(
+  PATH="$FAKE_BIN:$PATH" \
+  ANTIGRAVITY_AGENT=1 \
+  ANTIGRAVITY_CONVERSATION_ID="bbbbbbbb-1111-2222-3333-444444444444" \
+  MOCK_CODEX_MODEL="gpt-6.2-sol" \
+  MOCK_CODEX_EFFORT="xhigh" \
+  MOCK_CODEX_SESSION="$SESS_3" \
+  MOCK_CODEX_TOKENS="4,000" \
+  MOCK_CODEX_FAIL=1 \
+  bash "$WRAPPER" \
+    --mode exec \
+    --scene review.l2 \
+    --sandbox read-only \
+    --cwd "$REPO_A" \
+    --prompt "Audit failing run" 2>&1
+)"
+RC_4=$?
+set -e
+RUN_ID_4="$(grep -m1 '^run_id:' <<<"$OUT_4" | sed 's/^run_id:[[:space:]]*//')"
+LOG_FILE_4="$(grep -m1 '^log_file:' <<<"$OUT_4" | sed 's/^log_file:[[:space:]]*//')"
+assert_eq "$RC_4" "17" "failed run propagates exit 17"
+assert_contains "$LOG_FILE_4" "$AUDIT_DIR/runs/" "failed run saves raw.log into audit snapshot"
+assert_path_exists "$LOG_FILE_4" "failed raw.log exists on disk"
+assert_contains "$(cat "$LOG_FILE_4")" "simulated audit error" "failed raw.log contains stderr error"
+
+# 5. Interrupted run records status=interrupted and preserves raw.log
+INT_PID_FILE="$TMP_ROOT/int.pid"
+INT_REPORT="$TMP_ROOT/int.stdout"
+set -m
+PATH="$FAKE_BIN:$PATH" \
+  ANTIGRAVITY_AGENT=1 \
+  ANTIGRAVITY_CONVERSATION_ID="cccccccc-1111-2222-3333-444444444444" \
+  MOCK_CODEX_PID_FILE="$INT_PID_FILE" \
+  MOCK_CODEX_SLEEP=20 \
+  MOCK_CODEX_OMIT_TOKENS=1 \
+  MOCK_CODEX_SESSION="44444444-2222-3333-4444-555555555555" \
+  CODEX_WORKER_TERM_GRACE_MS=150 \
+  bash "$WRAPPER" --scene backend --cwd "$REPO_A" --prompt "Interrupted task" >"$INT_REPORT" 2>&1 &
+WRAP_PID=$!
+set +m
+for _ in {1..40}; do
+  [[ -s "$INT_PID_FILE" ]] && break
+  sleep 0.05
+done
+kill -TERM "$WRAP_PID"
+INT_RC=0
+wait "$WRAP_PID" || INT_RC=$?
+INT_OUT="$(cat "$INT_REPORT")"
+RUN_ID_5="$(grep -m1 '^run_id:' <<<"$INT_OUT" | sed 's/^run_id:[[:space:]]*//')"
+LOG_FILE_5="$(grep -m1 '^log_file:' <<<"$INT_OUT" | sed 's/^log_file:[[:space:]]*//')"
+assert_eq "$INT_RC" "143" "interrupted run exits 143"
+assert_path_exists "$LOG_FILE_5" "interrupted run preserves raw.log"
+
+# Verify every line in audit.jsonl is valid JSON when python3 is available
+if command -v python3 >/dev/null 2>&1; then
+  JSON_OK="$(python3 -c 'import json, sys; recs=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; print(len(recs))' "$AUDIT_DIR/audit.jsonl")"
+  assert_eq "$JSON_OK" "5" "all 5 audit.jsonl lines parse cleanly as strict JSON"
+fi
+
+# 6. audit_codex.sh --recent, filters, --grep, --json
+REC_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --recent 10)"
+assert_contains "$REC_OUT" "$RUN_ID_1" "--recent lists run 1"
+assert_contains "$REC_OUT" "$RUN_ID_5" "--recent lists run 5"
+assert_contains "$REC_OUT" "repo-alpha" "--recent shows repo basename"
+assert_contains "$REC_OUT" "aaaaaaaa" "--recent shows short Antigravity conv ID"
+assert_contains "$REC_OUT" "Showing 5 of 5 matching run(s)" "--recent shows accurate summary counts"
+
+# --recent 2 --json returns newest 2 runs
+JSONL_2="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --recent 2 --json)"
+assert_eq "$(printf '%s\n' "$JSONL_2" | wc -l | tr -d ' ')" "2" "--recent 2 --json returns 2 lines"
+assert_contains "$JSONL_2" "$RUN_ID_5" "--recent 2 --json includes newest run"
+assert_contains "$JSONL_2" "$RUN_ID_4" "--recent 2 --json includes second newest run"
+
+# Filter by --repo from a subdirectory of REPO_A
+REPO_SUB_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --repo "$REPO_A/subdir" --recent 20)"
+assert_contains "$REPO_SUB_OUT" "$RUN_ID_1" "--repo from subdir matches repo-alpha runs"
+assert_not_contains "$REPO_SUB_OUT" "$RUN_ID_3" "--repo excludes repo-beta runs"
+
+# Filter by --conversation, --session, --caller, --status, --scene
+CONV_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --conversation "$CONV_1" --recent 20)"
+assert_contains "$CONV_OUT" "Showing 2 of 2 matching run(s)" "--conversation matches both runs in conv 1"
+
+SESS_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --session "$SESS_1" --recent 20)"
+assert_contains "$SESS_OUT" "Showing 2 of 2 matching run(s)" "--session matches exec + resume runs"
+
+MAN_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --caller manual --recent 20)"
+assert_contains "$MAN_OUT" "$RUN_ID_3" "--caller manual finds manual run"
+assert_contains "$MAN_OUT" "Showing 1 of 1 matching run(s)" "--caller manual excludes antigravity runs"
+
+INT_FILTER_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --status interrupted --recent 20)"
+assert_contains "$INT_FILTER_OUT" "$RUN_ID_5" "--status interrupted matches interrupted run"
+
+# --grep matches deep prompt.txt and output.md contents (beyond prompt_preview)
+GREP_PROMPT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --grep "deep_prompt_token_alpha" --recent 20)"
+assert_contains "$GREP_PROMPT" "$RUN_ID_1" "--grep case-insensitively matches prompt.txt"
+GREP_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --grep "DEEP_OUTPUT_MARKER_OMEGA" --recent 20)"
+assert_contains "$GREP_OUT" "$RUN_ID_1" "--grep matches output.md"
+
+# 7. --stats and --stats --json verify session-deduplicated tokens:
+# Run 1 (S1): 20,000; Run 2 (S1 resume): 35,000 -> delta 15,000; Run 3 (S2): 10,000; Run 4 (S3): 4,000; Run 5 (S4): null
+# Raw sum = 69,000; Deduped total = 49,000!
+STATS_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --stats)"
+assert_contains "$STATS_OUT" "Matching runs   : 5 (ok: 3, failed: 1, interrupted: 1; success rate: 60.0%)" "--stats counts statuses accurately"
+assert_contains "$STATS_OUT" "Unique sessions : 4 (resumed runs: 1)" "--stats counts unique sessions and resumes"
+assert_contains "$STATS_OUT" "Frontier L3 runs: 1" "--stats highlights Frontier L3 count"
+assert_contains "$STATS_OUT" "Callers         : antigravity=4, manual=1" "--stats counts callers accurately"
+assert_contains "$STATS_OUT" "Antigravity conv: 3 unique conversation(s)" "--stats counts unique Antigravity conversations"
+assert_contains "$STATS_OUT" "Tokens (deduped): 49,000 (raw sum: 69,000)" "--stats deduplicates resumed session tokens"
+
+STATS_JSON="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --stats --json)"
+assert_contains "$STATS_JSON" '"deduped_tokens":49000' "--stats --json reports deduped_tokens"
+assert_contains "$STATS_JSON" '"raw_tokens":69000' "--stats --json reports raw_tokens"
+assert_contains "$STATS_JSON" '"l3_runs":1' "--stats --json reports l3_runs"
+if command -v python3 >/dev/null 2>&1; then
+  STATS_PARSE_OK="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["matching_runs"], d["deduped_tokens"], d["by_scene"]["backend"]["deduped_tokens"])' "$STATS_JSON")"
+  assert_eq "$STATS_PARSE_OK" "5 49000 15000" "--stats --json is valid JSON and attributes resume delta (15000) to backend scene"
+fi
+
+# 8. --show exact match, unique prefix match, failed log tail, missing run_id, ambiguous prefix
+SHOW_1="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --show "$RUN_ID_1")"
+assert_contains "$SHOW_1" "antigravity    : conversation://$CONV_1" "--show prints clickable conversation:// URI"
+assert_contains "$SHOW_1" "DEEP_PROMPT_TOKEN_ALPHA" "--show prints full prompt.txt"
+assert_contains "$SHOW_1" "DEEP_OUTPUT_MARKER_OMEGA" "--show prints full output.md"
+
+SHOW_4="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --show "$RUN_ID_4")"
+assert_contains "$SHOW_4" "--- RAW LOG TAIL" "--show prints raw log tail for failed run"
+assert_contains "$SHOW_4" "simulated audit error" "--show raw log tail includes error message"
+
+# Unique prefix (20 chars includes 4 hex chars of random suffix)
+PREFIX_1="${RUN_ID_1:0:20}"
+SHOW_PREF="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --show "$PREFIX_1")"
+assert_contains "$SHOW_PREF" "run_id         : $RUN_ID_1" "--show supports unique prefix match"
+
+set +e
+ERR_AMBIG="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --show "${RUN_ID_1:0:4}" 2>&1)"
+RC_AMBIG=$?
+ERR_MISS="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --show "nonexistent-run" 2>&1)"
+RC_MISS=$?
+set -e
+assert_eq "$RC_AMBIG" "2" "--show exits 2 on ambiguous prefix"
+assert_contains "$ERR_AMBIG" "ambiguous run_id prefix" "--show prints actionable ambiguity error"
+assert_eq "$RC_MISS" "1" "--show exits 1 on missing run_id"
+
+# 9. --prune --dry-run and real --prune (preserves audit.jsonl and recent snapshots)
+OLD_RUN_DIR="$AUDIT_DIR/runs/2020-01/20200101T000000Z_old00001"
+mkdir -p -- "$OLD_RUN_DIR"
+printf 'old prompt\n' >"$OLD_RUN_DIR/prompt.txt"
+
+set +e
+ERR_PRUNE_NO_DAYS="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --prune 2>&1)"
+RC_PRUNE_NO_DAYS=$?
+set -e
+assert_eq "$RC_PRUNE_NO_DAYS" "2" "--prune refuses without --days > 0"
+
+DRY_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --prune --days 30 --dry-run)"
+assert_contains "$DRY_OUT" "[dry-run] would remove:" "--prune --dry-run previews expired snapshot"
+assert_path_exists "$OLD_RUN_DIR" "--prune --dry-run does not delete directory"
+
+PRUNE_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --prune --days 30)"
+assert_contains "$PRUNE_OUT" "Pruned 1 snapshot(s)" "--prune reports 1 pruned snapshot"
+assert_path_missing "$OLD_RUN_DIR" "--prune deletes expired snapshot directory"
+assert_path_missing "$AUDIT_DIR/runs/2020-01" "--prune cleans empty month directory"
+assert_path_exists "$RUN_DIR_1/prompt.txt" "--prune preserves recent snapshots"
+assert_path_exists "$AUDIT_DIR/audit.jsonl" "--prune preserves audit.jsonl"
+
+# 10. Config [audit] overrides (index mode, off mode, raw_log=always, invalid values) & fail-open behavior
+CFG_INDEX="$TMP_ROOT/cfg-index.toml"
+AUDIT_DIR_2="$TMP_ROOT/audit-cfg"
+printf '[audit]\nmode = "index"\ndir = "%s"\n' "$AUDIT_DIR_2" >"$CFG_INDEX"
+OUT_IDX="$(
+  PATH="$FAKE_BIN:$PATH" \
+  CODEX_WORKER_CONFIG="$CFG_INDEX" \
+  CODEX_WORKER_AUDIT="" \
+  CODEX_WORKER_AUDIT_DIR="" \
+  bash "$WRAPPER" --cwd "$REPO_A" --prompt "Index-only run"
+)"
+assert_contains "$OUT_IDX" "status: ok (exit 0)" "config [audit] mode=index succeeds"
+assert_path_exists "$AUDIT_DIR_2/audit.jsonl" "mode=index writes audit.jsonl"
+assert_path_missing "$AUDIT_DIR_2/runs" "mode=index does not create runs/ snapshots"
+
+AUDIT_DIR_3="$TMP_ROOT/audit-always"
+OUT_ALW="$(
+  PATH="$FAKE_BIN:$PATH" \
+  CODEX_WORKER_AUDIT="full" \
+  CODEX_WORKER_AUDIT_RAW_LOG="always" \
+  CODEX_WORKER_AUDIT_DIR="$AUDIT_DIR_3" \
+  bash "$WRAPPER" --cwd "$REPO_A" --prompt "Keep raw log always"
+)"
+LOG_ALW="$(grep -m1 '^log_file:' <<<"$OUT_ALW" | sed 's/^log_file:[[:space:]]*//')"
+assert_contains "$LOG_ALW" "$AUDIT_DIR_3/runs/" "raw_log=always saves raw.log even on ok run"
+assert_path_exists "$LOG_ALW" "raw_log=always file exists"
+
+# Fail-open: unwritable audit dir (file blocking directory creation) must NOT fail main run
+BLOCKER_FILE="$TMP_ROOT/not-a-dir"
+printf 'blocker\n' >"$BLOCKER_FILE"
+OUT_FAILOPEN="$(
+  PATH="$FAKE_BIN:$PATH" \
+  CODEX_WORKER_AUDIT="full" \
+  CODEX_WORKER_AUDIT_DIR="$BLOCKER_FILE/sub" \
+  bash "$WRAPPER" --cwd "$REPO_A" --prompt "Must still succeed" 2>&1
+)"
+assert_contains "$OUT_FAILOPEN" "status: ok (exit 0)" "fail-open: audit write error does not fail main run"
+assert_contains "$OUT_FAILOPEN" "DEFAULT AUDIT OUTPUT" "fail-open: clean report still returned"
+assert_contains "$OUT_FAILOPEN" "warning: codex-worker failed to write audit record" "fail-open: emits clear stderr warning"
+
+# Invalid audit config values rejected with exit 2
+set +e
+ERR_BAD_MODE="$(PATH="$FAKE_BIN:$PATH" CODEX_WORKER_AUDIT="bogus" bash "$WRAPPER" --cwd "$REPO_A" --prompt "hi" 2>&1)"
+RC_BAD_MODE=$?
+ERR_BAD_RAW="$(PATH="$FAKE_BIN:$PATH" CODEX_WORKER_AUDIT_RAW_LOG="sometimes" bash "$WRAPPER" --cwd "$REPO_A" --prompt "hi" 2>&1)"
+RC_BAD_RAW=$?
+ERR_BAD_RET="$(PATH="$FAKE_BIN:$PATH" CODEX_WORKER_AUDIT_RETENTION_DAYS="-5" bash "$WRAPPER" --cwd "$REPO_A" --prompt "hi" 2>&1)"
+RC_BAD_RET=$?
+set -e
+assert_eq "$RC_BAD_MODE" "2" "rejects invalid CODEX_WORKER_AUDIT"
+assert_eq "$RC_BAD_RAW" "2" "rejects invalid CODEX_WORKER_AUDIT_RAW_LOG"
+assert_eq "$RC_BAD_RET" "2" "rejects invalid CODEX_WORKER_AUDIT_RETENTION_DAYS"
+
+# Missing ledger is handled gracefully by audit_codex.sh
+EMPTY_OUT="$(bash "$AUDITOR" --dir "$TMP_ROOT/does-not-exist" --recent 10)"
+assert_contains "$EMPTY_OUT" "No audit records found" "missing audit.jsonl handled cleanly"
+
+# 11. Regression guards from L2 review:
+# 11a. ~/ expansion does not leave a literal ~ segment
+TILDE_HOME="$TMP_ROOT/tilde-home"
+mkdir -p -- "$TILDE_HOME"
+TILDE_JSON="$(HOME="$TILDE_HOME" bash "$AUDITOR" --dir '~/custom-audit' --stats --json)"
+assert_contains "$TILDE_JSON" "\"audit_dir\":\"$TILDE_HOME/custom-audit\"" "~/ expands cleanly without literal ~"
+
+# 11b. Huge --days (900000) never marks today's snapshots as expired
+HUGE_DRY="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --prune --days 900000 --dry-run)"
+assert_contains "$HUGE_DRY" "0 snapshot(s) older than 900000 day(s)" "--prune --days 900000 never deletes today's runs"
+
+# 11c. --prune refuses symlinked month dir and never deletes outside target
+EXT_TARGET="$TMP_ROOT/external-victim"
+mkdir -p -- "$EXT_TARGET/20200101T000000Z_victim01"
+ln -s "$EXT_TARGET" "$AUDIT_DIR/runs/2020-02"
+PRUNE_SYM="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --prune --days 30)"
+assert_path_exists "$EXT_TARGET/20200101T000000Z_victim01" "--prune skips symlinked month directory and protects external files"
+rm -f -- "$AUDIT_DIR/runs/2020-02"
+
+# 11d. Long multi-byte UTF-8 Chinese prompt under LC_ALL=C stays valid UTF-8 in prompt_preview
+LONG_ZH=""
+for _ in $(seq 1 220); do LONG_ZH="${LONG_ZH}设"; done
+AUDIT_ZH="$TMP_ROOT/audit-zh"
+OUT_ZH="$(
+  LC_ALL=C PATH="$FAKE_BIN:$PATH" \
+  CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$AUDIT_ZH" \
+  bash "$WRAPPER" --cwd "$REPO_A" --prompt "$LONG_ZH"
+)"
+assert_contains "$OUT_ZH" "status: ok (exit 0)" "long Chinese prompt succeeds under LC_ALL=C"
+if command -v python3 >/dev/null 2>&1; then
+  ZH_CHECK="$(python3 -c 'import json,sys; r=json.loads(open(sys.argv[1], encoding="utf-8").readline()); p=r["prompt_preview"]; print(len(p), p.endswith("..."), p[:5])' "$AUDIT_ZH/audit.jsonl")"
+  assert_eq "$ZH_CHECK" "160 True 设设设设设" "long Chinese prompt preview truncates to 160 valid UTF-8 chars under LC_ALL=C"
+fi
+
+# 11e. Existing audit dir permissions are not overwritten
+SHARED_AUDIT="$TMP_ROOT/shared-audit"
+mkdir -p -- "$SHARED_AUDIT"
+chmod 750 "$SHARED_AUDIT"
+PATH="$FAKE_BIN:$PATH" CODEX_WORKER_AUDIT="index" CODEX_WORKER_AUDIT_DIR="$SHARED_AUDIT" \
+  bash "$WRAPPER" --cwd "$REPO_A" --prompt "Preserve existing dir mode" >/dev/null
+assert_eq "$(get_octal_mode "$SHARED_AUDIT")" "750" "existing audit dir mode is preserved"
+
+# 11f. index mode on failed run reusing pre-existing --out does NOT record stale out_file
+STALE_IDX_OUT="$TMP_ROOT/stale-index.md"
+printf 'OLD REPORT\n' >"$STALE_IDX_OUT"
+AUDIT_STALE="$TMP_ROOT/audit-stale"
+set +e
+PATH="$FAKE_BIN:$PATH" MOCK_CODEX_FAIL=1 \
+  CODEX_WORKER_AUDIT="index" CODEX_WORKER_AUDIT_DIR="$AUDIT_STALE" \
+  bash "$WRAPPER" --cwd "$REPO_A" --out "$STALE_IDX_OUT" --prompt "Fail reuse out" >/dev/null 2>&1
+set -e
+assert_contains "$(cat "$AUDIT_STALE/audit.jsonl")" '"out_file":""' "index mode omits stale --out on failed run"
+
+# 11g. Malformed/truncated lines in audit.jsonl are skipped cleanly
+BAD_AUDIT="$TMP_ROOT/audit-bad"
+mkdir -p -- "$BAD_AUDIT"
+head -n 1 "$AUDIT_DIR/audit.jsonl" >"$BAD_AUDIT/audit.jsonl"
+printf '{"run_id":"partial\nnull\nnot-json\n' >>"$BAD_AUDIT/audit.jsonl"
+BAD_JSONL="$(bash "$AUDITOR" --dir "$BAD_AUDIT" --recent 10 --json)"
+assert_eq "$(printf '%s\n' "$BAD_JSONL" | wc -l | tr -d ' ')" "1" "malformed/truncated JSONL lines are skipped cleanly"
+BAD_STATS="$(bash "$AUDITOR" --dir "$BAD_AUDIT" --stats --json)"
+assert_contains "$BAD_STATS" '"matching_runs":1' "--stats ignores malformed/truncated lines"
+
+# 11h. --days 7 includes today's runs
+DAYS_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --days 7 --stats --json)"
+assert_contains "$DAYS_OUT" '"matching_runs":5' "--days 7 matches all 5 runs from today"
+
+# 11i. CODEX_WORKER_AUDIT=off ignores unwritable/unresolvable CODEX_WORKER_AUDIT_DIR
+UNACCESSIBLE_DIR="$TMP_ROOT/no-exec-dir"
+mkdir -p -- "$UNACCESSIBLE_DIR"
+chmod 000 "$UNACCESSIBLE_DIR"
+OUT_OFF_UNACC="$(
+  PATH="$FAKE_BIN:$PATH" CODEX_WORKER_AUDIT="off" CODEX_WORKER_AUDIT_DIR="$UNACCESSIBLE_DIR/sub" \
+  bash "$WRAPPER" --cwd "$REPO_A" --prompt "Audit off skips dir resolution"
+)"
+chmod 700 "$UNACCESSIBLE_DIR"
+assert_contains "$OUT_OFF_UNACC" "status: ok (exit 0)" "audit=off skips resolving unreachable audit dir"
+
+echo "Passed: $PASS, Failed: $FAIL"
+if [[ "$FAIL" -ne 0 ]]; then
+  exit 1
+fi

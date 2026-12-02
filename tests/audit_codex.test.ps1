@@ -1,0 +1,571 @@
+#Requires -Version 5.1
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+# Offline end-to-end tests for codex-worker audit recording (run_codex.ps1)
+# and audit inspection / aggregation / pruning (audit_codex.ps1).
+# Compatible with Windows PowerShell 5.1 and PowerShell 7+.
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$RootDir = (Resolve-Path (Join-Path $PSScriptRoot '..')).ProviderPath
+$Wrapper = Join-Path $RootDir 'skills\codex-worker\scripts\run_codex.ps1'
+$Auditor = Join-Path $RootDir 'skills\codex-worker\scripts\audit_codex.ps1'
+$PsExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
+
+$TmpBase = [System.IO.Path]::GetTempPath().TrimEnd('\')
+$TmpRoot = Join-Path $TmpBase ('acw-ps-audit-test.' + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
+[void](New-Item -ItemType Directory -Path $TmpRoot -Force)
+
+$script:Pass = 0
+$script:Fail = 0
+
+function Assert-Contains {
+  param([string]$Haystack, [string]$Needle, [string]$Label)
+  if ($null -ne $Haystack -and $Haystack.Contains($Needle)) {
+    $script:Pass++
+  } else {
+    [Console]::Error.WriteLine("FAIL: $Label (expected to find: $Needle)")
+    [Console]::Error.WriteLine('--- actual output ---')
+    [Console]::Error.WriteLine($Haystack)
+    $script:Fail++
+  }
+}
+
+function Assert-NotContains {
+  param([string]$Haystack, [string]$Needle, [string]$Label)
+  if ($null -ne $Haystack -and $Haystack.Contains($Needle)) {
+    [Console]::Error.WriteLine("FAIL: $Label (did not expect to find: $Needle)")
+    [Console]::Error.WriteLine('--- actual output ---')
+    [Console]::Error.WriteLine($Haystack)
+    $script:Fail++
+  } else {
+    $script:Pass++
+  }
+}
+
+function Assert-Eq {
+  param([string]$Actual, [string]$Expected, [string]$Label)
+  if ($Actual -ceq $Expected) {
+    $script:Pass++
+  } else {
+    [Console]::Error.WriteLine("FAIL: $Label (expected '$Expected', got '$Actual')")
+    $script:Fail++
+  }
+}
+
+function Assert-PathExists {
+  param([string]$PathValue, [string]$Label)
+  if ($PathValue -and (Test-Path -LiteralPath $PathValue)) {
+    $script:Pass++
+  } else {
+    [Console]::Error.WriteLine("FAIL: $Label (expected path to exist: $PathValue)")
+    $script:Fail++
+  }
+}
+
+function Assert-PathMissing {
+  param([string]$PathValue, [string]$Label)
+  if (-not $PathValue -or -not (Test-Path -LiteralPath $PathValue)) {
+    $script:Pass++
+  } else {
+    [Console]::Error.WriteLine("FAIL: $Label (expected path not to exist: $PathValue)")
+    $script:Fail++
+  }
+}
+
+function Quote-Arg {
+  param([string]$s)
+  if ($s.Length -eq 0) { return '""' }
+  if ($s -notmatch '[\s"]') { return $s }
+  $sb = New-Object System.Text.StringBuilder
+  [void]$sb.Append('"')
+  $bs = 0
+  for ($k = 0; $k -lt $s.Length; $k++) {
+    $ch = $s[$k]
+    if ($ch -eq '\') { $bs++ }
+    elseif ($ch -eq '"') {
+      if ($bs -gt 0) { [void]$sb.Append('\', $bs * 2) }
+      [void]$sb.Append('\"')
+      $bs = 0
+    } else {
+      if ($bs -gt 0) { [void]$sb.Append('\', $bs) }
+      [void]$sb.Append($ch)
+      $bs = 0
+    }
+  }
+  if ($bs -gt 0) { [void]$sb.Append('\', $bs * 2) }
+  [void]$sb.Append('"')
+  return $sb.ToString()
+}
+
+function Invoke-Script {
+  param(
+    [string]$ScriptPath,
+    [string[]]$ScriptArgs,
+    [hashtable]$EnvOverrides = @{},
+    [string]$WorkingDir = $TmpRoot,
+    [string]$StdinText = $null
+  )
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $PsExe
+  $psi.WorkingDirectory = $WorkingDir
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.StandardOutputEncoding = $utf8NoBom
+  $psi.StandardErrorEncoding = $utf8NoBom
+
+  $psi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+  $psi.EnvironmentVariables['CODEX_WORKER_ACTIVE'] = '0'
+  foreach ($k in @('CODEX_WORKER_MODEL', 'CODEX_WORKER_EFFORT', 'CODEX_WORKER_AUDIT', 'CODEX_WORKER_AUDIT_RAW_LOG', 'CODEX_WORKER_AUDIT_RETENTION_DAYS', 'CODEX_WORKER_AUDIT_DIR', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID')) {
+    $psi.EnvironmentVariables.Remove($k)
+  }
+
+  foreach ($k in $EnvOverrides.Keys) {
+    $v = $EnvOverrides[$k]
+    if ($null -eq $v) {
+      $psi.EnvironmentVariables.Remove($k)
+    } else {
+      $psi.EnvironmentVariables[$k] = [string]$v
+    }
+  }
+
+  $allArgs = New-Object System.Collections.Generic.List[string]
+  foreach ($a in @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ScriptPath)) { $allArgs.Add($a) }
+  foreach ($a in $ScriptArgs) { $allArgs.Add($a) }
+  $psi.Arguments = (@($allArgs | ForEach-Object { Quote-Arg $_ })) -join ' '
+
+  $p = New-Object System.Diagnostics.Process
+  $p.StartInfo = $psi
+  [void]$p.Start()
+  $outTask = $p.StandardOutput.ReadToEndAsync()
+  $errTask = $p.StandardError.ReadToEndAsync()
+  $stdinBase = $p.StandardInput.BaseStream
+  if ($null -ne $StdinText) {
+    $bytes = $utf8NoBom.GetBytes($StdinText)
+    $stdinBase.Write($bytes, 0, $bytes.Length)
+    $stdinBase.Flush()
+  }
+  $stdinBase.Close()
+  $p.WaitForExit()
+  $stdout = $outTask.GetAwaiter().GetResult()
+  $stderr = $errTask.GetAwaiter().GetResult()
+  $rc = $p.ExitCode
+  $p.Dispose()
+  return [PSCustomObject]@{
+    ExitCode = $rc
+    Stdout   = $stdout
+    Stderr   = $stderr
+    Combined = $stdout + $stderr
+  }
+}
+
+function Extract-Header {
+  param([string]$Text, [string]$Key)
+  foreach ($ln in ($Text -split "\r?\n")) {
+    if ($ln -match ("^" + [regex]::Escape($Key) + ":\s*(.+)$")) {
+      return $Matches[1].Trim()
+    }
+  }
+  return ''
+}
+
+function Invoke-GitQuiet {
+  param([string[]]$GitArgs, [string]$EmptyConfigPath)
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $savedEnv = @{}
+  foreach ($k in @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL')) {
+    if (Test-Path "Env:$k") { $savedEnv[$k] = (Get-Item "Env:$k").Value } else { $savedEnv[$k] = $null }
+    Remove-Item "Env:$k" -ErrorAction SilentlyContinue
+  }
+  $env:GIT_CONFIG_NOSYSTEM = '1'
+  $env:GIT_CONFIG_GLOBAL = $EmptyConfigPath
+  try {
+    $null = & git @GitArgs 2>&1
+    return ($LASTEXITCODE -eq 0)
+  } catch {
+    return $false
+  } finally {
+    foreach ($k in $savedEnv.Keys) {
+      if ($null -eq $savedEnv[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+      else { Set-Item "Env:$k" -Value $savedEnv[$k] }
+    }
+    $ErrorActionPreference = $prevEap
+  }
+}
+
+try {
+  $RunTmp = Join-Path $TmpRoot 'run-tmp'
+  $FakeBin = Join-Path $TmpRoot 'bin'
+  $RepoA = Join-Path $TmpRoot 'repo-alpha'
+  $RepoASub = Join-Path $RepoA 'subdir'
+  $RepoB = Join-Path $TmpRoot 'repo-beta'
+  $AuditDir = Join-Path $TmpRoot 'audit-home'
+  $EmptyHooks = Join-Path $TmpRoot 'empty-hooks'
+  $EmptyGitCfg = Join-Path $TmpRoot 'empty-gitconfig'
+  [void](New-Item -ItemType Directory -Path $RunTmp, $FakeBin, $RepoASub, $RepoB, $EmptyHooks -Force)
+  [System.IO.File]::WriteAllText($EmptyGitCfg, '', $utf8NoBom)
+
+  $gitReady = $false
+  $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+  if ($gitCmd) {
+    $okA1 = Invoke-GitQuiet @('-C', $RepoA, 'init', '-q') $EmptyGitCfg
+    $okA2 = Invoke-GitQuiet @('-C', $RepoA, 'config', 'user.email', 'test@example.com') $EmptyGitCfg
+    $okA3 = Invoke-GitQuiet @('-C', $RepoA, 'config', 'user.name', 'Test') $EmptyGitCfg
+    [System.IO.File]::WriteAllText((Join-Path $RepoA 'README.md'), "alpha`n", $utf8NoBom)
+    $okA4 = Invoke-GitQuiet @('-C', $RepoA, 'add', 'README.md') $EmptyGitCfg
+    $okA5 = Invoke-GitQuiet @('-C', $RepoA, '-c', 'commit.gpgsign=false', '-c', "core.hooksPath=$EmptyHooks", 'commit', '-q', '-m', 'init alpha') $EmptyGitCfg
+
+    $okB1 = Invoke-GitQuiet @('-C', $RepoB, 'init', '-q') $EmptyGitCfg
+    $okB2 = Invoke-GitQuiet @('-C', $RepoB, 'config', 'user.email', 'test@example.com') $EmptyGitCfg
+    $okB3 = Invoke-GitQuiet @('-C', $RepoB, 'config', 'user.name', 'Test') $EmptyGitCfg
+    [System.IO.File]::WriteAllText((Join-Path $RepoB 'README.md'), "beta`n", $utf8NoBom)
+    $okB4 = Invoke-GitQuiet @('-C', $RepoB, 'add', 'README.md') $EmptyGitCfg
+    $okB5 = Invoke-GitQuiet @('-C', $RepoB, '-c', 'commit.gpgsign=false', '-c', "core.hooksPath=$EmptyHooks", 'commit', '-q', '-m', 'init beta') $EmptyGitCfg
+    $gitReady = ($okA1 -and $okA2 -and $okA3 -and $okA4 -and $okA5 -and $okB1 -and $okB2 -and $okB3 -and $okB4 -and $okB5)
+  }
+
+  $mockCodexPs1 = Join-Path $FakeBin 'codex.ps1'
+  $mockCodexBody = @'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$outPath = ''
+$prev = ''
+$readStdin = $false
+foreach ($a in $args) {
+  $s = [string]$a
+  if ($prev -eq '-o') { $outPath = $s }
+  if ($s -eq '-') { $readStdin = $true }
+  $prev = $s
+}
+if ($readStdin) {
+  $inStream = [Console]::OpenStandardInput()
+  $buf = New-Object byte[] 4096
+  while ($inStream.Read($buf, 0, $buf.Length) -gt 0) {}
+}
+
+$wd = if ($env:MOCK_CODEX_WORKDIR) { $env:MOCK_CODEX_WORKDIR } else { (Get-Location).ProviderPath }
+$mod = if ($env:MOCK_CODEX_MODEL) { $env:MOCK_CODEX_MODEL } else { 'gpt-6.2-sol' }
+$sb = if ($env:MOCK_CODEX_SANDBOX) { $env:MOCK_CODEX_SANDBOX } else { 'read-only' }
+$eff = if ($env:MOCK_CODEX_EFFORT) { $env:MOCK_CODEX_EFFORT } else { 'xhigh' }
+$sess = if ($env:MOCK_CODEX_SESSION) { $env:MOCK_CODEX_SESSION } else { '11111111-2222-3333-4444-555555555555' }
+$toks = if ($env:MOCK_CODEX_TOKENS) { $env:MOCK_CODEX_TOKENS } else { '20,000' }
+$body = if ($env:MOCK_CODEX_OUTPUT) { $env:MOCK_CODEX_OUTPUT } else { 'DEFAULT AUDIT OUTPUT' }
+
+[Console]::Out.WriteLine('[mcp-noise] connecting...')
+[Console]::Out.WriteLine("workdir: $wd")
+[Console]::Out.WriteLine("model: $mod")
+[Console]::Out.WriteLine("sandbox: $sb")
+[Console]::Out.WriteLine("reasoning effort: $eff")
+[Console]::Out.WriteLine("session id: $sess")
+[Console]::Out.WriteLine('tokens used')
+[Console]::Out.WriteLine($toks)
+
+if ($env:MOCK_CODEX_FAIL -eq '1') {
+  [Console]::Error.WriteLine('fatal: simulated audit error')
+  exit 17
+}
+
+if ($outPath) {
+  [System.IO.File]::WriteAllText($outPath, ($body + "`n"), $utf8NoBom)
+}
+exit 0
+'@
+  [System.IO.File]::WriteAllText($mockCodexPs1, $mockCodexBody, $utf8NoBom)
+  $testPath = "$FakeBin;$($env:PATH)"
+
+  Write-Output 'Running offline tests for audit recording & audit_codex.ps1...'
+
+  # 1. Antigravity-triggered exec run with UTF-8 Chinese prompt & special chars
+  $conv1 = 'aaaaaaaa-1111-2222-3333-444444444444'
+  $sess1 = '11111111-2222-3333-4444-555555555555'
+  $chinesePrompt = "Offline sync design: `"quotes`"\backslash`nLine 2`tDEEP_PROMPT_TOKEN_ALPHA"
+  $r1 = Invoke-Script -ScriptPath $Wrapper -StdinText $chinesePrompt -EnvOverrides @{
+    PATH                        = $testPath
+    TMPDIR                      = $RunTmp
+    CODEX_WORKER_AUDIT          = 'full'
+    CODEX_WORKER_AUDIT_RAW_LOG  = 'on-error'
+    CODEX_WORKER_AUDIT_DIR      = $AuditDir
+    ANTIGRAVITY_AGENT           = '1'
+    ANTIGRAVITY_CONVERSATION_ID = $conv1
+    ANTIGRAVITY_TRAJECTORY_ID   = 'traj-100'
+    ANTIGRAVITY_PROJECT_ID      = 'proj-alpha'
+    MOCK_CODEX_MODEL            = 'gpt-6.2-sol'
+    MOCK_CODEX_EFFORT           = 'xhigh'
+    MOCK_CODEX_SESSION          = $sess1
+    MOCK_CODEX_TOKENS           = '20,000'
+    MOCK_CODEX_OUTPUT           = 'PLAN REPORT: DEEP_OUTPUT_MARKER_OMEGA'
+  } -ScriptArgs @('--mode', 'exec', '--scene', 'plan', '--sandbox', 'read-only', '--cwd', $RepoA)
+
+  $runId1 = Extract-Header $r1.Stdout 'run_id'
+  $outFile1 = Extract-Header $r1.Stdout 'out_file'
+  $runDir1 = Split-Path -Path $outFile1 -Parent
+  Assert-Eq "$($r1.ExitCode)" '0' 'run 1 exits 0'
+  Assert-Contains $r1.Stdout 'model: gpt-6.2-sol' 'run 1 emits effective model'
+  Assert-Contains $r1.Stdout 'effort: xhigh' 'run 1 emits effective effort'
+  Assert-Contains $r1.Stdout 'duration_ms:' 'run 1 emits duration_ms'
+  Assert-NotContains $r1.Stdout 'log_file:' 'ok run with raw_log=on-error omits deleted temp log_file'
+  Assert-Contains $outFile1 (Join-Path $AuditDir 'runs') 'default out_file relocated to audit snapshot'
+  Assert-PathExists (Join-Path $AuditDir 'audit.jsonl') 'audit.jsonl created'
+  Assert-PathExists (Join-Path $runDir1 'prompt.txt') 'prompt.txt created'
+  Assert-PathExists $outFile1 'output.md created'
+  Assert-PathMissing (Join-Path $runDir1 'raw.log') 'raw.log skipped on ok run under raw_log=on-error'
+  Assert-Eq ([System.IO.File]::ReadAllText((Join-Path $runDir1 'prompt.txt'), $utf8NoBom)) $chinesePrompt 'prompt.txt preserves content verbatim'
+  $strayTmp = @(Get-ChildItem -LiteralPath $RunTmp -Filter 'codex-*' -ErrorAction SilentlyContinue)
+  Assert-Eq "$($strayTmp.Count)" '0' 'zero stray codex-* temp files left in TMPDIR on mode=full'
+
+  # 2. Resume run on SAME session_id (cumulative 20,000 -> 35,000)
+  $r2 = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+    PATH                        = $testPath
+    TMPDIR                      = $RunTmp
+    CODEX_WORKER_AUDIT          = 'full'
+    CODEX_WORKER_AUDIT_RAW_LOG  = 'on-error'
+    CODEX_WORKER_AUDIT_DIR      = $AuditDir
+    ANTIGRAVITY_AGENT           = '1'
+    ANTIGRAVITY_CONVERSATION_ID = $conv1
+    MOCK_CODEX_MODEL            = 'gpt-6.2-sol'
+    MOCK_CODEX_EFFORT           = 'medium'
+    MOCK_CODEX_SESSION          = $sess1
+    MOCK_CODEX_TOKENS           = '35,000'
+    MOCK_CODEX_OUTPUT           = 'TRIMMED BACKEND OUTPUT'
+  } -ScriptArgs @('--mode', 'resume', '--scene', 'backend', '--session', $sess1, '--cwd', $RepoA, '--effort', 'medium', '--prompt', 'Trim redundant null-checks')
+  $runId2 = Extract-Header $r2.Stdout 'run_id'
+  Assert-Eq "$($r2.ExitCode)" '0' 'resumed run 2 exits 0'
+
+  # 3. Manual caller L3 run in RepoB
+  $sess2 = '22222222-2222-3333-4444-555555555555'
+  $r3 = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+    PATH                       = $testPath
+    TMPDIR                     = $RunTmp
+    CODEX_WORKER_AUDIT         = 'full'
+    CODEX_WORKER_AUDIT_RAW_LOG = 'on-error'
+    CODEX_WORKER_AUDIT_DIR     = $AuditDir
+    MOCK_CODEX_MODEL           = 'gpt-6.2-astra'
+    MOCK_CODEX_EFFORT          = 'max'
+    MOCK_CODEX_SESSION         = $sess2
+    MOCK_CODEX_TOKENS          = '10,000'
+    MOCK_CODEX_OUTPUT          = 'L3 RELEASE GATE PASSED'
+  } -ScriptArgs @('--mode', 'exec', '--scene', 'review.l3', '--sandbox', 'read-only', '--cwd', $RepoB, '--prompt', 'Final release gate audit')
+  $runId3 = Extract-Header $r3.Stdout 'run_id'
+  Assert-Eq "$($r3.ExitCode)" '0' 'manual L3 run 3 exits 0'
+
+  # 4. Failed run preserves raw.log under raw_log=on-error
+  $sess3 = '33333333-2222-3333-4444-555555555555'
+  $r4 = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+    PATH                        = $testPath
+    TMPDIR                      = $RunTmp
+    CODEX_WORKER_AUDIT          = 'full'
+    CODEX_WORKER_AUDIT_RAW_LOG  = 'on-error'
+    CODEX_WORKER_AUDIT_DIR      = $AuditDir
+    ANTIGRAVITY_AGENT           = '1'
+    ANTIGRAVITY_CONVERSATION_ID = 'bbbbbbbb-1111-2222-3333-444444444444'
+    MOCK_CODEX_MODEL            = 'gpt-6.2-sol'
+    MOCK_CODEX_EFFORT           = 'xhigh'
+    MOCK_CODEX_SESSION          = $sess3
+    MOCK_CODEX_TOKENS           = '4,000'
+    MOCK_CODEX_FAIL             = '1'
+  } -ScriptArgs @('--mode', 'exec', '--scene', 'review.l2', '--sandbox', 'read-only', '--cwd', $RepoA, '--prompt', 'Audit failing run')
+  $runId4 = Extract-Header $r4.Stdout 'run_id'
+  $logFile4 = Extract-Header $r4.Stdout 'log_file'
+  Assert-Eq "$($r4.ExitCode)" '17' 'failed run propagates exit 17'
+  Assert-Contains $logFile4 (Join-Path $AuditDir 'runs') 'failed run saves raw.log in audit snapshot'
+  Assert-PathExists $logFile4 'failed raw.log exists'
+  Assert-Contains ([System.IO.File]::ReadAllText($logFile4, $utf8NoBom)) 'simulated audit error' 'failed raw.log captures stderr'
+
+  # 5. audit_codex.ps1 --recent, filters, --grep, --json
+  $rec = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--recent', '10')
+  Assert-Eq "$($rec.ExitCode)" '0' '--recent exits 0'
+  Assert-Contains $rec.Stdout $runId1 '--recent lists run 1'
+  Assert-Contains $rec.Stdout $runId4 '--recent lists run 4'
+  Assert-Contains $rec.Stdout 'repo-alpha' '--recent displays repo basename'
+  Assert-Contains $rec.Stdout 'aaaaaaaa' '--recent shows short Antigravity conv ID'
+  Assert-Contains $rec.Stdout 'Showing 4 of 4 matching run(s)' '--recent shows accurate counts'
+
+  $recJson = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--recent', '2', '--json')
+  $jsonLines = @($recJson.Stdout.Trim() -split "\r?\n")
+  Assert-Eq "$($jsonLines.Count)" '2' '--recent 2 --json returns 2 JSONL lines'
+  Assert-Contains $recJson.Stdout $runId4 '--recent 2 --json includes newest run'
+
+  $repoDirect = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--repo', $RepoA, '--recent', '20')
+  Assert-Contains $repoDirect.Stdout $runId1 '--repo matches repo-alpha runs'
+  Assert-NotContains $repoDirect.Stdout $runId3 '--repo excludes repo-beta runs'
+
+  if ($gitReady) {
+    $repoSub = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--repo', $RepoASub, '--recent', '20')
+    Assert-Contains $repoSub.Stdout $runId1 '--repo from subdir resolves git root and matches repo-alpha runs'
+    Assert-NotContains $repoSub.Stdout $runId3 '--repo from subdir excludes repo-beta runs'
+  }
+
+  $convRes = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--conversation', $conv1, '--recent', '20')
+  Assert-Contains $convRes.Stdout 'Showing 2 of 2 matching run(s)' '--conversation filters accurately'
+
+  $sessRes = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--session', $sess1, '--recent', '20')
+  Assert-Contains $sessRes.Stdout 'Showing 2 of 2 matching run(s)' '--session matches exec + resume runs'
+
+  $manRes = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--caller', 'manual', '--recent', '20')
+  Assert-Contains $manRes.Stdout $runId3 '--caller manual matches manual run'
+  Assert-Contains $manRes.Stdout 'Showing 1 of 1 matching run(s)' '--caller manual excludes antigravity runs'
+
+  $grepP = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--grep', 'deep_prompt_token_alpha', '--recent', '20')
+  Assert-Contains $grepP.Stdout $runId1 '--grep matches prompt.txt case-insensitively'
+  $grepO = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--grep', 'DEEP_OUTPUT_MARKER_OMEGA', '--recent', '20')
+  Assert-Contains $grepO.Stdout $runId1 '--grep matches output.md'
+
+  # 6. --stats & --stats --json (deduped = 20k + 15k + 10k + 4k = 49,000; raw = 69,000)
+  $stats = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--stats')
+  Assert-Eq "$($stats.ExitCode)" '0' '--stats exits 0'
+  Assert-Contains $stats.Stdout 'Matching runs   : 4 (ok: 3, failed: 1, interrupted: 0; success rate: 75.0%)' '--stats reports status counts'
+  Assert-Contains $stats.Stdout 'Unique sessions : 3 (resumed runs: 1)' '--stats reports unique sessions and resumes'
+  Assert-Contains $stats.Stdout 'Frontier L3 runs: 1' '--stats reports Frontier L3 runs'
+  Assert-Contains $stats.Stdout 'Callers         : antigravity=3, manual=1' '--stats reports callers'
+  Assert-Contains $stats.Stdout 'Tokens (deduped): 49,000 (raw sum: 69,000)' '--stats deduplicates resumed session tokens'
+
+  $statsJsonRes = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--stats', '--json')
+  $statsObj = $statsJsonRes.Stdout | ConvertFrom-Json
+  Assert-Eq "$($statsObj.matching_runs)" '4' '--stats --json matching_runs'
+  Assert-Eq "$($statsObj.deduped_tokens)" '49000' '--stats --json deduped_tokens'
+  Assert-Eq "$($statsObj.raw_tokens)" '69000' '--stats --json raw_tokens'
+  Assert-Eq "$($statsObj.by_scene.backend.deduped_tokens)" '15000' '--stats --json attributes resume delta to backend'
+
+  # 7. --show exact, unique prefix, failed raw log tail, ambiguous prefix, missing id
+  $show1 = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--show', $runId1)
+  Assert-Eq "$($show1.ExitCode)" '0' '--show exact exits 0'
+  Assert-Contains $show1.Stdout "antigravity    : conversation://$conv1" '--show prints conversation:// URI'
+  Assert-Contains $show1.Stdout 'DEEP_PROMPT_TOKEN_ALPHA' '--show prints full prompt.txt'
+  Assert-Contains $show1.Stdout 'DEEP_OUTPUT_MARKER_OMEGA' '--show prints full output.md'
+
+  $show4 = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--show', $runId4)
+  Assert-Contains $show4.Stdout '--- RAW LOG TAIL' '--show prints raw log tail for failed run'
+  Assert-Contains $show4.Stdout 'simulated audit error' '--show raw log includes stderr'
+
+  $showPref = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--show', $runId1.Substring(0, 20))
+  Assert-Eq "$($showPref.ExitCode)" '0' '--show unique prefix exits 0'
+  Assert-Contains $showPref.Stdout "run_id         : $runId1" '--show unique prefix resolves run'
+
+  $showAmbig = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--show', $runId1.Substring(0, 4))
+  Assert-Eq "$($showAmbig.ExitCode)" '2' '--show ambiguous prefix exits 2'
+  Assert-Contains $showAmbig.Combined 'ambiguous run_id prefix' '--show ambiguity error is clear'
+
+  $showMiss = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--show', 'nonexistent-run')
+  Assert-Eq "$($showMiss.ExitCode)" '1' '--show missing run_id exits 1'
+
+  # 8. --prune --dry-run and real --prune
+  $oldRunDir = Join-Path $AuditDir 'runs\2020-01\20200101T000000Z_old00001'
+  [void](New-Item -ItemType Directory -Path $oldRunDir -Force)
+  [System.IO.File]::WriteAllText((Join-Path $oldRunDir 'prompt.txt'), "old prompt`n", $utf8NoBom)
+
+  $pruneNoDays = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--prune')
+  Assert-Eq "$($pruneNoDays.ExitCode)" '2' '--prune refuses without --days > 0'
+
+  $pruneDry = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--prune', '--days', '30', '--dry-run')
+  Assert-Eq "$($pruneDry.ExitCode)" '0' '--prune --dry-run exits 0'
+  Assert-Contains $pruneDry.Stdout '[dry-run] would remove:' '--prune --dry-run previews removal'
+  Assert-PathExists $oldRunDir '--prune --dry-run leaves old dir intact'
+
+  $pruneReal = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--prune', '--days', '30')
+  Assert-Eq "$($pruneReal.ExitCode)" '0' '--prune exits 0'
+  Assert-Contains $pruneReal.Stdout 'Pruned 1 snapshot(s)' '--prune reports pruned count'
+  Assert-PathMissing $oldRunDir '--prune removes expired snapshot dir'
+  Assert-PathMissing (Join-Path $AuditDir 'runs\2020-01') '--prune cleans empty month dir'
+  Assert-PathExists (Join-Path $runDir1 'prompt.txt') '--prune preserves recent snapshot'
+  Assert-PathExists (Join-Path $AuditDir 'audit.jsonl') '--prune preserves audit.jsonl'
+
+  # 9. Config [audit] mode=index, raw_log=always, fail-open, and validation
+  $auditDirIdx = Join-Path $TmpRoot 'audit-index'
+  $cfgIdx = Join-Path $TmpRoot 'cfg-index.toml'
+  [System.IO.File]::WriteAllText($cfgIdx, "[audit]`nmode = `"index`"`ndir = '$auditDirIdx'`n", $utf8NoBom)
+  $rIdx = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+    PATH                = $testPath
+    TMPDIR              = $RunTmp
+    CODEX_WORKER_CONFIG = $cfgIdx
+  } -ScriptArgs @('--cwd', $RepoA, '--prompt', 'Index only run')
+  Assert-Eq "$($rIdx.ExitCode)" '0' 'config [audit] mode=index exits 0'
+  Assert-PathExists (Join-Path $auditDirIdx 'audit.jsonl') 'mode=index creates audit.jsonl'
+  Assert-PathMissing (Join-Path $auditDirIdx 'runs') 'mode=index does not create runs/'
+
+  $auditDirAlw = Join-Path $TmpRoot 'audit-always'
+  $rAlw = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+    PATH                       = $testPath
+    TMPDIR                     = $RunTmp
+    CODEX_WORKER_AUDIT         = 'full'
+    CODEX_WORKER_AUDIT_RAW_LOG = 'always'
+    CODEX_WORKER_AUDIT_DIR     = $auditDirAlw
+  } -ScriptArgs @('--cwd', $RepoA, '--prompt', 'Keep raw log always')
+  $logAlw = Extract-Header $rAlw.Stdout 'log_file'
+  Assert-Contains $logAlw (Join-Path $auditDirAlw 'runs') 'raw_log=always saves raw.log on ok run'
+  Assert-PathExists $logAlw 'raw_log=always file exists'
+
+  $blockerFile = Join-Path $TmpRoot 'not-a-dir'
+  [System.IO.File]::WriteAllText($blockerFile, "blocker`n", $utf8NoBom)
+  $rFailOpen = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+    PATH                   = $testPath
+    TMPDIR                 = $RunTmp
+    CODEX_WORKER_AUDIT     = 'full'
+    CODEX_WORKER_AUDIT_DIR = (Join-Path $blockerFile 'sub')
+  } -ScriptArgs @('--cwd', $RepoA, '--prompt', 'Must still succeed')
+  Assert-Eq "$($rFailOpen.ExitCode)" '0' 'fail-open: audit write error does not fail main run'
+  Assert-Contains $rFailOpen.Stdout 'DEFAULT AUDIT OUTPUT' 'fail-open: clean report still returned'
+  Assert-Contains $rFailOpen.Stderr 'warning: codex-worker failed to write audit record' 'fail-open: emits stderr warning'
+
+  $rBadMode = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{ PATH = $testPath; CODEX_WORKER_AUDIT = 'bogus' } -ScriptArgs @('--cwd', $RepoA, '--prompt', 'hi')
+  $rBadRaw = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{ PATH = $testPath; CODEX_WORKER_AUDIT_RAW_LOG = 'sometimes' } -ScriptArgs @('--cwd', $RepoA, '--prompt', 'hi')
+  $rBadRet = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{ PATH = $testPath; CODEX_WORKER_AUDIT_RETENTION_DAYS = '-5' } -ScriptArgs @('--cwd', $RepoA, '--prompt', 'hi')
+  Assert-Eq "$($rBadMode.ExitCode)" '2' 'rejects invalid CODEX_WORKER_AUDIT'
+  Assert-Eq "$($rBadRaw.ExitCode)" '2' 'rejects invalid CODEX_WORKER_AUDIT_RAW_LOG'
+  Assert-Eq "$($rBadRet.ExitCode)" '2' 'rejects invalid CODEX_WORKER_AUDIT_RETENTION_DAYS'
+
+  $emptyOut = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', (Join-Path $TmpRoot 'does-not-exist'), '--recent', '10')
+  Assert-Eq "$($emptyOut.ExitCode)" '0' 'missing ledger exits 0'
+  Assert-Contains $emptyOut.Stdout 'No audit records found' 'missing ledger message is clear'
+
+  # 10. Regression guards: --days on PS 7 DateTime parsing, huge --days, junction prune safety,
+  #     stale --out in index mode, malformed/null JSONL rows, and Keys/Count group name collisions
+  $daysStats = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--days', '7', '--stats', '--json')
+  $daysObj = $daysStats.Stdout | ConvertFrom-Json
+  Assert-Eq "$($daysObj.matching_runs)" '4' '--days 7 matches all 4 runs from today on PS 5.1 and PS 7+'
+
+  $hugeDry = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--prune', '--days', '900000', '--dry-run')
+  Assert-Contains $hugeDry.Stdout '0 snapshot(s) older than 900000 day(s)' '--prune --days 900000 never deletes today runs'
+
+  $extVictim = Join-Path $TmpRoot 'external-victim'
+  $extOld = Join-Path $extVictim '20200101T000000Z_victim01'
+  [void](New-Item -ItemType Directory -Path $extOld -Force)
+  $juncMonth = Join-Path $AuditDir 'runs\2020-02'
+  [void](New-Item -ItemType Junction -Path $juncMonth -Target $extVictim)
+  $pruneJunc = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--prune', '--days', '30')
+  Assert-Eq "$($pruneJunc.ExitCode)" '0' '--prune skips junction month dir cleanly'
+  Assert-PathExists $extOld '--prune never deletes files through a junction'
+  [System.IO.Directory]::Delete($juncMonth, $false)
+
+  $staleIdxOut = Join-Path $TmpRoot 'stale-index.md'
+  [System.IO.File]::WriteAllText($staleIdxOut, "OLD REPORT`n", $utf8NoBom)
+  $auditStale = Join-Path $TmpRoot 'audit-stale'
+  $null = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+    PATH                   = $testPath
+    TMPDIR                 = $RunTmp
+    MOCK_CODEX_FAIL        = '1'
+    CODEX_WORKER_AUDIT     = 'index'
+    CODEX_WORKER_AUDIT_DIR = $auditStale
+  } -ScriptArgs @('--cwd', $RepoA, '--out', $staleIdxOut, '--prompt', 'Fail reuse out')
+  Assert-Contains ([System.IO.File]::ReadAllText((Join-Path $auditStale 'audit.jsonl'), $utf8NoBom)) '"out_file":""' 'index mode omits stale --out on failed run'
+
+  $badAudit = Join-Path $TmpRoot 'audit-bad'
+  [void](New-Item -ItemType Directory -Path $badAudit -Force)
+  $firstValid = ([System.IO.File]::ReadAllLines((Join-Path $AuditDir 'audit.jsonl'), $utf8NoBom))[0]
+  $keysRec = '{"schema_version":1,"run_id":"20261202T140000Z_keys0001","started_at":"2026-12-02T14:00:00Z","finished_at":"2026-12-02T14:00:01Z","duration_ms":100,"caller":"manual","antigravity_conversation_id":"","antigravity_trajectory_id":"","antigravity_project_id":"","mode":"exec","scene":"Keys","requested_model":"Keys","effective_model":"Keys","requested_effort":"high","effective_effort":"high","sandbox":"read-only","worktree":false,"review_flag":"","repo_root":"C:\\Keys","cwd":"C:\\Keys","effective_cwd":"C:\\Keys","git_branch":"","git_head":"","session_id":"55555555-2222-3333-4444-555555555555","resumed_session_id":"","status":"ok","exit_code":0,"tokens_used":100,"prompt_chars":2,"output_chars":2,"prompt_preview":"hi","run_dir":"","prompt_file":"","out_file":"","log_file":""}'
+  [System.IO.File]::WriteAllLines((Join-Path $badAudit 'audit.jsonl'), @($firstValid, $keysRec, 'null', '{"run_id":"partial', 'not-json'), $utf8NoBom)
+  $badStats = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $badAudit, '--stats')
+  Assert-Eq "$($badStats.ExitCode)" '0' '--stats handles null/malformed rows and Keys group names without crashing'
+  Assert-Contains $badStats.Stdout 'Matching runs   : 2' '--stats counts only valid object rows'
+  $badStatsJson = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $badAudit, '--stats', '--json')
+  Assert-Eq "$($badStatsJson.ExitCode)" '0' '--stats --json handles Keys group names cleanly'
+
+  Write-Output "Passed: $($script:Pass), Failed: $($script:Fail)"
+  if ($script:Fail -gt 0) { exit 1 }
+} finally {
+  if (Test-Path -LiteralPath $TmpRoot) {
+    Remove-Item -LiteralPath $TmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}

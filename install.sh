@@ -358,10 +358,11 @@ else
 fi
 
 SRC_SKILL_DIR="$REPO_ROOT/skills/codex-worker"
-WRAPPER_SH="$SRC_SKILL_DIR/scripts/run_codex.sh"
-if [[ -f "$WRAPPER_SH" ]]; then
-  chmod +x "$WRAPPER_SH" 2>/dev/null || true
-fi
+for script_sh in "$SRC_SKILL_DIR/scripts/run_codex.sh" "$SRC_SKILL_DIR/scripts/audit_codex.sh"; do
+  if [[ -f "$script_sh" ]]; then
+    chmod +x "$script_sh" 2>/dev/null || true
+  fi
+done
 
 # Prevent installing a skill directly over its own source directory.
 SRC_SKILL_REAL="$(resolve_dir_physical "$SRC_SKILL_DIR")"
@@ -374,10 +375,16 @@ fi
 
 # Run zero-token offline self-test before touching the target directory.
 TEST_SCRIPT="$REPO_ROOT/tests/run_codex.test.sh"
+AUDIT_TEST_SCRIPT="$REPO_ROOT/tests/audit_codex.test.sh"
 if [[ "$SKIP_TESTS" -eq 0 && -f "$TEST_SCRIPT" ]]; then
   echo "Running offline self-test..."
   if ! "${BASH:-bash}" "$TEST_SCRIPT"; then
     fail "offline self-test failed; aborting install without modifying $TARGET" 1
+  fi
+  if [[ -f "$AUDIT_TEST_SCRIPT" ]]; then
+    if ! "${BASH:-bash}" "$AUDIT_TEST_SCRIPT"; then
+      fail "offline self-test failed; aborting install without modifying $TARGET" 1
+    fi
   fi
 elif [[ "$SKIP_TESTS" -eq 1 ]]; then
   echo "Skipping offline self-test (--skip-tests)."
@@ -435,9 +442,11 @@ else
   # Stage in the same parent directory so mv is atomic on the target filesystem.
   STAGING_DIR="$(mktemp -d "${TARGET_PARENT}/.codex-worker.staging.XXXXXX")"
   cp -R -- "$SRC_SKILL_DIR"/. "$STAGING_DIR"/
-  if [[ -f "$STAGING_DIR/scripts/run_codex.sh" ]]; then
-    chmod +x "$STAGING_DIR/scripts/run_codex.sh"
-  fi
+  for script_sh in "$STAGING_DIR/scripts/run_codex.sh" "$STAGING_DIR/scripts/audit_codex.sh"; do
+    if [[ -f "$script_sh" ]]; then
+      chmod +x "$script_sh"
+    fi
+  done
 
   INSTALLED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   META_REF="$REF"

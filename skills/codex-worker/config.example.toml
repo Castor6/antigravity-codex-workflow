@@ -33,3 +33,12 @@ effort = ""       # built-in default: max (Frontier final gate; still requires e
 [imagegen]
 model = ""
 effort = ""       # built-in default: medium
+
+[audit]
+# Local audit ledger (~/.codex-worker/audit.jsonl) and per-run snapshots (runs/YYYY-MM/<run_id>/).
+# Env overrides: CODEX_WORKER_AUDIT, CODEX_WORKER_AUDIT_RAW_LOG,
+#                CODEX_WORKER_AUDIT_RETENTION_DAYS, CODEX_WORKER_AUDIT_DIR
+mode = "full"             # off | index | full (default: full)
+raw_log = "on-error"      # always | on-error | never (default: on-error)
+retention_days = 0        # 0 = keep snapshots forever (prune manually via audit_codex --prune --days N)
+dir = ""                  # leave empty for ~/.codex-worker

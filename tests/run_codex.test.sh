@@ -14,8 +14,10 @@ trap 'rm -rf -- "$TMP_ROOT"' EXIT
 
 # Keep all default wrapper temp files contained inside TMP_ROOT so the test leaves no leftovers.
 export TMPDIR="$TMP_ROOT"
-# Isolate tests from any real ~/.codex-worker/config.toml on the host machine.
+# Isolate tests from any real ~/.codex-worker/config.toml and audit ledger on the host machine.
 export CODEX_WORKER_CONFIG=""
+export CODEX_WORKER_AUDIT="off"
+export CODEX_WORKER_AUDIT_DIR="$TMP_ROOT/audit-isolated"
 
 FAKE_BIN="$TMP_ROOT/bin"
 WORK_REPO="$TMP_ROOT/repo"

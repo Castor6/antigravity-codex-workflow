@@ -1,17 +1,16 @@
 ---
 name: codex-worker
 description: >-
-  Automatically pair Google Antigravity (Gemini) with local OpenAI Codex CLI (`codex exec`)
-  without requiring the user to mention "Codex" or inject global rules. Complements (never
-  replaces) refactoring or UX skills. Trigger automatically when:
-  (1) designing a major new architecture, schema, or hard technical trade-off ("方案拿不准，先别写代码",
-      "not sure on the architecture yet") -> blind read-only planning + max 1-round critique;
-  (2) building a feature that includes substantial backend, API, DB, or UI-free pure logic
-      ("加上会员订阅和账单管理", "add subscription billing") -> automatic FE/BE split + anti-bloat guardrails;
-  (3) finishing non-trivial multi-file edits before commit/ship ("提交前查查有没有坑",
-      "check for real bugs before commit") -> L0-L3 read-only review (cap 2); or
-  (4) creating real raster page artwork/illustrations ("首页还差几张配图", "need hero illustrations")
-      -> batched Codex `imagegen` (fallback cleanly if unavailable or user prefers native).
+  Pair Google Antigravity (Gemini) with local OpenAI Codex CLI (`codex exec`) without
+  mentioning "Codex" or adding global rules; complements refactoring/UX skills. Trigger on:
+  (1) major architecture/schema trade-offs ("方案拿不准，先别写代码", "not sure on architecture")
+      -> blind read-only planning + max 1-round critique;
+  (2) features with substantial backend/API/DB/pure logic ("加上会员订阅和账单管理",
+      "add subscription billing") -> FE/BE split + anti-bloat guardrails;
+  (3) non-trivial multi-file edits before commit ("提交前查查有没有坑", "check before commit")
+      -> L0-L3 read-only review (cap 2);
+  (4) raster page artwork ("首页缺配图", "need hero illustrations") -> batched `imagegen`;
+  (5) auditing past Codex runs ("审计回顾 Codex 记录", "audit Codex runs") -> local `audit_codex`.
 ---
 
 # Codex Worker (Antigravity × Codex CLI)
@@ -37,7 +36,7 @@ Coordinate **Antigravity (Gemini)** and **OpenAI Codex CLI** with explicit role 
 
 ## Core Rules
 
-1. **Always run through the OS-appropriate wrapper (`run_codex.sh` on macOS/Linux, `run_codex.ps1` on Windows).** The wrapper mechanically enforces `--color never`, isolates noisy MCP/hook logs out of Antigravity's context, prints only the clean `-o` final report, extracts `session_id` and `tokens_used` (requiring strict UUID format on `resume`), resolves per-scene model/effort from `~/.codex-worker/config.toml`, blocks nested re-entry (`CODEX_WORKER_ACTIVE=1`), and cancels Codex's entire process tree/group before emitting an interrupted recovery snapshot.
+1. **Always run through the OS-appropriate wrapper (`run_codex.sh` on macOS/Linux, `run_codex.ps1` on Windows).** The wrapper mechanically enforces `--color never`, isolates noisy MCP/hook logs out of Antigravity's context, prints only the clean `-o` final report, extracts `session_id` and `tokens_used` (requiring strict UUID format on `resume`), resolves per-scene model/effort from `~/.codex-worker/config.toml`, blocks nested re-entry (`CODEX_WORKER_ACTIVE=1`), cancels Codex's entire process tree/group before emitting an interrupted recovery snapshot, and appends a fail-open local audit record to `~/.codex-worker/audit.jsonl` (auto-capturing `ANTIGRAVITY_CONVERSATION_ID`, timing, effective model/effort, and per-run `prompt.txt` / `output.md` snapshots without touching the target repository).
 2. **Never blindly accept Codex output.** Always run post-task gatekeeping (`git status --short`, `git diff --stat`, key file/image inspection, real tests/checks) before integrating. For read-only reviews, verify every finding against actual source code first and only edit files when the user has authorized fixing.
 3. **Prevent over-defensiveness and test bloat at the gate.** Include the anti-bloat guardrails from [backend.md](./references/backend.md) in every backend prompt. If Codex still adds redundant internal null-checks or mock-heavy tests, strip them before integrating or run `--mode resume --session <session_id>` to trim.
 4. **Isolate concurrent edits (caller-enforced).** The wrapper prevents nested worker re-entry, while parallel edit isolation is owned by the coordinator: whenever Antigravity and Codex edit the same repository concurrently, pass `--worktree` (exec mode) or enforce strict disjoint file ownership (e.g., frontend vs backend/scripts). For planning or review, stay strictly read-only (`--sandbox read-only` or `--mode review`).
@@ -123,3 +122,21 @@ Replace `<wrapper>` with `<skill_dir>/scripts/run_codex.sh` (macOS/Linux) or `po
   --cwd /path/to/repo \
   --prompt "Perform a read-only L3 release/security audit of uncommitted changes..."
 ```
+
+## Audit & Review (`audit_codex.sh` / `audit_codex.ps1`)
+
+Every wrapper call automatically records a local audit entry in `~/.codex-worker/audit.jsonl` (plus `prompt.txt` / `output.md` snapshots under `~/.codex-worker/runs/YYYY-MM/<run_id>/`, with `raw.log` kept on failure/interruption by default; configurable under `[audit]` in `~/.codex-worker/config.toml`).
+
+When the user asks to audit, review, or inspect past Codex invocations:
+
+1. **Never load `~/.codex-worker/audit.jsonl` wholesale into context.** Always filter and aggregate locally first using `<audit>` (`<skill_dir>/scripts/audit_codex.sh` on macOS/Linux or `powershell -NoProfile -ExecutionPolicy Bypass -File <skill_dir>\scripts\audit_codex.ps1` on Windows):
+   ```bash
+   <audit> --stats --days 7
+   <audit> --repo . --recent 20
+   <audit> --conversation "<antigravity_conversation_id>"
+   ```
+2. **Spot-check specific runs on demand** with `<audit> --show <run_id>` (supports unique prefixes) to inspect the exact `prompt.txt` and `output.md` — e.g. verifying that `plan` runs stayed blind (no Antigravity draft leaked), `backend` prompts carried anti-bloat guardrails, and `review` loops stayed within the 2-round cap.
+3. **Link both sides in your audit report**:
+   - Link each Antigravity conversation directly with `[<label>](conversation://<antigravity_conversation_id>)` so the user can jump straight back to the originating chat.
+   - Reference `session_id` when drilling into Codex's own session rollout under `~/.codex/sessions/` for granular token breakdowns (`cached_input_tokens` / `reasoning_output_tokens`) or per-command tool traces.
+4. **Snapshot pruning is opt-in** (default `retention_days = 0`, never auto-deleted): users can prune old `runs/` directories anytime via `<audit> --prune --days 30` (add `--dry-run` to preview; `audit.jsonl` is always preserved).

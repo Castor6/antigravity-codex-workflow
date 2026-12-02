@@ -448,12 +448,19 @@ function Invoke-InstallerMain {
 
   # Run zero-token offline self-test before touching the target directory.
   $testScript = Join-Path $repoRoot 'tests\run_codex.test.ps1'
+  $auditTestScript = Join-Path $repoRoot 'tests\audit_codex.test.ps1'
   if ((-not $script:SkipTests) -and (Test-Path -LiteralPath $testScript -PathType Leaf)) {
     Write-Output 'Running offline self-test...'
     $psExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
     & $psExe -NoProfile -ExecutionPolicy Bypass -File $testScript
     if ($LASTEXITCODE -ne 0) {
       Fail-Install "offline self-test failed; aborting install without modifying $targetPath" 1
+    }
+    if (Test-Path -LiteralPath $auditTestScript -PathType Leaf) {
+      & $psExe -NoProfile -ExecutionPolicy Bypass -File $auditTestScript
+      if ($LASTEXITCODE -ne 0) {
+        Fail-Install "offline self-test failed; aborting install without modifying $targetPath" 1
+      }
     }
   } elseif ($script:SkipTests) {
     Write-Output 'Skipping offline self-test (--skip-tests).'

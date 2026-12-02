@@ -32,13 +32,42 @@ $script:SessionId = ''
 $script:ReviewSelector = New-Object System.Collections.Generic.List[string]
 $script:OutFile = ''
 $script:OutUserSet = $false
+$script:OutWritten = $false
 $script:RunOutFile = ''
 $script:LogFile = ''
+$script:LogUserSet = $false
+$script:ReportOutFile = ''
+$script:ReportLogFile = ''
 $script:Prompt = ''
 $script:PromptSet = $false
+$script:PromptFile = ''
+$script:HasPrompt = $false
 $script:AddDirs = New-Object System.Collections.Generic.List[string]
 $script:CleanupFiles = New-Object System.Collections.Generic.List[string]
 $script:LogReady = $false
+
+$script:AuditMode = 'full'
+$script:AuditRawLog = 'on-error'
+$script:AuditRetentionDays = 0
+$script:AuditDir = ''
+
+$script:RunId = ''
+$script:StartedAt = ''
+$script:FinishedAt = ''
+$script:Stopwatch = $null
+$script:DurationMs = [long]0
+
+$script:ExtractedSession = ''
+$script:ExtractedWorkdir = ''
+$script:ExtractedModel = ''
+$script:ExtractedEffort = ''
+$script:ExtractedSandbox = ''
+$script:TokensUsed = ''
+$script:TokensUsedInt = $null
+$script:EffectiveModel = ''
+$script:EffectiveEffort = ''
+$script:EffectiveSandbox = ''
+$script:Finalized = $false
 
 function Show-Usage {
   @'
@@ -380,33 +409,339 @@ function Stop-ProcessTree {
   } catch {}
 }
 
-function Emit-Report {
-  param([string]$StatusLabel, [int]$ExitCode)
+function Get-EnvString {
+  param([string]$Name)
+  if (Test-Path "Env:$Name") {
+    $v = (Get-Item "Env:$Name" -ErrorAction SilentlyContinue).Value
+    if ($null -ne $v) { return [string]$v }
+  }
+  return ''
+}
 
-  $extractedSession = ''
-  $extractedWorkdir = ''
-  $tokensUsed = ''
-  $reportCwd = if ($script:Cwd) { $script:Cwd } else { (Get-Location).ProviderPath }
+function Expand-UserHomePath {
+  param([string]$PathValue, [string]$UserHomeDir)
+  if (-not $PathValue) { return '' }
+  if ($PathValue -eq '~') { return $UserHomeDir }
+  if ($PathValue.StartsWith('~/') -or $PathValue.StartsWith('~\')) {
+    return (Join-Path $UserHomeDir $PathValue.Substring(2))
+  }
+  return $PathValue
+}
+
+function Invoke-GitQuery {
+  param([string]$RepoDir, [string[]]$GitArgs)
+  if (-not $RepoDir -or -not (Test-Path -LiteralPath $RepoDir -PathType Container)) { return '' }
+  $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+  if (-not $gitCmd) { return '' }
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $out = & git -C $RepoDir @GitArgs 2>$null
+    if ($LASTEXITCODE -eq 0 -and $null -ne $out) {
+      $joined = (@($out) -join "`n").Trim()
+      return $joined
+    }
+  } catch {
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  return ''
+}
+
+function Extract-LogMetadata {
+  $script:ExtractedSession = ''
+  $script:ExtractedWorkdir = ''
+  $script:ExtractedModel = ''
+  $script:ExtractedEffort = ''
+  $script:ExtractedSandbox = ''
+  $script:TokensUsed = ''
+  $script:TokensUsedInt = $null
 
   if ($script:LogReady -and $script:LogFile -and (Test-Path -LiteralPath $script:LogFile -PathType Leaf)) {
     $logLines = [System.IO.File]::ReadAllLines($script:LogFile, $utf8NoBom)
     $prev = ''
-    foreach ($ln in $logLines) {
-      if (-not $extractedSession -and $ln -match '^session id:\s*(.+)$') {
-        $extractedSession = $Matches[1].Trim()
+    foreach ($rawLn in $logLines) {
+      $ln = $rawLn.TrimEnd("`r")
+      if (-not $script:ExtractedSession -and $ln -match '^session id:\s*(.+)$') {
+        $script:ExtractedSession = $Matches[1].Trim()
       }
-      if (-not $extractedWorkdir -and $ln -match '^workdir:\s*(.+)$') {
-        $extractedWorkdir = $Matches[1].Trim()
+      if (-not $script:ExtractedWorkdir -and $ln -match '^workdir:\s*(.+)$') {
+        $script:ExtractedWorkdir = $Matches[1].Trim()
+      }
+      if (-not $script:ExtractedModel -and $ln -match '^model:\s*(.+)$') {
+        $script:ExtractedModel = $Matches[1].Trim()
+      }
+      if (-not $script:ExtractedEffort -and $ln -match '^reasoning effort:\s*(.+)$') {
+        $script:ExtractedEffort = $Matches[1].Trim()
+      }
+      if (-not $script:ExtractedSandbox -and $ln -match '^sandbox:\s*(.+)$') {
+        $script:ExtractedSandbox = $Matches[1].Trim()
       }
       if ($prev -eq 'tokens used' -and $ln -match '^\s*([0-9][0-9,]*)\s*$') {
-        $tokensUsed = $Matches[1].Trim()
+        $script:TokensUsed = $Matches[1].Trim()
       }
       $prev = $ln
     }
   }
 
-  if ($extractedWorkdir) {
-    $reportCwd = $extractedWorkdir
+  if ($script:TokensUsed) {
+    $digits = $script:TokensUsed.Replace(',', '')
+    $parsedTok = [long]0
+    if ([long]::TryParse($digits, [ref]$parsedTok)) {
+      $script:TokensUsedInt = $parsedTok
+    }
+  }
+
+  $script:EffectiveModel = if ($script:ExtractedModel) { $script:ExtractedModel } else { $script:Model }
+  $script:EffectiveEffort = if ($script:ExtractedEffort) { $script:ExtractedEffort } else { $script:Effort }
+  if ($script:Mode -eq 'review') {
+    $script:EffectiveSandbox = 'read-only'
+  } elseif ($script:Mode -eq 'resume' -and -not $script:SandboxSet) {
+    $script:EffectiveSandbox = $script:ExtractedSandbox
+  } else {
+    $script:EffectiveSandbox = if ($script:ExtractedSandbox) { $script:ExtractedSandbox } else { $script:Sandbox }
+  }
+}
+
+function Get-PromptPreview {
+  param([string]$FilePath)
+  if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return '' }
+  $text = [System.IO.File]::ReadAllText($FilePath, $utf8NoBom)
+  if (-not $text) { return '' }
+  $collapsed = ([regex]::Replace($text, '[\r\n\t]+', ' '))
+  $collapsed = ([regex]::Replace($collapsed, ' {2,}', ' ')).Trim()
+  if ($collapsed.Length -gt 160) {
+    return ($collapsed.Substring(0, 157) + '...')
+  }
+  return $collapsed
+}
+
+function Test-IsReparsePoint {
+  param([string]$PathValue)
+  $item = Get-Item -LiteralPath $PathValue -Force -ErrorAction SilentlyContinue
+  if ($null -eq $item) { return $false }
+  return (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+}
+
+function Prune-ExpiredRuns {
+  param([string]$RunsRoot, [int]$Days)
+  if ($Days -le 0 -or $Days -gt 36500 -or -not $RunsRoot -or -not (Test-Path -LiteralPath $RunsRoot -PathType Container)) { return }
+  if (Test-IsReparsePoint $RunsRoot) { return }
+  $runsReal = Resolve-ExistingDir $RunsRoot
+  if (-not $runsReal) { return }
+  $runsPrefix = $runsReal.TrimEnd('\') + '\'
+  $cutoff = [DateTime]::UtcNow.AddDays(-$Days).ToString('yyyyMMddTHHmmssZ')
+  $monthDirs = @(Get-ChildItem -LiteralPath $runsReal -Directory -ErrorAction SilentlyContinue)
+  foreach ($m in $monthDirs) {
+    if (($m.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+    $runDirs = @(Get-ChildItem -LiteralPath $m.FullName -Directory -ErrorAction SilentlyContinue)
+    foreach ($rd in $runDirs) {
+      if (($rd.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+      $stamp = ($rd.Name -split '_', 2)[0]
+      if ($stamp -match '^\d{8}T\d{6}Z$' -and ([string]::CompareOrdinal($stamp, $cutoff) -lt 0)) {
+        $rdReal = Resolve-ExistingDir $rd.FullName
+        if ($rdReal -and $rdReal.StartsWith($runsPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+          try { Remove-Item -LiteralPath $rdReal -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+        }
+      }
+    }
+    $remaining = @(Get-ChildItem -LiteralPath $m.FullName -Force -ErrorAction SilentlyContinue)
+    if ($remaining.Count -eq 0) {
+      try { Remove-Item -LiteralPath $m.FullName -Force -ErrorAction SilentlyContinue } catch {}
+    }
+  }
+}
+
+function Append-AuditLine {
+  param([string]$AuditFile, [string]$JsonLine)
+  $bytes = $utf8NoBom.GetBytes($JsonLine + "`n")
+  for ($attempt = 0; $attempt -lt 100; $attempt++) {
+    try {
+      $fs = New-Object System.IO.FileStream(
+        $AuditFile,
+        [System.IO.FileMode]::Append,
+        [System.IO.FileAccess]::Write,
+        [System.IO.FileShare]::Read
+      )
+      try {
+        $fs.Write($bytes, 0, $bytes.Length)
+        $fs.Flush()
+      } finally {
+        $fs.Dispose()
+      }
+      return $true
+    } catch [System.IO.IOException] {
+      Start-Sleep -Milliseconds 20
+    }
+  }
+  return $false
+}
+
+function Record-Audit {
+  param([string]$NormStatus, [int]$ExitCode)
+
+  $script:ReportOutFile = $script:OutFile
+  $script:ReportLogFile = $script:LogFile
+
+  if ($script:AuditMode -eq 'off' -or -not $script:AuditDir) {
+    return
+  }
+
+  try {
+    if (-not (Test-Path -LiteralPath $script:AuditDir -PathType Container)) {
+      [void](New-Item -ItemType Directory -Path $script:AuditDir -Force)
+    }
+
+    $monthPart = if ($script:StartedAt.Length -ge 7) { $script:StartedAt.Substring(0, 7) } else { 'unknown' }
+    $runDir = ''
+    $savedPrompt = ''
+    $savedOut = ''
+    $savedLog = ''
+    $saveRawLog = ($script:AuditRawLog -eq 'always') -or ($script:AuditRawLog -eq 'on-error' -and $ExitCode -ne 0)
+
+    if ($script:AuditMode -eq 'full') {
+      $runsBase = Join-Path $script:AuditDir 'runs'
+      $monthBase = Join-Path $runsBase $monthPart
+      if ((Test-IsReparsePoint $runsBase) -or (Test-IsReparsePoint $monthBase)) {
+        throw 'refusing to write snapshots through symlink/junction under runs/'
+      }
+      $runDir = Join-Path $monthBase $script:RunId
+      [void](New-Item -ItemType Directory -Path $runDir -Force)
+      if ($script:HasPrompt -and $script:PromptFile -and (Test-Path -LiteralPath $script:PromptFile -PathType Leaf) -and ((Get-Item -LiteralPath $script:PromptFile).Length -gt 0)) {
+        $destPrompt = Join-Path $runDir 'prompt.txt'
+        Copy-Item -LiteralPath $script:PromptFile -Destination $destPrompt -Force
+        $savedPrompt = $destPrompt
+      }
+      if ($script:RunOutFile -and (Test-Path -LiteralPath $script:RunOutFile -PathType Leaf) -and ((Get-Item -LiteralPath $script:RunOutFile).Length -gt 0)) {
+        $destOut = Join-Path $runDir 'output.md'
+        Copy-Item -LiteralPath $script:RunOutFile -Destination $destOut -Force
+        $savedOut = $destOut
+      }
+      if ($saveRawLog -and $script:LogReady -and $script:LogFile -and (Test-Path -LiteralPath $script:LogFile -PathType Leaf)) {
+        $destLog = Join-Path $runDir 'raw.log'
+        Copy-Item -LiteralPath $script:LogFile -Destination $destLog -Force
+        $savedLog = $destLog
+      }
+    }
+
+    $agyAgent = Get-EnvString 'ANTIGRAVITY_AGENT'
+    $agyConv = Get-EnvString 'ANTIGRAVITY_CONVERSATION_ID'
+    $agyTraj = Get-EnvString 'ANTIGRAVITY_TRAJECTORY_ID'
+    $agyProj = Get-EnvString 'ANTIGRAVITY_PROJECT_ID'
+    $caller = if ($agyAgent -eq '1' -or $agyConv) { 'antigravity' } else { 'manual' }
+
+    $callerCwd = if ($script:Mode -eq 'resume' -and -not $script:CwdSet) { '' } else { $script:Cwd }
+    $effectiveCwd = if ($script:ExtractedWorkdir) { $script:ExtractedWorkdir } else { $callerCwd }
+
+    $gitProbeDir = if ($callerCwd) { $callerCwd } elseif ($effectiveCwd -and (Test-Path -LiteralPath $effectiveCwd -PathType Container)) { $effectiveCwd } else { '' }
+    $repoRoot = ''
+    $gitBranch = ''
+    $gitHead = ''
+    if ($gitProbeDir) {
+      $rawRoot = Invoke-GitQuery $gitProbeDir @('rev-parse', '--show-toplevel')
+      if ($rawRoot) {
+        $resolvedRoot = Resolve-ExistingDir $rawRoot
+        $repoRoot = if ($resolvedRoot) { $resolvedRoot } else { $rawRoot }
+      }
+      $gitBranch = Invoke-GitQuery $gitProbeDir @('rev-parse', '--abbrev-ref', 'HEAD')
+      $gitHead = Invoke-GitQuery $gitProbeDir @('rev-parse', '--short', 'HEAD')
+    }
+
+    $reviewFlagStr = if ($script:ReviewSelector.Count -gt 0) { ($script:ReviewSelector -join ' ') } else { '' }
+    $recordSession = $script:ExtractedSession
+    $resumedSession = ''
+    if ($script:Mode -eq 'resume') {
+      $resumedSession = $script:SessionId
+      if (-not $recordSession) { $recordSession = $script:SessionId }
+    }
+
+    $promptChars = 0
+    $promptPreview = ''
+    if ($script:HasPrompt -and $script:PromptFile -and (Test-Path -LiteralPath $script:PromptFile -PathType Leaf)) {
+      $promptChars = ([System.IO.File]::ReadAllText($script:PromptFile, $utf8NoBom)).Length
+      $promptPreview = Get-PromptPreview $script:PromptFile
+    }
+    $outputChars = 0
+    if ($script:RunOutFile -and (Test-Path -LiteralPath $script:RunOutFile -PathType Leaf)) {
+      $outputChars = ([System.IO.File]::ReadAllText($script:RunOutFile, $utf8NoBom)).Length
+    }
+
+    $recordOutFile = $savedOut
+    $recordLogFile = $savedLog
+    if ($script:AuditMode -eq 'index') {
+      if ($script:OutUserSet -and $script:OutWritten) { $recordOutFile = $script:OutFile }
+      if ($script:LogUserSet -and $script:LogReady) { $recordLogFile = $script:LogFile }
+    }
+
+    $record = [ordered]@{
+      schema_version              = 1
+      run_id                      = $script:RunId
+      started_at                  = $script:StartedAt
+      finished_at                 = $script:FinishedAt
+      duration_ms                 = $script:DurationMs
+      caller                      = $caller
+      antigravity_conversation_id = $agyConv
+      antigravity_trajectory_id   = $agyTraj
+      antigravity_project_id      = $agyProj
+      mode                        = $script:Mode
+      scene                       = $script:Scene
+      requested_model             = $script:Model
+      effective_model             = $script:EffectiveModel
+      requested_effort            = $script:Effort
+      effective_effort            = $script:EffectiveEffort
+      sandbox                     = $script:EffectiveSandbox
+      worktree                    = [bool]$script:Worktree
+      review_flag                 = $reviewFlagStr
+      repo_root                   = $repoRoot
+      cwd                         = $callerCwd
+      effective_cwd               = $effectiveCwd
+      git_branch                  = $gitBranch
+      git_head                    = $gitHead
+      session_id                  = $recordSession
+      resumed_session_id          = $resumedSession
+      status                      = $NormStatus
+      exit_code                   = $ExitCode
+      tokens_used                 = $script:TokensUsedInt
+      prompt_chars                = $promptChars
+      output_chars                = $outputChars
+      prompt_preview              = $promptPreview
+      run_dir                     = $runDir
+      prompt_file                 = $savedPrompt
+      out_file                    = $recordOutFile
+      log_file                    = $recordLogFile
+    }
+
+    $jsonLine = $record | ConvertTo-Json -Depth 4 -Compress
+    $auditFile = Join-Path $script:AuditDir 'audit.jsonl'
+    if (-not (Append-AuditLine $auditFile $jsonLine)) {
+      throw 'timed out acquiring append handle for audit.jsonl'
+    }
+
+    if ($script:AuditMode -eq 'full') {
+      if (-not $script:OutUserSet) {
+        $script:CleanupFiles.Add($script:OutFile)
+        $script:ReportOutFile = $savedOut
+      }
+      if (-not $script:LogUserSet) {
+        $script:CleanupFiles.Add($script:LogFile)
+        $script:ReportLogFile = $savedLog
+      }
+      if ($script:AuditRetentionDays -gt 0) {
+        Prune-ExpiredRuns (Join-Path $script:AuditDir 'runs') $script:AuditRetentionDays
+      }
+    }
+  } catch {
+    [Console]::Error.WriteLine("warning: codex-worker failed to write audit record to $($script:AuditDir); continuing ($($_.Exception.Message))")
+  }
+}
+
+function Emit-Report {
+  param([string]$StatusLabel, [int]$ExitCode)
+
+  $reportCwd = if ($script:Cwd) { $script:Cwd } else { (Get-Location).ProviderPath }
+
+  if ($script:ExtractedWorkdir) {
+    $reportCwd = $script:ExtractedWorkdir
   } elseif ($script:Mode -eq 'resume' -and -not $script:CwdSet) {
     $reportCwd = '(session default)'
   }
@@ -414,11 +749,15 @@ function Emit-Report {
   [Console]::Out.WriteLine("status: $StatusLabel (exit $ExitCode)")
   [Console]::Out.WriteLine("mode: $($script:Mode)")
   if ($script:Scene) { [Console]::Out.WriteLine("scene: $($script:Scene)") }
+  if ($script:RunId) { [Console]::Out.WriteLine("run_id: $($script:RunId)") }
+  if ($script:EffectiveModel) { [Console]::Out.WriteLine("model: $($script:EffectiveModel)") }
+  if ($script:EffectiveEffort) { [Console]::Out.WriteLine("effort: $($script:EffectiveEffort)") }
+  [Console]::Out.WriteLine("duration_ms: $($script:DurationMs)")
   [Console]::Out.WriteLine("cwd: $reportCwd")
-  if ($extractedSession) { [Console]::Out.WriteLine("session_id: $extractedSession") }
-  if ($tokensUsed) { [Console]::Out.WriteLine("tokens_used: $tokensUsed") }
-  if ($script:LogFile) { [Console]::Out.WriteLine("log_file: $($script:LogFile)") }
-  if ($script:OutFile) { [Console]::Out.WriteLine("out_file: $($script:OutFile)") }
+  if ($script:ExtractedSession) { [Console]::Out.WriteLine("session_id: $($script:ExtractedSession)") }
+  if ($script:TokensUsed) { [Console]::Out.WriteLine("tokens_used: $($script:TokensUsed)") }
+  if ($script:ReportLogFile) { [Console]::Out.WriteLine("log_file: $($script:ReportLogFile)") }
+  if ($script:ReportOutFile) { [Console]::Out.WriteLine("out_file: $($script:ReportOutFile)") }
 
   if ($ExitCode -ne 0 -and $reportCwd -and (Test-Path -LiteralPath $reportCwd -PathType Container)) {
     $gitCmd = Get-Command git -ErrorAction SilentlyContinue
@@ -454,6 +793,25 @@ function Emit-Report {
     $errTail = [System.IO.File]::ReadAllLines($script:LogFile, $utf8NoBom) | Select-Object -Last 40
     foreach ($el in $errTail) { [Console]::Out.WriteLine($el) }
   }
+}
+
+function Finalize-Run {
+  param([string]$StatusLabel, [string]$NormStatus, [int]$ExitCode)
+  if ($script:Finalized) { return }
+  $script:Finalized = $true
+  $nowUtc = [DateTime]::UtcNow
+  $script:FinishedAt = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
+  if (-not $script:StartedAt) { $script:StartedAt = $script:FinishedAt }
+  if (-not $script:RunId) {
+    $script:RunId = $nowUtc.ToString('yyyyMMddTHHmmssZ') + '_' + [System.Guid]::NewGuid().ToString('N').Substring(0, 8)
+  }
+  if ($null -ne $script:Stopwatch) {
+    $script:Stopwatch.Stop()
+    $script:DurationMs = [long]$script:Stopwatch.ElapsedMilliseconds
+  }
+  Extract-LogMetadata
+  Record-Audit $NormStatus $ExitCode
+  Emit-Report $StatusLabel $ExitCode
 }
 
 # Parse CLI arguments manually to keep exact --flag parity with run_codex.sh.
@@ -639,15 +997,14 @@ if ($script:Scene) {
   }
 }
 
+$userHome = [Environment]::GetFolderPath('UserProfile')
+if (-not $userHome) { $userHome = $HOME }
+
 $configFile = ''
 if (Test-Path Env:CODEX_WORKER_CONFIG) {
   $configFile = [string]$env:CODEX_WORKER_CONFIG
-} else {
-  $userHome = [Environment]::GetFolderPath('UserProfile')
-  if (-not $userHome) { $userHome = $HOME }
-  if ($userHome) {
-    $configFile = Join-Path $userHome '.codex-worker\config.toml'
-  }
+} elseif ($userHome) {
+  $configFile = Join-Path $userHome '.codex-worker\config.toml'
 }
 
 $cfgTable = Read-ConfigToml $configFile
@@ -655,6 +1012,49 @@ $cfgDefaultModel = Get-ConfigValue $cfgTable 'default' 'model'
 $cfgDefaultEffort = Get-ConfigValue $cfgTable 'default' 'effort'
 $cfgSceneModel = if ($script:Scene) { Get-ConfigValue $cfgTable $script:Scene 'model' } else { '' }
 $cfgSceneEffort = if ($script:Scene) { Get-ConfigValue $cfgTable $script:Scene 'effort' } else { '' }
+$cfgAuditMode = Get-ConfigValue $cfgTable 'audit' 'mode'
+$cfgAuditRawLog = Get-ConfigValue $cfgTable 'audit' 'raw_log'
+$cfgAuditRetention = Get-ConfigValue $cfgTable 'audit' 'retention_days'
+$cfgAuditDir = Get-ConfigValue $cfgTable 'audit' 'dir'
+
+$envAuditMode = Get-EnvString 'CODEX_WORKER_AUDIT'
+if ($envAuditMode) { $script:AuditMode = $envAuditMode }
+elseif ($cfgAuditMode) { $script:AuditMode = $cfgAuditMode }
+if ($script:AuditMode -notin @('off', 'index', 'full')) {
+  Fail-Arg "error: unsupported audit mode '$($script:AuditMode)' (expected off|index|full)"
+}
+
+$envAuditRawLog = Get-EnvString 'CODEX_WORKER_AUDIT_RAW_LOG'
+if ($envAuditRawLog) { $script:AuditRawLog = $envAuditRawLog }
+elseif ($cfgAuditRawLog) { $script:AuditRawLog = $cfgAuditRawLog }
+if ($script:AuditRawLog -notin @('always', 'on-error', 'never')) {
+  Fail-Arg "error: unsupported audit raw_log '$($script:AuditRawLog)' (expected always|on-error|never)"
+}
+
+$rawRetention = Get-EnvString 'CODEX_WORKER_AUDIT_RETENTION_DAYS'
+if (-not $rawRetention) { $rawRetention = $cfgAuditRetention }
+if ($rawRetention) {
+  $trimmedRet = $rawRetention -replace '^0+', ''
+  if ($trimmedRet -eq '') { $trimmedRet = '0' }
+  $parsedRet = 0
+  if ($trimmedRet -notmatch '^\d{1,6}$' -or -not [int]::TryParse($trimmedRet, [ref]$parsedRet) -or $parsedRet -lt 0) {
+    Fail-Arg 'error: audit retention_days must be a non-negative integer'
+  }
+  $script:AuditRetentionDays = $parsedRet
+}
+
+if ($script:AuditMode -ne 'off') {
+  $rawAuditDir = Get-EnvString 'CODEX_WORKER_AUDIT_DIR'
+  if (-not $rawAuditDir) { $rawAuditDir = $cfgAuditDir }
+  if (-not $rawAuditDir -and $userHome) {
+    $rawAuditDir = Join-Path $userHome '.codex-worker'
+  }
+  if ($rawAuditDir) {
+    $expandedAuditDir = Expand-UserHomePath $rawAuditDir $userHome
+    $resolvedExistingAudit = Resolve-ExistingDir $expandedAuditDir
+    $script:AuditDir = if ($resolvedExistingAudit) { $resolvedExistingAudit } else { Resolve-TargetFilePath $expandedAuditDir }
+  }
+}
 
 if (-not $script:ModelCliSet) {
   if ($cfgSceneModel) {
@@ -731,6 +1131,9 @@ if ($script:PromptSet) {
   }
 }
 
+$script:PromptFile = $promptFile
+$script:HasPrompt = $hasPrompt
+
 if ($script:Mode -eq 'review') {
   if ($script:ReviewSelector.Count -gt 0 -and $hasPrompt) {
     $selStr = $script:ReviewSelector -join ' '
@@ -770,6 +1173,7 @@ if (-not $script:LogFile) {
   $script:LogFile = New-TempFilePath $tmpBase 'codex-log'
 } else {
   $logUserSet = $true
+  $script:LogUserSet = $true
   $logAbs = Resolve-TargetFilePath $script:LogFile
   if (Test-Path -LiteralPath $logAbs -PathType Container) {
     Fail-Arg "error: --log must be a file path, not a directory: $($script:LogFile)"
@@ -914,6 +1318,11 @@ $stderrTask = $null
 $exitCode = 1
 $interrupted = $false
 
+$startUtc = [DateTime]::UtcNow
+$script:StartedAt = $startUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
+$script:RunId = $startUtc.ToString('yyyyMMddTHHmmssZ') + '_' + [System.Guid]::NewGuid().ToString('N').Substring(0, 8)
+$script:Stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+
 try {
   $outStream = New-Object System.IO.FileStream(
     $script:LogFile,
@@ -976,17 +1385,18 @@ try {
 }
 
 if ($interrupted) {
-  Emit-Report 'interrupted (SIGINT)' $exitCode
+  Finalize-Run 'interrupted (SIGINT)' 'interrupted' $exitCode
   Invoke-Cleanup
   exit $exitCode
 }
 
 if ($script:OutUserSet -and $exitCode -eq 0 -and (Test-Path -LiteralPath $script:RunOutFile -PathType Leaf) -and ((Get-Item -LiteralPath $script:RunOutFile).Length -gt 0)) {
   Copy-Item -LiteralPath $script:RunOutFile -Destination $script:OutFile -Force
+  $script:OutWritten = $true
 }
 
 $statusLabel = if ($exitCode -eq 0) { 'ok' } else { 'failed' }
-Emit-Report $statusLabel $exitCode
+Finalize-Run $statusLabel $statusLabel $exitCode
 Invoke-Cleanup
 
 if ($exitCode -ne 0) {

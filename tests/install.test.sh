@@ -17,6 +17,7 @@ trap 'rm -rf -- "$TMP_ROOT"' EXIT
 FAKE_HOME="$TMP_ROOT/home"
 mkdir -p -- "$FAKE_HOME/.codex-worker"
 printf '[default]\nmodel = "user-pinned"\n' >"$FAKE_HOME/.codex-worker/config.toml"
+printf '{"run_id":"existing"}\n' >"$FAKE_HOME/.codex-worker/audit.jsonl"
 
 PASS=0
 FAIL=0
@@ -120,6 +121,8 @@ assert_contains "$out" "ARCHIVE_SELF_TEST_OK" "archive self-test executed and pa
 assert_contains "$out" "Installed: $DEFAULT_TARGET" "fresh install targets ~/.gemini/config/skills/codex-worker"
 assert_path_exists "$DEFAULT_TARGET/SKILL.md" "SKILL.md installed"
 assert_path_exists "$DEFAULT_TARGET/scripts/run_codex.sh" "run_codex.sh installed"
+assert_path_exists "$DEFAULT_TARGET/scripts/audit_codex.sh" "audit_codex.sh installed"
+assert_eq "$([[ -x "$DEFAULT_TARGET/scripts/audit_codex.sh" ]] && echo yes || echo no)" "yes" "audit_codex.sh is executable"
 assert_path_exists "$DEFAULT_TARGET/.codex-worker-install.json" "install metadata written"
 assert_path_missing "$FAKE_HOME/.agents" "never creates ~/.agents"
 
@@ -135,6 +138,7 @@ out="$(run_installer --uninstall 2>&1)"
 assert_contains "$out" "Uninstalled: $DEFAULT_TARGET" "uninstall removes managed dir"
 assert_path_missing "$DEFAULT_TARGET" "target directory removed"
 assert_path_exists "$FAKE_HOME/.codex-worker/config.toml" "user config.toml preserved on uninstall"
+assert_path_exists "$FAKE_HOME/.codex-worker/audit.jsonl" "user audit.jsonl preserved on uninstall"
 
 # 5. Uninstall when already absent is a clean no-op
 out="$(run_installer --uninstall 2>&1)"

@@ -115,12 +115,16 @@ function Invoke-Wrapper {
   $psi.StandardOutputEncoding = $utf8NoBom
   $psi.StandardErrorEncoding = $utf8NoBom
 
-  # Default test isolation: contain temp files and disable host ~/.codex-worker/config.toml.
+  # Default test isolation: contain temp files and disable host ~/.codex-worker/config.toml and audit ledger.
   $psi.EnvironmentVariables['TMPDIR'] = $TmpRoot
   $psi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+  $psi.EnvironmentVariables['CODEX_WORKER_AUDIT'] = 'off'
+  $psi.EnvironmentVariables['CODEX_WORKER_AUDIT_DIR'] = (Join-Path $TmpRoot 'audit-isolated')
   $psi.EnvironmentVariables['CODEX_WORKER_ACTIVE'] = '0'
   $psi.EnvironmentVariables.Remove('CODEX_WORKER_MODEL')
   $psi.EnvironmentVariables.Remove('CODEX_WORKER_EFFORT')
+  $psi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_RAW_LOG')
+  $psi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_RETENTION_DAYS')
 
   foreach ($k in $EnvOverrides.Keys) {
     $v = $EnvOverrides[$k]

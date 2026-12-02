@@ -52,6 +52,8 @@ irm https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/in
   *(按改动风险自动挑 L0–L3 强度、锁死只读审查，逐条对照源码验真，最多 2 轮熔断不套娃。)*
 - **页面缺配图**：*“首页还差几张配图，帮我一起画出来放上去。”*
   *(Antigravity 定好风格、比例和留白，自动打包一次 Codex `imagegen` 落盘并实看验收；若你明确指定原生生图或账号未开通则平滑回退。)*
+- **事后审计复盘**：*“帮我审计回顾一下最近一周调用 Codex 的记录。”*
+  *(Antigravity 自动通过 `audit_codex` 在本地聚合统计，再定点抽查 `prompt.txt` / `output.md`——绝不把整本原始日志灌进上下文，并在复盘报告里附上可点击的 `conversation://` 链接一键跳回当初的反重力原对话。)*
 
 <details>
 <summary>更多安装方式（锁定版本、卸载、本地克隆 / --link、或交给 Antigravity 帮装）</summary>
@@ -104,7 +106,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --link
 
 | # | 机制 | 实际帮你省什么心 | 对应文件 |
 | :-: | :--- | :--- | :--- |
-| **01** | **零噪音跨平台封装（`run_codex.sh` / `run_codex.ps1`）** | 按系统自动选择 Bash 或 Windows PowerShell 原生脚本：机械屏蔽 MCP/Hook 刷屏日志、只回传 `-o` 干净终稿、`resume` 严格校验 UUID、读取 `~/.codex-worker/config.toml`、通过 `CODEX_WORKER_ACTIVE=1` 阻止嵌套套娃、支持 `--worktree` 隔离，并在取消时清理整个子进程树/进程组后再输出工作树快照。 | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) / [`run_codex.ps1`](./skills/codex-worker/scripts/run_codex.ps1) |
+| **01** | **零噪音跨平台封装（`run_codex.sh` / `run_codex.ps1`）** | 按系统自动选择 Bash 或 Windows PowerShell 原生脚本：机械屏蔽 MCP/Hook 刷屏日志、只回传 `-o` 干净终稿、`resume` 严格校验 UUID、读取 `~/.codex-worker/config.toml`、通过 `CODEX_WORKER_ACTIVE=1` 阻止嵌套套娃、支持 `--worktree` 隔离、自动记账留痕到 `~/.codex-worker/audit.jsonl`，并在取消时清理整个子进程树/进程组后再输出工作树快照。 | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) / [`run_codex.ps1`](./skills/codex-worker/scripts/run_codex.ps1) |
 | **02** | **双盲独立规划 + 至多 1 轮互批** | 只把你的原始需求和代码路径给 Codex（绝不给它看 Antigravity 草稿），避免客气附和；两边大方向真打架时才互挑 1 轮刺，绝不吵个没完。 | [`plan.md`](./skills/codex-worker/references/plan.md) |
 | **03** | **前后端分工 + 小活不派** | Antigravity 管整体方案、接口契约、全部前端界面和 Diff 验收；Codex 专攻后端与无 UI 纯逻辑。几十行小改或紧耦合联调直接自己干，省得派活比干活还慢。 | [`backend.md`](./skills/codex-worker/references/backend.md) |
 | **04** | **防过度防御 + 测试预算** | 约束 Codex 只在外层入口做参数校验，内部代码直来直去、不乱加无用抽象和水测试；交付必查 `git diff --stat`，臃肿就直接裁剪或续跑返修。 | [`backend.md`](./skills/codex-worker/references/backend.md) |
@@ -147,6 +149,12 @@ effort = ""       # 留空默认 max（旗舰终审，仍需你明确同意才�
 [imagegen]
 model = ""
 effort = ""       # 留空默认 medium
+
+[audit]
+mode = "full"             # off | index | full（默认 full：账本 + prompt.txt / output.md 快照）
+raw_log = "on-error"      # always | on-error | never（默认仅失败/中断时保留 raw.log）
+retention_days = 0        # 0 = 默认不自动删；可用 audit_codex --prune --days 30 手动清理
+dir = ""                  # 留空默认 ~/.codex-worker
 ```
 
 解析优先级：
@@ -233,6 +241,32 @@ export CODEX_WORKER_EFFORT="high"
 
 ---
 
+## 本地审计账本与回顾（`audit_codex.sh` / `audit_codex.ps1`）
+
+每次通过封装脚本调用 Codex（包含正常完成、报错或被中断）都会静默写入用户目录 `~/.codex-worker/`（**绝不污染业务仓库的 `git status`**，Unix 权限 `0700`/`0600`，写入失败时 fail-open 绝不阻塞主任务）：
+
+- **`~/.codex-worker/audit.jsonl`**：每行一条结构化索引记录，自动捕获 `ANTIGRAVITY_CONVERSATION_ID`（区分 `antigravity` 自动调用与 `manual` 手动调用）、项目与分支、`scene`、请求/实际生效 `model` 与 `effort`、耗时、Codex `session_id`、Token 消耗和 Prompt 摘要。
+- **`~/.codex-worker/runs/YYYY-MM/<run_id>/`**：默认保存完整 `prompt.txt` 和 `output.md`（失败/中断时附带 `raw.log`），默认不自动删除（`retention_days = 0`）。
+
+配套的零依赖查询脚本（Windows 替换为 `audit_codex.ps1`）：
+
+```bash
+# 查看最近 20 次调用（支持 --repo . / --scene / --status / --days / --conversation / --session / --grep 组合过滤）
+skills/codex-worker/scripts/audit_codex.sh --recent 20
+skills/codex-worker/scripts/audit_codex.sh --repo . --days 7
+
+# 按场景 / 模型 / 项目汇总统计（自动按 session_id 去重，避免 resume 续跑重复计算 Token；支持 --json）
+skills/codex-worker/scripts/audit_codex.sh --stats --days 7
+
+# 查看单次调用的完整元数据、prompt.txt 与 output.md（支持 run_id 唯一前缀匹配）
+skills/codex-worker/scripts/audit_codex.sh --show 20261202T143245Z
+
+# 按需清理超期快照（永远保留 audit.jsonl；加 --dry-run 可先预览）
+skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
+```
+
+---
+
 ## 仓库结构
 
 ```text
@@ -252,12 +286,16 @@ antigravity-codex-workflow/
 │       │   └── imagegen.md
 │       └── scripts/
 │           ├── run_codex.sh
-│           └── run_codex.ps1
+│           ├── run_codex.ps1
+│           ├── audit_codex.sh
+│           └── audit_codex.ps1
 ├── tests/
 │   ├── install.test.sh
 │   ├── install.test.ps1
 │   ├── run_codex.test.sh
-│   └── run_codex.test.ps1
+│   ├── run_codex.test.ps1
+│   ├── audit_codex.test.sh
+│   └── audit_codex.test.ps1
 ├── install.sh
 ├── install.ps1
 ├── README.md
