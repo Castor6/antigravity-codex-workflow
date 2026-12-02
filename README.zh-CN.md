@@ -22,14 +22,22 @@
 
 ---
 
-## 快速开始（10 秒装好，不用敲命令）
+## 快速开始（一行命令安装与更新）
 
 **前置条件**：已安装 [Google Antigravity](https://antigravity.google/)，且本地终端能直接跑通已登录的 [OpenAI Codex CLI](https://github.com/openai/codex)（`codex --version`；封装脚本已实测兼容 macOS 系统 `/bin/bash 3.2`、Linux Bash 5+、Windows PowerShell 5.1 / 7+ 及 Codex CLI `0.172.x` 的 `exec`/`resume`/`review` 参数契约）。
 
-直接把下面这句话发给 **Antigravity**：
+无需克隆仓库，也不需要 Node.js / `git`——在终端执行对应系统的命令即可：脚本会自动下载归档包、先在临时目录跑完零 Token 离线自测，通过后再装到 Antigravity 专属全局目录 `~/.gemini/config/skills/codex-worker`（**绝不碰 `~/.agents`**）。**以后想更新时，重新执行同一条命令即可无痛原地升级**（未托管的同名目录默认拒绝覆盖，用户的 `~/.codex-worker/config.toml` 始终保留）：
 
-```text
-帮我装一下 https://github.com/Castor6/antigravity-codex-workflow 里的 codex-worker Skill：克隆到本地合适目录，先按当前系统跑一遍离线自测（macOS/Linux 跑 bash tests/run_codex.test.sh，Windows 跑 powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_codex.test.ps1）确认脚本没问题，再把 skills/codex-worker 链接或安装到 ~/.gemini/config/skills/codex-worker（如果那里原本就有实体目录，先停下来问我）。
+**macOS / Linux：**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.sh | bash
+```
+
+**Windows（PowerShell）：**
+
+```powershell
+irm https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.ps1 | iex
 ```
 
 ### 装完怎么用？（全程不用提 “Codex” 两个字）
@@ -46,41 +54,46 @@
   *(Antigravity 定好风格、比例和留白，自动打包一次 Codex `imagegen` 落盘并实看验收；若你明确指定原生生图或账号未开通则平滑回退。)*
 
 <details>
-<summary>进阶用户：手动命令行安装</summary>
+<summary>更多安装方式（锁定版本、卸载、本地克隆 / --link、或交给 Antigravity 帮装）</summary>
+
+**锁定标签/分支或干净卸载：**
+
+```bash
+# macOS / Linux：锁定版本或卸载
+curl -fsSL https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.sh | bash -s -- --ref v1.0.0
+curl -fsSL https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.sh | bash -s -- --uninstall
+```
+
+```powershell
+# Windows（PowerShell）：锁定版本或卸载
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.ps1))) --ref v1.0.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.ps1))) --uninstall
+```
+
+**从本地克隆安装或链接（适合本地开发调试）：**
 
 ```bash
 git clone https://github.com/Castor6/antigravity-codex-workflow.git && cd antigravity-codex-workflow
 
-# 先运行零 Token 离线自测；自测未通过则中止安装
-bash tests/run_codex.test.sh && {
-  mkdir -p ~/.gemini/config/skills
-  TARGET=~/.gemini/config/skills/codex-worker
-  if [ -e "$TARGET" ] && [ ! -L "$TARGET" ]; then
-    echo "目标路径已存在实体目录 $TARGET，请先手动备份或移走后再建软链。" >&2
-    exit 1
-  fi
-  rm -f "$TARGET"
-  ln -s "$(pwd)/skills/codex-worker" "$TARGET"
-}
+# 复制安装，或加 --link 将 ~/.gemini/config/skills/codex-worker 软链到当前仓库
+./install.sh --link
 
-# 或单项目级安装（随仓库共享）
-mkdir -p /path/to/your-repo/.agents/skills
-cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
+# 单项目级安装（仅作用于单个仓库）
+./install.sh --target /path/to/your-repo/.agents/skills/codex-worker
 ```
-
-**Windows（PowerShell）：**
 
 ```powershell
 git clone https://github.com/Castor6/antigravity-codex-workflow.git
 Set-Location antigravity-codex-workflow
 
-# 先运行零 Token 离线自测
-powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_codex.test.ps1
+# 复制安装，或加 --link 创建 Windows 目录联接（无需管理员权限）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --link
+```
 
-# 全局安装（复制到 ~/.gemini/config/skills/codex-worker，或以管理员/开发者模式建目录联接）
-$Target = Join-Path $HOME '.gemini\config\skills\codex-worker'
-New-Item -ItemType Directory -Path (Split-Path $Target -Parent) -Force | Out-Null
-Copy-Item -Path 'skills\codex-worker' -Destination $Target -Recurse -Force
+**或者直接把这句话发给 Antigravity 帮你审查并安装：**
+
+```text
+帮我用 https://github.com/Castor6/antigravity-codex-workflow 里的安装脚本（macOS/Linux 用 install.sh，Windows 用 install.ps1）把 codex-worker Skill 装到 ~/.gemini/config/skills/codex-worker（不要碰 ~/.agents），并确认离线自测通过。
 ```
 
 </details>
@@ -241,8 +254,12 @@ antigravity-codex-workflow/
 │           ├── run_codex.sh
 │           └── run_codex.ps1
 ├── tests/
+│   ├── install.test.sh
+│   ├── install.test.ps1
 │   ├── run_codex.test.sh
 │   └── run_codex.test.ps1
+├── install.sh
+├── install.ps1
 ├── README.md
 ├── README.zh-CN.md
 └── LICENSE

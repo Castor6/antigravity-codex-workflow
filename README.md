@@ -22,14 +22,22 @@ This repo is **not** a heavy multi-agent framework and injects **nothing** into 
 
 ---
 
-## Quick Start (10 Seconds, No Commands Needed)
+## Quick Start (One Command to Install & Update)
 
 **Prerequisites**: [Google Antigravity](https://antigravity.google/) + a locally installed and signed-in [OpenAI Codex CLI](https://github.com/openai/codex) (`codex --version`; wrappers tested on macOS system `/bin/bash 3.2`, Linux GNU Bash 5+, Windows PowerShell 5.1 / 7+, and Codex CLI `0.172.x` exec/resume/review flag contracts).
 
-Just send this one sentence to **Antigravity**:
+No `git clone` or Node.js required — run the OS-matching command below. It downloads the skill archive, runs the zero-token offline self-test first, and installs directly into `~/.gemini/config/skills/codex-worker` (never touching `~/.agents`). **Re-run the exact same command anytime to update in place** (existing non-managed directories are never overwritten without `--force`, and `~/.codex-worker/config.toml` is always preserved):
 
-```text
-Please install the codex-worker skill from https://github.com/Castor6/antigravity-codex-workflow: clone it to a clean local directory, run the OS-appropriate offline test first (`bash tests/run_codex.test.sh` on macOS/Linux or `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_codex.test.ps1` on Windows) to confirm the wrapper passes, then link or install skills/codex-worker into ~/.gemini/config/skills/codex-worker (if a non-symlink directory already exists there, stop and ask me first).
+**macOS / Linux:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.sh | bash
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.ps1 | iex
 ```
 
 ### How to Use It (You Don't Even Need to Mention "Codex")
@@ -46,41 +54,46 @@ No need to memorize terms like "anti-bloat guardrails" or "L2 audit", and no nee
   *(Antigravity sets art direction, ratios, and negative space, batches all raster assets in one Codex `imagegen` call, and inspects them before wiring up — falling back cleanly if unavailable or if you prefer the native generator.)*
 
 <details>
-<summary>Manual CLI installation (for advanced users)</summary>
+<summary>More install options (pin version, uninstall, local clone / --link, or ask Antigravity)</summary>
+
+**Pin a tag/branch or uninstall:**
+
+```bash
+# macOS / Linux: pin a ref or uninstall
+curl -fsSL https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.sh | bash -s -- --ref v1.0.0
+curl -fsSL https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.sh | bash -s -- --uninstall
+```
+
+```powershell
+# Windows (PowerShell): pin a ref or uninstall
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.ps1))) --ref v1.0.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.ps1))) --uninstall
+```
+
+**Install or link from a local clone (recommended for development):**
 
 ```bash
 git clone https://github.com/Castor6/antigravity-codex-workflow.git && cd antigravity-codex-workflow
 
-# Run zero-token offline self-test first; abort install if anything fails
-bash tests/run_codex.test.sh && {
-  mkdir -p ~/.gemini/config/skills
-  TARGET=~/.gemini/config/skills/codex-worker
-  if [ -e "$TARGET" ] && [ ! -L "$TARGET" ]; then
-    echo "Existing directory found at $TARGET; back it up or remove it before linking." >&2
-    exit 1
-  fi
-  rm -f "$TARGET"
-  ln -s "$(pwd)/skills/codex-worker" "$TARGET"
-}
+# Copy install (or pass --link to symlink ~/.gemini/config/skills/codex-worker to this clone)
+./install.sh --link
 
-# Or project-local install (shared inside a single repository)
-mkdir -p /path/to/your-repo/.agents/skills
-cp -R skills/codex-worker /path/to/your-repo/.agents/skills/
+# Project-local install (only inside one repository)
+./install.sh --target /path/to/your-repo/.agents/skills/codex-worker
 ```
-
-**Windows (PowerShell):**
 
 ```powershell
 git clone https://github.com/Castor6/antigravity-codex-workflow.git
 Set-Location antigravity-codex-workflow
 
-# Run zero-token offline self-test first
-powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_codex.test.ps1
+# Copy install (or pass --link to create a Windows directory junction without admin rights)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --link
+```
 
-# Global install into ~/.gemini/config/skills/codex-worker
-$Target = Join-Path $HOME '.gemini\config\skills\codex-worker'
-New-Item -ItemType Directory -Path (Split-Path $Target -Parent) -Force | Out-Null
-Copy-Item -Path 'skills\codex-worker' -Destination $Target -Recurse -Force
+**Or let Antigravity inspect and run the installer for you:**
+
+```text
+Please install the codex-worker skill from https://github.com/Castor6/antigravity-codex-workflow using its install script (install.sh on macOS/Linux, install.ps1 on Windows) into ~/.gemini/config/skills/codex-worker without touching ~/.agents, and confirm the offline self-test passes.
 ```
 
 </details>
@@ -241,8 +254,12 @@ antigravity-codex-workflow/
 │           ├── run_codex.sh
 │           └── run_codex.ps1
 ├── tests/
+│   ├── install.test.sh
+│   ├── install.test.ps1
 │   ├── run_codex.test.sh
 │   └── run_codex.test.ps1
+├── install.sh
+├── install.ps1
 ├── README.md
 ├── README.zh-CN.md
 └── LICENSE
