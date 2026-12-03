@@ -52,8 +52,8 @@ Actions (default: --recent 20):
                             (zero dependencies; press Ctrl+C to stop)
 
 Serve options:
-  --port <N>                Port for --serve (default: 47815; auto-advances up to 10 ports
-                            when the default is busy and --port is not given)
+  --port <N>                Port for --serve (default: 47815; reuses an existing instance for
+                            the same audit dir or auto-advances when --port is not given)
   --no-open                 Do not open the dashboard in the default browser
 
 Filters (combine with --recent or --stats):
@@ -546,21 +546,132 @@ if ($script:Action -eq 'serve') {
     }
   }
 
+  function Convert-MsysDrivePath {
+    param([string]$PathValue)
+    # Translate Git Bash drive-rooted paths (/c/Users/...) so records from run_codex.sh stay readable.
+    if ($PathValue -and $PathValue -match '^/([A-Za-z])/(.*)$') {
+      return ($Matches[1].ToUpperInvariant() + ':\' + $Matches[2].Replace('/', '\'))
+    }
+    return $PathValue
+  }
+
+  function Get-UncShareRoot {
+    param([string]$PathValue)
+    if (-not $PathValue) { return '' }
+    $norm = $PathValue.Replace('/', '\')
+    $low = $norm.ToLowerInvariant()
+    $rest = ''
+    if ($low.StartsWith('\\?\unc\') -or $low.StartsWith('\\.\unc\')) {
+      $rest = $norm.Substring(8)
+    } elseif ($norm.StartsWith('\\') -and (-not $low.StartsWith('\\?\')) -and (-not $low.StartsWith('\\.\'))) {
+      $rest = $norm.Substring(2)
+    } else {
+      return ''
+    }
+    $parts = @($rest.Split('\') | Where-Object { $_ })
+    if ($parts.Count -lt 2) { return ('\\' + $rest.ToLowerInvariant()) }
+    return ('\\' + $parts[0].ToLowerInvariant() + '\' + $parts[1].ToLowerInvariant())
+  }
+
+  $script:AuditUncRoot = Get-UncShareRoot $auditDir
+  $script:AuditDirNorm = Normalize-PathForCompare $auditDir
+  $script:AuditDirPrefixExact = if ($script:AuditDirNorm.EndsWith('\')) { $script:AuditDirNorm } else { $script:AuditDirNorm + '\' }
+
+  function Test-ForeignUnc {
+    param([string]$PathValue)
+    if (-not $PathValue) { return $false }
+    $share = Get-UncShareRoot $PathValue
+    return ([bool]$share -and ($share -cne $script:AuditUncRoot))
+  }
+
+  function Test-SameWin32Dir {
+    param([string]$PathA, [string]$PathB)
+    if (-not $PathA -or -not $PathB) { return $false }
+    if (-not (Test-Path -LiteralPath $PathA -PathType Container) -or -not (Test-Path -LiteralPath $PathB -PathType Container)) {
+      return $false
+    }
+    if (-not ('CodexWorker.Win32DirId' -as [type])) {
+      Add-Type -Namespace CodexWorker -Name Win32DirId -MemberDefinition @'
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        public struct BY_HANDLE_FILE_INFORMATION {
+          public uint FileAttributes;
+          public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+          public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+          public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+          public uint VolumeSerialNumber;
+          public uint FileSizeHigh;
+          public uint FileSizeLow;
+          public uint NumberOfLinks;
+          public uint FileIndexHigh;
+          public uint FileIndexLow;
+        }
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(
+          string lpFileName, uint dwDesiredAccess, uint dwShareMode, System.IntPtr lpSecurityAttributes,
+          uint dwCreationDisposition, uint dwFlagsAndAttributes, System.IntPtr hTemplateFile);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetFileInformationByHandle(
+          Microsoft.Win32.SafeHandles.SafeFileHandle hFile, out BY_HANDLE_FILE_INFORMATION lpFileInformation);
+        public static bool IsSameDir(string pathA, string pathB) {
+          const uint SHARE_ALL = 7u;
+          const uint OPEN_EXISTING = 3u;
+          const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000u;
+          using (var hA = CreateFileW(pathA, 0u, SHARE_ALL, System.IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, System.IntPtr.Zero))
+          using (var hB = CreateFileW(pathB, 0u, SHARE_ALL, System.IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, System.IntPtr.Zero)) {
+            if (hA.IsInvalid || hB.IsInvalid) return false;
+            BY_HANDLE_FILE_INFORMATION infoA, infoB;
+            if (!GetFileInformationByHandle(hA, out infoA)) return false;
+            if (!GetFileInformationByHandle(hB, out infoB)) return false;
+            return infoA.VolumeSerialNumber == infoB.VolumeSerialNumber &&
+                   infoA.FileIndexHigh == infoB.FileIndexHigh &&
+                   infoA.FileIndexLow == infoB.FileIndexLow;
+          }
+        }
+'@
+    }
+    try { return [CodexWorker.Win32DirId]::IsSameDir($PathA, $PathB) } catch { return $false }
+  }
+
+  function Test-SameAuditDir {
+    param([string]$OtherPath)
+    if (-not $OtherPath -or (Test-ForeignUnc $OtherPath)) { return $false }
+    $native = Convert-MsysDrivePath $OtherPath
+    if (Test-ForeignUnc $native) { return $false }
+    try { $otherFull = Normalize-PathForCompare (Resolve-FullDirPath $native) } catch { return $false }
+    if ($otherFull.Equals($script:AuditDirNorm, [System.StringComparison]::Ordinal)) { return $true }
+    return (Test-SameWin32Dir $otherFull $script:AuditDirNorm)
+  }
+
   function Read-SnapshotText {
     param([string]$PathValue, [long]$MaxBytes, [bool]$FromTail)
     $res = [ordered]@{ text = ''; truncated = $false; exists = $false }
-    if (-not $PathValue) { return $res }
-    try { $full = [System.IO.Path]::GetFullPath($PathValue) } catch { return $res }
-    $rootPrefix = $auditDir.TrimEnd('\', '/') + $script:DirSep
-    # Only serve files inside the audit directory, never through symlinks/junctions.
-    if (-not $full.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $res }
+    if (-not $PathValue -or (Test-ForeignUnc $PathValue)) { return $res }
+    $nativePath = Convert-MsysDrivePath $PathValue
+    if (Test-ForeignUnc $nativePath) { return $res }
+    try { $full = [System.IO.Path]::GetFullPath($nativePath) } catch { return $res }
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { return $res }
     if (Test-IsReparsePoint $full) { return $res }
+    # Verify containment strictly: exact prefix or NTFS directory identity (safe on case-sensitive NTFS),
+    # and reject any symlink/junction ancestor between the file and the audit directory.
+    $exactUnder = $full.StartsWith($script:AuditDirPrefixExact, [System.StringComparison]::Ordinal)
+    $reachedAudit = $false
     $parent = Split-Path -Path $full -Parent
-    while ($parent -and $parent.Length -gt $auditDir.TrimEnd('\', '/').Length) {
+    while ($parent) {
+      $parentNorm = Normalize-PathForCompare $parent
+      if ($parentNorm.Equals($script:AuditDirNorm, [System.StringComparison]::Ordinal)) {
+        $reachedAudit = $true
+        break
+      }
+      if ((-not $exactUnder) -and (Test-SameWin32Dir $parentNorm $script:AuditDirNorm)) {
+        $reachedAudit = $true
+        break
+      }
       if (Test-IsReparsePoint $parent) { return $res }
-      $parent = Split-Path -Path $parent -Parent
+      $nextParent = Split-Path -Path $parent -Parent
+      if (-not $nextParent -or $nextParent.Equals($parent, [System.StringComparison]::Ordinal)) { break }
+      $parent = $nextParent
     }
+    if (-not $reachedAudit) { return $res }
     $data = Read-SharedBytes $full $MaxBytes $FromTail
     $text = $utf8NoBom.GetString($data.Bytes)
     if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
@@ -653,20 +764,23 @@ if ($script:Action -eq 'serve') {
     }
     $method = $parts[0]
     $target = $parts[1]
+    $headOnly = ($method -ceq 'HEAD')
+    $hostCount = 0
     $hostHdr = ''
     for ($h = 1; $h -lt $lines.Count; $h++) {
       $c = $lines[$h].IndexOf(':')
       if ($c -gt 0 -and $lines[$h].Substring(0, $c).Trim().Equals('Host', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $hostCount++
         $hostHdr = $lines[$h].Substring($c + 1).Trim()
       }
     }
-    # DNS-rebinding guard: only accept loopback Host headers for this exact port.
+    # DNS-rebinding guard: require a single loopback Host header for this exact port.
     $okHosts = @("127.0.0.1:$script:BoundPort", "localhost:$script:BoundPort")
-    if ($okHosts -notcontains $hostHdr.ToLowerInvariant()) {
-      Send-JsonResponse $stream 403 ([ordered]@{ error = 'forbidden host' }) $false
+    if ($script:BoundPort -eq 80) { $okHosts += @('127.0.0.1', 'localhost') }
+    if ($hostCount -ne 1 -or ($okHosts -notcontains $hostHdr.ToLowerInvariant())) {
+      Send-JsonResponse $stream 403 ([ordered]@{ error = 'forbidden host' }) $headOnly
       return
     }
-    $headOnly = ($method -ceq 'HEAD')
     if (-not ($method -ceq 'GET' -or $headOnly)) {
       Send-JsonResponse $stream 405 ([ordered]@{ error = 'method not allowed' }) $false
       return
@@ -691,6 +805,7 @@ if ($script:Action -eq 'serve') {
           exists       = [bool]$exists
           ledger_bytes = $size
           server       = 'audit_codex.ps1'
+          runtime      = 'powershell'
           api_version  = 1
         }) $headOnly
         return
@@ -710,6 +825,7 @@ if ($script:Action -eq 'serve') {
         $found = $null
         if (Test-Path -LiteralPath $auditFile -PathType Leaf) {
           $ledgerText = $utf8NoBom.GetString((Read-SharedBytes $auditFile 0 $false).Bytes)
+          if ($ledgerText.Length -gt 0 -and $ledgerText[0] -eq [char]0xFEFF) { $ledgerText = $ledgerText.Substring(1) }
           foreach ($ln in ($ledgerText -split "`n")) {
             if ($ln.IndexOf($rid, [System.StringComparison]::Ordinal) -lt 0) { continue }
             try { $rec = $ln | ConvertFrom-Json } catch { continue }
@@ -740,6 +856,52 @@ if ($script:Action -eq 'serve') {
     }
   }
 
+  function Open-DashboardBrowser {
+    param([string]$TargetUrl)
+    if ($script:NoOpen -or (Get-EnvString 'SSH_CONNECTION') -or (Get-EnvString 'SSH_TTY')) { return }
+    try { Start-Process $TargetUrl | Out-Null } catch { [Console]::Error.WriteLine("warning: unable to open a browser automatically; visit $TargetUrl") }
+  }
+
+  function Test-ExistingDashboard {
+    param([int]$Port)
+    $probeClient = New-Object System.Net.Sockets.TcpClient
+    $deadline = [DateTime]::UtcNow.AddMilliseconds(500)
+    try {
+      $iar = $probeClient.BeginConnect('127.0.0.1', $Port, $null, $null)
+      $rem = [int][Math]::Ceiling(($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+      if ($rem -le 0 -or (-not $iar.AsyncWaitHandle.WaitOne($rem, $false))) { return $false }
+      $probeClient.EndConnect($iar)
+      $rem = [int][Math]::Ceiling(($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+      if ($rem -le 0) { return $false }
+      $probeClient.SendTimeout = $rem
+      $ns = $probeClient.GetStream()
+      $req = [System.Text.Encoding]::ASCII.GetBytes("GET /api/meta HTTP/1.1`r`nHost: 127.0.0.1:$Port`r`nConnection: close`r`n`r`n")
+      $ns.Write($req, 0, $req.Length)
+      $ms = New-Object System.IO.MemoryStream
+      $buf = New-Object byte[] 4096
+      while ($true) {
+        $rem = [int][Math]::Ceiling(($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+        if ($rem -le 0) { return $false }
+        $probeClient.ReceiveTimeout = $rem
+        $n = $ns.Read($buf, 0, $buf.Length)
+        if ($n -le 0) { break }
+        if (($ms.Length + $n) -gt 65536) { return $false }
+        $ms.Write($buf, 0, $n)
+      }
+      $raw = $utf8NoBom.GetString($ms.ToArray())
+      $sep = $raw.IndexOf("`r`n`r`n")
+      if ($sep -lt 0) { return $false }
+      if ($raw.Substring(0, $sep) -notmatch '^HTTP/1\.[01] 200\b') { return $false }
+      $meta = $raw.Substring($sep + 4) | ConvertFrom-Json
+      if ($null -eq $meta -or $null -eq $meta.PSObject.Properties['api_version'] -or $meta.api_version -ne 1) { return $false }
+      return (Test-SameAuditDir (Get-PropString $meta 'audit_dir'))
+    } catch {
+      return $false
+    } finally {
+      try { $probeClient.Close() } catch {}
+    }
+  }
+
   $listener = $null
   $attempts = if ($script:ServePortExplicit) { 1 } else { 10 }
   for ($a = 0; $a -lt $attempts; $a++) {
@@ -754,6 +916,25 @@ if ($script:Action -eq 'serve') {
       break
     } catch {
       try { $l.Stop() } catch {}
+      if ((-not $script:ServePortExplicit) -and (Test-ExistingDashboard $candidate)) {
+        $existingUrl = "http://127.0.0.1:$candidate/"
+        [Console]::Out.WriteLine("Codex audit dashboard already running: $existingUrl")
+        [Console]::Out.Flush()
+        Open-DashboardBrowser $existingUrl
+        exit 0
+      }
+    }
+  }
+  # Fall back to an ephemeral port if all default candidates sit inside a Hyper-V/WSL excluded block.
+  if ($null -eq $listener -and (-not $script:ServePortExplicit)) {
+    $l = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    try { $l.ExclusiveAddressUse = $true } catch {}
+    try {
+      $l.Start()
+      $listener = $l
+      $script:BoundPort = ([System.Net.IPEndPoint]$l.LocalEndpoint).Port
+    } catch {
+      try { $l.Stop() } catch {}
     }
   }
   if ($null -eq $listener) {
@@ -765,17 +946,36 @@ if ($script:Action -eq 'serve') {
   [Console]::Out.WriteLine("Audit ledger         : $auditFile$(if (-not (Test-Path -LiteralPath $auditFile -PathType Leaf)) { ' (not created yet)' })")
   [Console]::Out.WriteLine('Read-only, bound to 127.0.0.1 only. Press Ctrl+C to stop.')
   [Console]::Out.Flush()
-  if (-not $script:NoOpen) {
-    try { Start-Process $url | Out-Null } catch { [Console]::Error.WriteLine("warning: unable to open a browser automatically; visit $url") }
-  }
+  Open-DashboardBrowser $url
 
   $pendingClients = New-Object System.Collections.Generic.List[object]
+  $readList = New-Object 'System.Collections.Generic.List[System.Net.Sockets.Socket]'
   try {
     while ($true) {
-      $busy = $false
+      $readList.Clear()
+      $readList.Add($listener.Server)
+      for ($k = $pendingClients.Count - 1; $k -ge 0; $k--) {
+        $pc = $pendingClients[$k]
+        if (([DateTime]::UtcNow - $pc.Since).TotalSeconds -gt 15) {
+          $pendingClients.RemoveAt($k)
+          try { $pc.Client.Close() } catch {}
+          continue
+        }
+        try {
+          $sock = $pc.Client.Client
+          if ($null -ne $sock) { $readList.Add($sock) }
+        } catch {
+          $pendingClients.RemoveAt($k)
+          try { $pc.Client.Close() } catch {}
+        }
+      }
+      try {
+        [System.Net.Sockets.Socket]::Select($readList, $null, $null, 200000)
+      } catch {
+        Start-Sleep -Milliseconds 25
+      }
       while ($listener.Pending()) {
         $pendingClients.Add([PSCustomObject]@{ Client = $listener.AcceptTcpClient(); Since = [DateTime]::UtcNow })
-        $busy = $true
       }
       # Serve only sockets that already have data, so idle browser preconnects never block the loop.
       for ($k = $pendingClients.Count - 1; $k -ge 0; $k--) {
@@ -784,7 +984,6 @@ if ($script:Action -eq 'serve') {
         try { $ready = $pc.Client.Client.Poll(0, [System.Net.Sockets.SelectMode]::SelectRead) } catch { $ready = $true }
         if ($ready) {
           $pendingClients.RemoveAt($k)
-          $busy = $true
           try {
             Invoke-AuditRequest $pc.Client
           } catch {
@@ -792,12 +991,8 @@ if ($script:Action -eq 'serve') {
           } finally {
             try { $pc.Client.Close() } catch {}
           }
-        } elseif (([DateTime]::UtcNow - $pc.Since).TotalSeconds -gt 15) {
-          $pendingClients.RemoveAt($k)
-          try { $pc.Client.Close() } catch {}
         }
       }
-      if (-not $busy) { Start-Sleep -Milliseconds 25 }
     }
   } finally {
     foreach ($pc in $pendingClients) { try { $pc.Client.Close() } catch {} }

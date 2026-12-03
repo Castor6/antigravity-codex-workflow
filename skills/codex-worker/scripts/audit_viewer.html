@@ -235,6 +235,7 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
       file_pick: 'Choose audit.jsonl',
       file_note: 'Offline file mode: prompt.txt / output.md snapshots are only available via --serve.',
       load_error: 'Failed to load audit ledger: {e}',
+      retry: 'Retry', open_offline: 'Open local file instead',
       d_started: 'Started', d_finished: 'Finished', d_duration: 'Duration', d_caller: 'Caller', d_conv: 'Conversation',
       d_trajectory: 'Trajectory', d_project: 'Project', d_mode: 'Mode / scene', d_model: 'Model', d_effort: 'Effort',
       d_sandbox: 'Sandbox', d_review: 'Review flag', d_repo: 'Repository', d_cwd: 'Working dir', d_session: 'Session',
@@ -269,6 +270,7 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
       file_pick: '选择 audit.jsonl',
       file_note: '离线文件模式：prompt.txt / output.md 快照仅在 --serve 模式下可查看。',
       load_error: '加载审计账本失败：{e}',
+      retry: '重试', open_offline: '改用本地文件离线打开',
       d_started: '开始', d_finished: '结束', d_duration: '耗时', d_caller: '调用方', d_conv: 'Antigravity 会话',
       d_trajectory: 'Trajectory', d_project: 'Project', d_mode: '模式 / 场景', d_model: '模型', d_effort: '推理强度',
       d_sandbox: '沙箱', d_review: '审查参数', d_repo: '仓库', d_cwd: '工作目录', d_session: 'Session',
@@ -438,7 +440,7 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
         openFromHash();
       })
       .catch(function (err) {
-        if (!state.lastLoaded && (location.protocol === 'file:' || err instanceof TypeError)) {
+        if (!state.lastLoaded && location.protocol === 'file:') {
           state.mode = 'file';
           render();
           return;
@@ -564,7 +566,12 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 
     if (state.mode === 'file' && !state.lastLoaded) { renderDrop(app); return; }
     if (state.loadError && !state.lastLoaded) {
-      app.innerHTML = '<div class="card state"><h3 class="err">' + esc(t('load_error', { e: state.loadError })) + '</h3></div>';
+      app.innerHTML = '<div class="card state"><h3 class="err">' + esc(t('load_error', { e: state.loadError })) + '</h3>' +
+        '<p style="display:flex;gap:8px;justify-content:center;margin-top:14px">' +
+        '<button class="hbtn primary" id="retryBtn">' + esc(t('retry')) + '</button>' +
+        '<button class="hbtn" id="offlineBtn">' + esc(t('open_offline')) + '</button></p></div>';
+      $('retryBtn').addEventListener('click', function () { load(false); });
+      $('offlineBtn').addEventListener('click', function () { state.mode = 'file'; state.loadError = ''; render(); });
       return;
     }
     if (!state.lastLoaded) { app.innerHTML = '<div class="state">' + esc(t('loading')) + '</div>'; return; }
@@ -601,7 +608,9 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 
   function renderDrop(app) {
     app.innerHTML = '<div class="drop" id="drop"><h3 style="color:var(--text);margin:0 0 8px">' + esc(t('file_title')) + '</h3>' +
-      '<p>' + esc(t('file_body')) + '</p><p><code class="mono">audit_codex.sh --serve</code> &nbsp;/&nbsp; <code class="mono">audit_codex.ps1 --serve</code></p>' +
+      '<p>' + esc(t('file_body')) + '</p>' +
+      '<p><code class="mono">~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh --serve</code></p>' +
+      '<p><code class="mono">powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$env:USERPROFILE\\.gemini\\config\\skills\\codex-worker\\scripts\\audit_codex.ps1&quot; --serve</code></p>' +
       '<p><label class="hbtn primary" style="display:inline-flex">' + esc(t('file_pick')) + '<input type="file" id="filePick" accept=".jsonl,.json,.txt,application/json" hidden></label></p></div>';
     var drop = $('drop');
     function readFile(f) { if (!f) return; var fr = new FileReader(); fr.onload = function () { loadFileText(f.name, fr.result); }; fr.readAsText(f); }
@@ -917,7 +926,15 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
     if (r.prompt_chars !== undefined || r.output_chars !== undefined) h += metaRow(t('d_chars'), esc(fmtInt(r.prompt_chars)) + ' / ' + esc(fmtInt(r.output_chars)));
     if (r.run_dir) h += metaRow(t('d_rundir'), withCopy(str(r.run_dir)));
     h += '</dl>';
-    var cli = 'audit_codex --show ' + x.id;
+    var isPs = state.mode === 'file' ? /win/i.test(navigator.userAgent || '') : (state.meta && state.meta.server === 'audit_codex.ps1');
+    var dirArg = '';
+    if (state.mode === 'server' && state.meta && state.meta.audit_dir && !/[\\/]\.codex-worker[\\/]?$/i.test(state.meta.audit_dir)) {
+      var dStr = String(state.meta.audit_dir);
+      dirArg = isPs ? " --dir '" + dStr.replace(/'/g, "''") + "'" : " --dir '" + dStr.replace(/'/g, "'\\''") + "'";
+    }
+    var cli = isPs
+      ? 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\\.gemini\\config\\skills\\codex-worker\\scripts\\audit_codex.ps1"' + dirArg + ' --show ' + x.id
+      : '~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh' + dirArg + ' --show ' + x.id;
     h += '<div class="cli"><span class="muted">' + esc(t('cli_hint')) + '</span><code>' + esc(cli) + '</code><button class="copy" data-copy="' + esc(cli) + '">' + esc(t('copy')) + '</button></div>';
 
     var tab = state.detailTab;

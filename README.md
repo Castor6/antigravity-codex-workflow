@@ -267,17 +267,19 @@ skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 
 ### Visual Dashboard (`--serve`)
 
-Prefer a browser? Start the local dashboard:
+Prefer a browser? Start the local dashboard (replace the prefix with `skills/codex-worker/scripts/` if running from a local clone):
 
 ```bash
-skills/codex-worker/scripts/audit_codex.sh --serve          # macOS / Linux (needs python3)
+# macOS / Linux (uses python3, or falls back automatically to node)
+~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh --serve
 ```
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File skills\codex-worker\scripts\audit_codex.ps1 --serve   # Windows (zero dependencies)
+# Windows (zero external dependencies)
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\skills\codex-worker\scripts\audit_codex.ps1" --serve
 ```
 
-It opens `http://127.0.0.1:47815/` (use `--port <N>` to change the port, `--no-open` to skip launching the browser) with:
+It opens `http://127.0.0.1:47815/` (when the default port range is already in use by a dashboard for the same audit directory, it reuses that instance; use `--port <N>` to pin a port, `--no-open` to skip launching the browser) with:
 
 - **KPI cards**: run count, success rate, session-deduplicated tokens, total/average duration, Codex sessions & resumes, Frontier L3 count, and Antigravity vs. manual callers.
 - **Activity chart**: runs per day stacked by status, or deduplicated tokens per day.

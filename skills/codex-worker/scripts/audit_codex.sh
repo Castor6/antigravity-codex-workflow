@@ -40,11 +40,11 @@ Actions (default: --recent 20):
   --prune                   Delete run snapshot directories under runs/ older than --days
                             (preserves audit.jsonl; requires --days N > 0 or config retention_days > 0)
   --serve                   Start the local read-only web dashboard on http://127.0.0.1
-                            (requires python3; press Ctrl+C to stop)
+                            (requires python3 or node; press Ctrl+C to stop)
 
 Serve options:
-  --port <N>                Port for --serve (default: 47815; auto-advances up to 10 ports
-                            when the default is busy and --port is not given)
+  --port <N>                Port for --serve (default: 47815; reuses an existing instance for
+                            the same audit dir or auto-advances when --port is not given)
   --no-open                 Do not open the dashboard in the default browser
 
 Filters (combine with --recent or --stats):
@@ -401,47 +401,141 @@ if [[ -n "$REPO_FILTER" ]]; then
   fi
 fi
 
-# Handle --serve: local read-only dashboard (python3 stdlib HTTP server bound to 127.0.0.1).
+# Handle --serve: local read-only dashboard (python3 or node stdlib HTTP server on 127.0.0.1).
 if [[ "$ACTION" == "serve" ]]; then
-  SCRIPT_DIR="$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+  # Resolve file symlinks (e.g. /usr/local/bin/audit_codex -> .../scripts/audit_codex.sh).
+  SCRIPT_SOURCE="${BASH_SOURCE[0]}"
+  while [[ -L "$SCRIPT_SOURCE" ]]; do
+    SCRIPT_LINK_DIR="$(CDPATH= cd -P -- "$(dirname -- "$SCRIPT_SOURCE")" && pwd -P)"
+    SCRIPT_SOURCE="$(readlink "$SCRIPT_SOURCE")"
+    [[ "$SCRIPT_SOURCE" == /* ]] || SCRIPT_SOURCE="$SCRIPT_LINK_DIR/$SCRIPT_SOURCE"
+  done
+  SCRIPT_DIR="$(CDPATH= cd -P -- "$(dirname -- "$SCRIPT_SOURCE")" && pwd -P)"
   VIEWER_HTML="$SCRIPT_DIR/audit_viewer.html"
   if [[ ! -f "$VIEWER_HTML" ]]; then
     echo "error: dashboard page not found next to this script: $VIEWER_HTML" >&2
     exit 1
   fi
-  PYTHON_BIN=""
-  if command -v python3 >/dev/null 2>&1; then
-    PYTHON_BIN="python3"
-  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
-    PYTHON_BIN="python"
+
+  IS_DARWIN=0
+  if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
+    IS_DARWIN=1
   fi
-  if [[ -z "$PYTHON_BIN" ]]; then
-    echo "error: --serve requires python3 on PATH (all other audit_codex actions stay zero-dependency)" >&2
+
+  is_usable_python() {
+    local name="$1"
+    local resolved
+    resolved="$(command -v "$name" 2>/dev/null || true)"
+    [[ -n "$resolved" ]] || return 1
+    # On macOS without Xcode CLT, /usr/bin/python3 (and symlinks to it) triggers a GUI install prompt.
+    if [[ "$IS_DARWIN" -eq 1 && ( "$resolved" == "/usr/bin/python3" || "$resolved" == "/usr/bin/python" || "$resolved" -ef "/usr/bin/python3" || "$resolved" -ef "/usr/bin/python" ) ]]; then
+      xcode-select -p >/dev/null 2>&1 || return 1
+    fi
+    # Require Python 3.8+ (Windows os.path.realpath added symlink/junction resolution in 3.8).
+    "$resolved" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1
+  }
+
+  is_usable_node() {
+    local resolved
+    resolved="$(command -v node 2>/dev/null || true)"
+    [[ -n "$resolved" ]] || return 1
+    "$resolved" -e 'const x = 0n; new URL("http://127.0.0.1"); process.exit(x === 0n ? 0 : 1)' >/dev/null 2>&1
+  }
+
+  CYGPATH_BIN=""
+  if command -v cygpath >/dev/null 2>&1; then
+    CYGPATH_RAW="$(command -v cygpath 2>/dev/null || true)"
+    CYGPATH_BIN="$(cygpath -w "$CYGPATH_RAW" 2>/dev/null || printf '%s' "$CYGPATH_RAW")"
+  fi
+
+  PYTHON_BIN=""
+  NODE_BIN=""
+  if is_usable_python python3; then
+    PYTHON_BIN="python3"
+  elif is_usable_python python; then
+    PYTHON_BIN="python"
+  elif is_usable_node; then
+    NODE_BIN="node"
+  fi
+  if [[ -z "$PYTHON_BIN" && -z "$NODE_BIN" ]]; then
+    echo "error: --serve requires python3 (3.8+) or node on PATH (all other audit_codex actions stay zero-dependency)." >&2
+    echo "offline fallback: open $VIEWER_HTML in a browser and drop in $AUDIT_FILE" >&2
     exit 1
   fi
 
-  # Feed the server source over stdin (avoids argv quoting limits in python launchers/shims).
-  exec "$PYTHON_BIN" - "$AUDIT_DIR" "$AUDIT_FILE" "$VIEWER_HTML" "$SERVE_PORT" "$SERVE_PORT_EXPLICIT" "$NO_OPEN" <<'PY'
+  if [[ -n "$PYTHON_BIN" ]]; then
+    # Feed the server source over stdin (avoids argv quoting limits in python launchers/shims).
+    exec "$PYTHON_BIN" - "$AUDIT_DIR" "$AUDIT_FILE" "$VIEWER_HTML" "$SERVE_PORT" "$SERVE_PORT_EXPLICIT" "$NO_OPEN" "$CYGPATH_BIN" <<'PY'
 import errno
+import http.client
 import http.server
 import json
 import os
 import re
+import shutil
 import socketserver
 import subprocess
 import sys
+import threading
+import time
 import urllib.parse
 import webbrowser
 
-audit_dir, audit_file, viewer_html, base_port, port_explicit, no_open = sys.argv[1:7]
+raw_audit_dir, raw_audit_file, raw_viewer_html, base_port, port_explicit, no_open, cygpath_bin = sys.argv[1:8]
 base_port = int(base_port)
 SNAPSHOT_MAX = 2097152
 LOG_TAIL_MAX = 262144
 CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; "
        "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-audit_real = os.path.realpath(audit_dir)
-bound = {"port": base_port}
 NATIVE_CACHE = {}
+
+
+def unc_share_root(p):
+    if os.name != "nt" or not p:
+        return ""
+    norm = str(p).replace("/", "\\")
+    low = norm.lower()
+    if low.startswith("\\\\?\\unc\\") or low.startswith("\\\\.\\unc\\"):
+        rest = norm[8:]
+    elif norm.startswith("\\\\") and not (low.startswith("\\\\?\\") or low.startswith("\\\\.\\")):
+        rest = norm[2:]
+    else:
+        return ""
+    parts = [part for part in rest.split("\\") if part]
+    if len(parts) < 2:
+        return "\\\\" + rest.lower()
+    return "\\\\" + parts[0].lower() + "\\" + parts[1].lower()
+
+
+def to_native(path):
+    # Git Bash / Cygwin record POSIX paths (/tmp/..., /c/...) that native Windows Python cannot open.
+    if os.name != "nt" or not path.startswith("/") or path.startswith("//"):
+        return path
+    if path not in NATIVE_CACHE:
+        if cygpath_bin and os.path.isabs(cygpath_bin):
+            try:
+                NATIVE_CACHE[path] = subprocess.check_output([cygpath_bin, "-w", path]).decode("utf-8").strip() or path
+            except Exception:
+                NATIVE_CACHE[path] = path
+        else:
+            NATIVE_CACHE[path] = path
+    return NATIVE_CACHE[path]
+
+
+audit_dir = to_native(raw_audit_dir)
+audit_file = to_native(raw_audit_file)
+viewer_html = to_native(raw_viewer_html)
+audit_unc_root = unc_share_root(audit_dir)
+audit_real = os.path.realpath(audit_dir)
+audit_prefix_exact = audit_real if audit_real.endswith(os.sep) else audit_real + os.sep
+bound = {"port": base_port}
+
+
+def is_foreign_unc(path):
+    if os.name != "nt" or not path:
+        return False
+    share = unc_share_root(path)
+    return bool(share) and share != audit_unc_root
 
 
 def read_bytes(path, max_bytes=0, from_tail=False):
@@ -453,25 +547,52 @@ def read_bytes(path, max_bytes=0, from_tail=False):
         return fh.read(take), take < size
 
 
-def to_native(path):
-    # Git Bash / Cygwin record POSIX paths (/tmp/..., /c/...) that native Windows Python cannot open.
-    if os.name != "nt" or not path.startswith("/"):
-        return path
-    if path not in NATIVE_CACHE:
+def same_audit_dir(other):
+    if not other:
+        return False
+    raw = str(other)
+    if is_foreign_unc(raw):
+        return False
+    native = to_native(raw)
+    if is_foreign_unc(native):
+        return False
+    other_real = os.path.realpath(native)
+    if other_real == audit_real:
+        return True
+    try:
+        return os.path.isdir(audit_real) and os.path.isdir(other_real) and os.path.samefile(other_real, audit_real)
+    except OSError:
+        return False
+
+
+def is_within_audit_dir(real_path):
+    if real_path.startswith(audit_prefix_exact):
+        return True
+    if not os.path.isdir(audit_real):
+        return False
+    cur = os.path.dirname(real_path)
+    while True:
         try:
-            NATIVE_CACHE[path] = subprocess.check_output(["cygpath", "-w", path]).decode("utf-8").strip() or path
-        except Exception:
-            NATIVE_CACHE[path] = path
-    return NATIVE_CACHE[path]
+            if os.path.samefile(cur, audit_real):
+                return True
+        except OSError:
+            return False
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
 
 
 def read_snapshot(path, max_bytes, from_tail=False):
     res = {"text": "", "truncated": False, "exists": False}
-    if not path:
+    if not path or is_foreign_unc(path):
         return res
-    real = os.path.realpath(to_native(path))
+    native = to_native(path)
+    if is_foreign_unc(native):
+        return res
+    real = os.path.realpath(native)
     # Only serve files that resolve inside the audit directory (symlinks are resolved first).
-    if not real.startswith(audit_real.rstrip(os.sep) + os.sep) or not os.path.isfile(real):
+    if not is_within_audit_dir(real) or not os.path.isfile(real):
         return res
     data, truncated = read_bytes(real, max_bytes, from_tail)
     text = data.decode("utf-8", "replace")
@@ -488,7 +609,10 @@ def find_record(run_id):
         return None
     found = None
     data, _ = read_bytes(audit_file)
-    for line in data.decode("utf-8", "replace").split("\n"):
+    text = data.decode("utf-8", "replace")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    for line in text.split("\n"):
         if run_id not in line:
             continue
         try:
@@ -502,6 +626,68 @@ def find_record(run_id):
 
 def valid_run_id(value):
     return bool(value) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", value) is not None
+
+
+def probe_existing(port):
+    conn = None
+    deadline = time.monotonic() + 0.5
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=0.4)
+        conn.request("GET", "/api/meta", headers={"Host": "127.0.0.1:%d" % port, "Connection": "close"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return False
+        chunks = []
+        total = 0
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if conn.sock is not None:
+                conn.sock.settimeout(remaining)
+            chunk = resp.read(8192)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > 65536:
+                return False
+            chunks.append(chunk)
+        data = json.loads(b"".join(chunks).decode("utf-8", "replace"))
+        return isinstance(data, dict) and data.get("api_version") == 1 and same_audit_dir(data.get("audit_dir"))
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def open_browser(target_url, detached_only=False):
+    # Avoid console browsers (lynx/w3m) or X11 browser popups over SSH.
+    if no_open == "1" or os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
+        return
+    has_gui = sys.platform in ("darwin", "win32") or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if not has_gui:
+        return
+    try:
+        if sys.platform == "win32":
+            os.startfile(target_url)
+            return
+        if sys.platform == "darwin" and os.path.isfile("/usr/bin/open"):
+            subprocess.Popen(["/usr/bin/open", target_url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            return
+        xdg = shutil.which("xdg-open") if not os.environ.get("BROWSER") else None
+        if xdg:
+            subprocess.Popen([xdg, target_url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            return
+        if not detached_only:
+            webbrowser.open(target_url)
+        else:
+            subprocess.Popen([sys.executable, "-c", "import sys,webbrowser; webbrowser.open(sys.argv[1])", target_url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception:
+        sys.stderr.write("warning: unable to open a browser automatically; visit %s\n" % target_url)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -534,9 +720,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._send(code, "application/json; charset=utf-8", json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
     def _host_ok(self):
-        # DNS-rebinding guard: only accept loopback Host headers for this exact port.
-        host = (self.headers.get("Host") or "").strip().lower()
-        if host in ("127.0.0.1:%d" % bound["port"], "localhost:%d" % bound["port"]):
+        # DNS-rebinding guard: require a single loopback Host header for this exact port.
+        hosts = self.headers.get_all("Host") or []
+        if len(hosts) != 1:
+            self._json(403, {"error": "forbidden host"})
+            return False
+        host = hosts[0].strip().lower()
+        port = bound["port"]
+        allowed = {"127.0.0.1:%d" % port, "localhost:%d" % port}
+        if port == 80:
+            allowed.update(("127.0.0.1", "localhost"))
+        if host in allowed:
             return True
         self._json(403, {"error": "forbidden host"})
         return False
@@ -566,6 +760,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "exists": exists,
                 "ledger_bytes": os.path.getsize(audit_file) if exists else 0,
                 "server": "audit_codex.sh",
+                "runtime": "python3",
                 "api_version": 1,
             })
         elif path == "/api/ledger":
@@ -595,8 +790,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
-    allow_reuse_address = False
+    # Allow rebinding TIME_WAIT sockets on Unix; keep False on Windows to prevent port hijacking.
+    allow_reuse_address = (os.name != "nt")
 
+
+BUSY_ERRNOS = {
+    errno.EADDRINUSE,
+    errno.EACCES,
+    getattr(errno, "WSAEADDRINUSE", -1),
+    getattr(errno, "WSAEACCES", -1),
+}
 
 server = None
 attempts = 1 if port_explicit == "1" else 10
@@ -609,9 +812,22 @@ for offset in range(attempts):
         bound["port"] = candidate
         break
     except OSError as exc:
-        if exc.errno not in (errno.EADDRINUSE, errno.EACCES, getattr(errno, "WSAEADDRINUSE", -1)):
+        winerr = getattr(exc, "winerror", None)
+        if exc.errno not in BUSY_ERRNOS and winerr not in (10013, 10048):
             sys.stderr.write("error: unable to listen on 127.0.0.1:%d: %s\n" % (candidate, exc))
             sys.exit(1)
+        if port_explicit != "1" and probe_existing(candidate):
+            url = "http://127.0.0.1:%d/" % candidate
+            print("Codex audit dashboard already running: " + url)
+            sys.stdout.flush()
+            open_browser(url, detached_only=True)
+            sys.exit(0)
+if server is None and port_explicit != "1":
+    try:
+        server = Server(("127.0.0.1", 0), Handler)
+        bound["port"] = server.server_address[1]
+    except OSError:
+        server = None
 if server is None:
     sys.stderr.write("error: unable to listen on 127.0.0.1:%d (port busy? pass --port <N>)\n" % base_port)
     sys.exit(1)
@@ -621,20 +837,395 @@ print("Codex audit dashboard: " + url)
 print("Audit ledger         : " + audit_file + ("" if os.path.isfile(audit_file) else " (not created yet)"))
 print("Read-only, bound to 127.0.0.1 only. Press Ctrl+C to stop.")
 sys.stdout.flush()
-# Avoid webbrowser's console-browser fallback (lynx/w3m) hijacking a headless terminal.
-has_gui = sys.platform in ("darwin", "win32") or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-if no_open != "1" and has_gui:
-    try:
-        webbrowser.open(url)
-    except Exception:
-        sys.stderr.write("warning: unable to open a browser automatically; visit %s\n" % url)
+# Launch the browser asynchronously so a blocking opener can never stall serve_forever().
+open_timer = threading.Timer(0.1, open_browser, args=(url,))
+open_timer.daemon = True
+open_timer.start()
 try:
     server.serve_forever(poll_interval=0.25)
 except KeyboardInterrupt:
     pass
 finally:
+    open_timer.cancel()
     server.server_close()
 PY
+  fi
+
+  # Fallback when python3 is absent (or only an uninstalled macOS/Windows stub): zero-dep Node.js server.
+  exec "$NODE_BIN" - "$AUDIT_DIR" "$AUDIT_FILE" "$VIEWER_HTML" "$SERVE_PORT" "$SERVE_PORT_EXPLICIT" "$NO_OPEN" "$CYGPATH_BIN" <<'JS'
+'use strict';
+const cp = require('child_process');
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+
+const [rawAuditDir, rawAuditFile, rawViewerHtml, basePortRaw, portExplicit, noOpen, cygpathBin] = process.argv.slice(2);
+const basePort = Number(basePortRaw);
+const SNAPSHOT_MAX = 2097152;
+const LOG_TAIL_MAX = 262144;
+const CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; " +
+  "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const nativeCache = Object.create(null);
+
+function uncShareRoot(p) {
+  if (process.platform !== 'win32' || !p) return '';
+  const norm = String(p).replace(/\//g, '\\');
+  const low = norm.toLowerCase();
+  let rest = '';
+  if (low.startsWith('\\\\?\\unc\\') || low.startsWith('\\\\.\\unc\\')) rest = norm.slice(8);
+  else if (norm.startsWith('\\\\') && !low.startsWith('\\\\?\\') && !low.startsWith('\\\\.\\')) rest = norm.slice(2);
+  else return '';
+  const parts = rest.split('\\').filter(Boolean);
+  if (parts.length < 2) return '\\\\' + rest.toLowerCase();
+  return '\\\\' + parts[0].toLowerCase() + '\\' + parts[1].toLowerCase();
+}
+
+function toNative(p) {
+  if (process.platform !== 'win32' || !p.startsWith('/') || p.startsWith('//')) return p;
+  if (!(p in nativeCache)) {
+    if (cygpathBin && path.isAbsolute(cygpathBin)) {
+      try {
+        nativeCache[p] = cp.execFileSync(cygpathBin, ['-w', p], { encoding: 'utf8' }).trim() || p;
+      } catch (_) {
+        nativeCache[p] = p;
+      }
+    } else {
+      nativeCache[p] = p;
+    }
+  }
+  return nativeCache[p];
+}
+
+function realOrAbs(p) {
+  try { return fs.realpathSync(p); } catch (_) { return path.resolve(p); }
+}
+
+function sameFile(a, b) {
+  try {
+    const sa = fs.statSync(a, { bigint: true });
+    const sb = fs.statSync(b, { bigint: true });
+    return sa.ino !== 0n && sa.dev === sb.dev && sa.ino === sb.ino;
+  } catch (_) {
+    return false;
+  }
+}
+
+const auditDir = toNative(rawAuditDir);
+const auditFile = toNative(rawAuditFile);
+const viewerHtml = toNative(rawViewerHtml);
+const auditUncRoot = uncShareRoot(auditDir);
+const auditReal = realOrAbs(auditDir);
+const auditPrefixExact = auditReal.endsWith(path.sep) ? auditReal : auditReal + path.sep;
+let boundPort = basePort;
+
+function isForeignUnc(p) {
+  if (process.platform !== 'win32' || !p) return false;
+  const share = uncShareRoot(p);
+  return Boolean(share) && share !== auditUncRoot;
+}
+
+function isFile(p) {
+  try { return fs.statSync(p).isFile(); } catch (_) { return false; }
+}
+
+function isDir(p) {
+  try { return fs.statSync(p).isDirectory(); } catch (_) { return false; }
+}
+
+function sameAuditDir(other) {
+  if (!other) return false;
+  const raw = String(other);
+  if (isForeignUnc(raw)) return false;
+  const native = toNative(raw);
+  if (isForeignUnc(native)) return false;
+  const otherReal = realOrAbs(native);
+  if (otherReal === auditReal) return true;
+  return isDir(auditReal) && isDir(otherReal) && sameFile(otherReal, auditReal);
+}
+
+function isWithinAuditDir(realPath) {
+  if (realPath.startsWith(auditPrefixExact)) return true;
+  if (!isDir(auditReal)) return false;
+  let cur = path.dirname(realPath);
+  while (true) {
+    if (sameFile(cur, auditReal)) return true;
+    const parent = path.dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
+function readBytes(filePath, maxBytes, fromTail) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const size = fs.fstatSync(fd).size;
+    const take = (maxBytes > 0 && size > maxBytes) ? maxBytes : size;
+    const offset = (fromTail && take < size) ? (size - take) : 0;
+    const buf = Buffer.allocUnsafe(take);
+    let read = 0;
+    while (read < take) {
+      const n = fs.readSync(fd, buf, read, take - read, offset + read);
+      if (n <= 0) break;
+      read += n;
+    }
+    return { buf: read < take ? buf.subarray(0, read) : buf, truncated: take < size };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function readSnapshot(rawPath, maxBytes, fromTail) {
+  const res = { text: '', truncated: false, exists: false };
+  if (!rawPath || isForeignUnc(rawPath)) return res;
+  const native = toNative(rawPath);
+  if (isForeignUnc(native)) return res;
+  let real;
+  try { real = fs.realpathSync(native); } catch (_) { return res; }
+  if (!isWithinAuditDir(real) || !isFile(real)) return res;
+  const data = readBytes(real, maxBytes, fromTail);
+  let text = data.buf.toString('utf8');
+  if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+  if (fromTail && data.truncated) {
+    const nl = text.indexOf('\n');
+    if (nl >= 0) text = text.slice(nl + 1);
+  }
+  return { text, truncated: data.truncated, exists: true };
+}
+
+function findRecord(runId) {
+  if (!isFile(auditFile)) return null;
+  let found = null;
+  let rawText = readBytes(auditFile, 0, false).buf.toString('utf8');
+  if (rawText.charCodeAt(0) === 0xFEFF) rawText = rawText.slice(1);
+  const lines = rawText.split('\n');
+  for (const line of lines) {
+    if (!line.includes(runId)) continue;
+    let rec;
+    try { rec = JSON.parse(line); } catch (_) { continue; }
+    if (rec && typeof rec === 'object' && !Array.isArray(rec) && rec.run_id === runId) found = rec;
+  }
+  return found;
+}
+
+function send(res, code, ctype, body, headOnly, csp) {
+  const buf = body || Buffer.alloc(0);
+  const headers = {
+    'Content-Length': String(buf.length),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Connection': 'close',
+  };
+  if (ctype) headers['Content-Type'] = ctype;
+  if (code === 405) headers['Allow'] = 'GET, HEAD';
+  if (csp) headers['Content-Security-Policy'] = csp;
+  res.writeHead(code, headers);
+  if (!headOnly && buf.length > 0) res.end(buf);
+  else res.end();
+}
+
+function sendJson(res, code, obj, headOnly) {
+  send(res, code, 'application/json; charset=utf-8', Buffer.from(JSON.stringify(obj), 'utf8'), headOnly);
+}
+
+function hostOk(req, res) {
+  const hosts = [];
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    if (req.rawHeaders[i].toLowerCase() === 'host') hosts.push(req.rawHeaders[i + 1].trim().toLowerCase());
+  }
+  const ok = hosts.length === 1 && (
+    hosts[0] === `127.0.0.1:${boundPort}` ||
+    hosts[0] === `localhost:${boundPort}` ||
+    (boundPort === 80 && (hosts[0] === '127.0.0.1' || hosts[0] === 'localhost'))
+  );
+  if (!ok) sendJson(res, 403, { error: 'forbidden host' }, req.method === 'HEAD');
+  return ok;
+}
+
+function handleRequest(req, res) {
+  if (!hostOk(req, res)) return;
+  const headOnly = req.method === 'HEAD';
+  if (req.method !== 'GET' && !headOnly) {
+    sendJson(res, 405, { error: 'method not allowed' }, false);
+    return;
+  }
+  let parsed;
+  try { parsed = new URL(req.url || '/', 'http://127.0.0.1'); } catch (_) {
+    send(res, 400, 'text/plain; charset=utf-8', Buffer.from('bad request'), headOnly);
+    return;
+  }
+  const p = parsed.pathname;
+  if (p === '/' || p === '/index.html') {
+    send(res, 200, 'text/html; charset=utf-8', readBytes(viewerHtml, 0, false).buf, headOnly, CSP);
+  } else if (p === '/api/meta') {
+    const exists = isFile(auditFile);
+    sendJson(res, 200, {
+      audit_dir: auditDir,
+      ledger_file: auditFile,
+      exists,
+      ledger_bytes: exists ? fs.statSync(auditFile).size : 0,
+      server: 'audit_codex.sh',
+      runtime: 'node',
+      api_version: 1,
+    }, headOnly);
+  } else if (p === '/api/ledger') {
+    const body = isFile(auditFile) ? readBytes(auditFile, 0, false).buf : Buffer.alloc(0);
+    send(res, 200, 'application/x-ndjson; charset=utf-8', body, headOnly);
+  } else if (p === '/api/run') {
+    const runId = parsed.searchParams.get('id') || '';
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(runId)) {
+      sendJson(res, 400, { error: 'invalid run id' }, headOnly);
+      return;
+    }
+    const rec = findRecord(runId);
+    if (!rec) {
+      sendJson(res, 404, { error: `no audit record matched run_id '${runId}'` }, headOnly);
+      return;
+    }
+    sendJson(res, 200, {
+      run_id: runId,
+      max_bytes: SNAPSHOT_MAX,
+      prompt: readSnapshot(String(rec.prompt_file || ''), SNAPSHOT_MAX, false),
+      output: readSnapshot(String(rec.out_file || ''), SNAPSHOT_MAX, false),
+      log: readSnapshot(String(rec.log_file || ''), LOG_TAIL_MAX, true),
+    }, headOnly);
+  } else if (p === '/favicon.ico') {
+    send(res, 204, '', null, headOnly);
+  } else {
+    sendJson(res, 404, { error: 'not found' }, headOnly);
+  }
+}
+
+function probeExisting(port) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let gotResponse = false;
+    let req = null;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      if (req) { try { req.destroy(); } catch (_) {} }
+      resolve(ok);
+    };
+    const deadlineTimer = setTimeout(() => finish(false), 500);
+    req = http.request({
+      host: '127.0.0.1',
+      port,
+      path: '/api/meta',
+      method: 'GET',
+      headers: { Host: `127.0.0.1:${port}`, Connection: 'close' },
+      timeout: 400,
+    }, (res) => {
+      gotResponse = true;
+      if (res.statusCode !== 200) { res.resume(); finish(false); return; }
+      const chunks = [];
+      let total = 0;
+      res.on('data', (c) => {
+        total += c.length;
+        if (total > 65536) { finish(false); return; }
+        chunks.push(c);
+      });
+      res.on('aborted', () => finish(false));
+      res.on('error', () => finish(false));
+      res.on('close', () => { if (!res.complete) finish(false); });
+      res.on('end', () => {
+        if (!res.complete) { finish(false); return; }
+        try {
+          const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          finish(Boolean(data && typeof data === 'object' && data.api_version === 1 && sameAuditDir(data.audit_dir)));
+        } catch (_) { finish(false); }
+      });
+    });
+    req.on('timeout', () => finish(false));
+    req.on('error', () => finish(false));
+    req.on('close', () => { if (!gotResponse) finish(false); });
+    req.end();
+  });
+}
+
+function openBrowser(targetUrl) {
+  if (noOpen === '1' || process.env.SSH_CONNECTION || process.env.SSH_TTY) return;
+  const hasGui = process.platform === 'darwin' || process.platform === 'win32' || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+  if (!hasGui) return;
+  try {
+    let cmd, args;
+    if (process.platform === 'darwin') { cmd = '/usr/bin/open'; args = [targetUrl]; }
+    else if (process.platform === 'win32') {
+      cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+      args = ['/d', '/c', 'start', '', targetUrl];
+    } else { cmd = 'xdg-open'; args = [targetUrl]; }
+    const child = cp.spawn(cmd, args, { detached: true, stdio: 'ignore' });
+    child.on('error', () => process.stderr.write(`warning: unable to open a browser automatically; visit ${targetUrl}\n`));
+    child.unref();
+  } catch (_) {
+    process.stderr.write(`warning: unable to open a browser automatically; visit ${targetUrl}\n`);
+  }
+}
+
+function tryListen(port) {
+  return new Promise((resolve, reject) => {
+    const srv = http.createServer((req, res) => {
+      try {
+        handleRequest(req, res);
+      } catch (err) {
+        process.stderr.write(`warning: request failed: ${err && err.message ? err.message : err}\n`);
+        if (!res.headersSent) sendJson(res, 500, { error: 'internal error' }, false);
+        else res.destroy();
+      }
+    });
+    srv.once('error', (err) => reject(err));
+    srv.once('listening', () => resolve(srv));
+    srv.listen({ host: '127.0.0.1', port, exclusive: true });
+  });
+}
+
+(async () => {
+  let server = null;
+  const attempts = portExplicit === '1' ? 1 : 10;
+  for (let offset = 0; offset < attempts; offset++) {
+    const candidate = basePort + offset;
+    if (candidate > 65535) break;
+    try {
+      server = await tryListen(candidate);
+      boundPort = candidate;
+      break;
+    } catch (err) {
+      if (err.code !== 'EADDRINUSE' && err.code !== 'EACCES') {
+        process.stderr.write(`error: unable to listen on 127.0.0.1:${candidate}: ${err.message}\n`);
+        process.exit(1);
+      }
+      if (portExplicit !== '1' && await probeExisting(candidate)) {
+        const existingUrl = `http://127.0.0.1:${candidate}/`;
+        process.stdout.write(`Codex audit dashboard already running: ${existingUrl}\n`);
+        openBrowser(existingUrl);
+        process.exit(0);
+      }
+    }
+  }
+  if (!server && portExplicit !== '1') {
+    try {
+      server = await tryListen(0);
+      boundPort = server.address().port;
+    } catch (_) {
+      server = null;
+    }
+  }
+  if (!server) {
+    process.stderr.write(`error: unable to listen on 127.0.0.1:${basePort} (port busy? pass --port <N>)\n`);
+    process.exit(1);
+  }
+  const url = `http://127.0.0.1:${boundPort}/`;
+  process.stdout.write(`Codex audit dashboard: ${url}\n`);
+  process.stdout.write(`Audit ledger         : ${auditFile}${isFile(auditFile) ? '' : ' (not created yet)'}\n`);
+  process.stdout.write('Read-only, bound to 127.0.0.1 only. Press Ctrl+C to stop.\n');
+  openBrowser(url);
+  const shutdown = () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 250).unref(); };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+})();
+JS
 fi
 
 # Handle --prune directly.

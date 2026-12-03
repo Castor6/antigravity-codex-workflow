@@ -580,6 +580,11 @@ exit 0
   $escapeRec = '{"schema_version":1,"run_id":"20261202T150000Z_escape01","started_at":"2026-12-02T15:00:00Z","finished_at":"2026-12-02T15:00:01Z","duration_ms":100,"caller":"manual","mode":"exec","scene":"plan","status":"ok","exit_code":0,"tokens_used":1,"prompt_preview":"escape","run_dir":"","prompt_file":' + ($secretFile | ConvertTo-Json) + ',"out_file":"","log_file":""}'
   [System.IO.File]::AppendAllText((Join-Path $AuditDir 'audit.jsonl'), ($escapeRec + "`n"), $utf8NoBom)
 
+  $p1Win = Join-Path $runDir1 'prompt.txt'
+  $p1Posix = if ($p1Win -match '^([A-Za-z]):\\(.*)$') { '/' + $Matches[1].ToLowerInvariant() + '/' + $Matches[2].Replace('\', '/') } else { $p1Win }
+  $msysRec = '{"schema_version":1,"run_id":"20261202T150001Z_msys0001","started_at":"2026-12-02T15:00:01Z","finished_at":"2026-12-02T15:00:02Z","duration_ms":100,"caller":"manual","mode":"exec","scene":"plan","status":"ok","exit_code":0,"tokens_used":1,"prompt_preview":"msys","run_dir":"","prompt_file":' + ($p1Posix | ConvertTo-Json) + ',"out_file":"","log_file":""}'
+  [System.IO.File]::AppendAllText((Join-Path $AuditDir 'audit.jsonl'), ($msysRec + "`n"), $utf8NoBom)
+
   $probe = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
   $probe.Start()
   $servePort = ([System.Net.IPEndPoint]$probe.LocalEndpoint).Port
@@ -600,14 +605,15 @@ exit 0
   $serveErrTask = $serveProc.StandardError.ReadToEndAsync()
 
   function Invoke-RawHttp {
-    param([int]$Port, [string]$Path, [string]$Method = 'GET', [string]$HostHeader = '')
+    param([int]$Port, [string]$Path, [string]$Method = 'GET', [string]$HostHeader = '', [string]$ExtraHostHeader = '')
     if (-not $HostHeader) { $HostHeader = "127.0.0.1:$Port" }
     $client = New-Object System.Net.Sockets.TcpClient
     try {
       $client.Connect('127.0.0.1', $Port)
       $client.ReceiveTimeout = 10000
       $ns = $client.GetStream()
-      $reqBytes = [System.Text.Encoding]::ASCII.GetBytes("$Method $Path HTTP/1.1`r`nHost: $HostHeader`r`nConnection: close`r`n`r`n")
+      $extraLine = if ($ExtraHostHeader) { "Host: $ExtraHostHeader`r`n" } else { '' }
+      $reqBytes = [System.Text.Encoding]::ASCII.GetBytes("$Method $Path HTTP/1.1`r`nHost: $HostHeader`r`n${extraLine}Connection: close`r`n`r`n")
       $ns.Write($reqBytes, 0, $reqBytes.Length)
       $ms = New-Object System.IO.MemoryStream
       $ns.CopyTo($ms)
@@ -638,12 +644,14 @@ exit 0
       $root = Invoke-RawHttp -Port $servePort -Path '/'
       Assert-Eq "$($root.Status)" '200' '--serve GET / returns 200'
       Assert-Contains $root.Body 'Codex Worker Audit' '--serve GET / returns the dashboard page'
+      Assert-Contains $root.Body 'retryBtn' '--serve dashboard keeps retry button on http load error'
       Assert-Contains $root.Head "Content-Security-Policy: default-src 'none'" '--serve dashboard sends a restrictive CSP'
 
       $meta = Invoke-RawHttp -Port $servePort -Path '/api/meta'
       $metaObj = $meta.Body | ConvertFrom-Json
       Assert-Eq "$($metaObj.exists)" 'True' '--serve /api/meta reports ledger exists'
       Assert-Eq "$($metaObj.server)" 'audit_codex.ps1' '--serve /api/meta identifies the server'
+      Assert-Eq "$($metaObj.runtime)" 'powershell' '--serve /api/meta reports powershell runtime'
 
       $ledger = Invoke-RawHttp -Port $servePort -Path '/api/ledger'
       Assert-Contains $ledger.Head 'application/x-ndjson' '--serve /api/ledger is NDJSON'
@@ -662,9 +670,18 @@ exit 0
       Assert-Eq "$($escape.Status)" '200' '--serve /api/run answers for a record pointing outside the audit dir'
       Assert-NotContains $escape.Body 'TOP_SECRET_MARKER' '--serve never reads snapshot files outside the audit dir'
 
+      $msys = Invoke-RawHttp -Port $servePort -Path '/api/run?id=20261202T150001Z_msys0001'
+      Assert-Eq "$($msys.Status)" '200' '--serve /api/run reads Git Bash /c/... prompt paths'
+      Assert-Contains $msys.Body 'DEEP_PROMPT_TOKEN_ALPHA' '--serve /api/run resolves Git Bash drive paths inside audit dir'
+
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/run?id=..%2F..%2Fsecret').Status)" '400' '--serve rejects malformed run ids'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/run?id=nonexistent-run').Status)" '404' '--serve returns 404 for unknown run ids'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "evil.example:$servePort").Status)" '403' '--serve rejects foreign Host headers (DNS rebinding guard)'
+      Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "127.0.0.1:$servePort" -ExtraHostHeader "evil.example:$servePort").Status)" '403' '--serve rejects duplicate Host headers'
+      Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "127.0.0.1:$servePort" -ExtraHostHeader "127.0.0.1:$servePort").Status)" '403' '--serve rejects two identical Host headers'
+      $headBad = Invoke-RawHttp -Port $servePort -Path '/api/meta' -Method 'HEAD' -HostHeader "evil.example:$servePort"
+      Assert-Eq "$($headBad.Status)" '403' '--serve HEAD rejects foreign Host headers'
+      Assert-Eq "$($headBad.Body)" '' '--serve HEAD 403 sends an empty body'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -Method 'POST').Status)" '405' '--serve rejects non-GET methods'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/nope').Status)" '404' '--serve returns 404 for unknown paths'
 
@@ -680,6 +697,69 @@ exit 0
     $serveProc.Dispose()
   }
   Assert-Contains $serveOut "Codex audit dashboard: http://127.0.0.1:$servePort/" '--serve prints the dashboard URL'
+
+  # Single-instance reuse on default port 47815 (only when 47815 is currently unused).
+  $defaultPortFree = $false
+  $dpProbe = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 47815)
+  try {
+    $dpProbe.ExclusiveAddressUse = $true
+    $dpProbe.Start()
+    $defaultPortFree = $true
+  } catch {
+  } finally {
+    try { $dpProbe.Stop() } catch {}
+  }
+  if ($defaultPortFree) {
+    $rpsi = New-Object System.Diagnostics.ProcessStartInfo
+    $rpsi.FileName = $PsExe
+    $rpsi.WorkingDirectory = $TmpRoot
+    $rpsi.UseShellExecute = $false
+    $rpsi.CreateNoWindow = $true
+    $rpsi.RedirectStandardOutput = $true
+    $rpsi.RedirectStandardError = $true
+    $rpsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+    $rpsi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_DIR')
+    $rpsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Auditor, '--dir', $AuditDir, '--serve', '--no-open') | ForEach-Object { Quote-Arg $_ }) -join ' '
+    $reuseProc = [System.Diagnostics.Process]::Start($rpsi)
+    $reuseOutTask = $reuseProc.StandardOutput.ReadToEndAsync()
+    $reuseErrTask = $reuseProc.StandardError.ReadToEndAsync()
+    try {
+      $reuseReady = $false
+      for ($w = 0; $w -lt 80 -and -not $reuseReady; $w++) {
+        try {
+          if ((Invoke-RawHttp -Port 47815 -Path '/api/meta').Status -eq 200) { $reuseReady = $true }
+        } catch {
+          Start-Sleep -Milliseconds 150
+        }
+      }
+      Assert-Eq "$reuseReady" 'True' '--serve starts on default port 47815 when free'
+      if ($reuseReady) {
+        $secondProc = [System.Diagnostics.Process]::Start($rpsi)
+        $secondOutTask = $secondProc.StandardOutput.ReadToEndAsync()
+        $secondErrTask = $secondProc.StandardError.ReadToEndAsync()
+        try {
+          $exited = $secondProc.WaitForExit(8000)
+          if (-not $exited) { $secondProc.Kill(); $secondProc.WaitForExit() }
+          $secondOut = $secondOutTask.GetAwaiter().GetResult()
+          [void]$secondErrTask.GetAwaiter().GetResult()
+          Assert-Eq "$exited" 'True' '--serve second invocation exits promptly instead of hanging'
+          if ($exited) {
+            Assert-Eq "$($secondProc.ExitCode)" '0' '--serve reuses an existing instance for the same audit dir'
+            Assert-Contains $secondOut 'already running: http://127.0.0.1:47815/' '--serve reports existing dashboard URL'
+          }
+        } finally {
+          if (-not $secondProc.HasExited) { $secondProc.Kill(); $secondProc.WaitForExit() }
+          $secondProc.Dispose()
+        }
+      }
+    } finally {
+      if (-not $reuseProc.HasExited) { $reuseProc.Kill() }
+      $reuseProc.WaitForExit()
+      [void]$reuseOutTask.GetAwaiter().GetResult()
+      [void]$reuseErrTask.GetAwaiter().GetResult()
+      $reuseProc.Dispose()
+    }
+  }
 
   Write-Output "Passed: $($script:Pass), Failed: $($script:Fail)"
   if ($script:Fail -gt 0) { exit 1 }

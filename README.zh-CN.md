@@ -267,17 +267,19 @@ skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 
 ### 可视化面板（`--serve`）
 
-想在浏览器里看？启动本地面板：
+想在浏览器里看？启动本地面板（如果是从本地克隆仓库运行，把前缀换成 `skills/codex-worker/scripts/` 即可）：
 
 ```bash
-skills/codex-worker/scripts/audit_codex.sh --serve          # macOS / Linux（需要 python3）
+# macOS / Linux（优先用 python3，未安装时自动回退到 node）
+~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh --serve
 ```
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File skills\codex-worker\scripts\audit_codex.ps1 --serve   # Windows（零依赖）
+# Windows（零外部依赖）
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\skills\codex-worker\scripts\audit_codex.ps1" --serve
 ```
 
-启动后会自动打开 `http://127.0.0.1:47815/`（`--port <N>` 换端口，`--no-open` 不自动开浏览器），面板包含：
+启动后会自动打开 `http://127.0.0.1:47815/`（默认端口段遇到同一审计目录的已有面板时自动复用；`--port <N>` 指定端口，`--no-open` 不自动开浏览器），面板包含：
 
 - **指标卡片**：调用次数、成功率、按 session 去重的 Token、总/平均耗时、Codex 会话与续跑数、旗舰 L3 次数、Antigravity 与手动调用占比。
 - **趋势图**：每日调用次数（按状态堆叠），可切换为每日去重 Token。
