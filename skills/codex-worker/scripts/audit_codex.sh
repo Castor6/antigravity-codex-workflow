@@ -21,6 +21,9 @@ GREP_FILTER=""
 JSON_OUT=0
 DRY_RUN=0
 AUDIT_DIR_CLI=""
+SERVE_PORT=47815
+SERVE_PORT_EXPLICIT=0
+NO_OPEN=0
 
 usage() {
   cat <<'EOF'
@@ -36,6 +39,13 @@ Actions (default: --recent 20):
                             (supports unique run_id prefix match)
   --prune                   Delete run snapshot directories under runs/ older than --days
                             (preserves audit.jsonl; requires --days N > 0 or config retention_days > 0)
+  --serve                   Start the local read-only web dashboard on http://127.0.0.1
+                            (requires python3; press Ctrl+C to stop)
+
+Serve options:
+  --port <N>                Port for --serve (default: 47815; auto-advances up to 10 ports
+                            when the default is busy and --port is not given)
+  --no-open                 Do not open the dashboard in the default browser
 
 Filters (combine with --recent or --stats):
   --repo [path]             Filter by repository or directory (default: current directory)
@@ -269,6 +279,20 @@ while [[ $# -gt 0 ]]; do
       set_action "prune"
       shift
       ;;
+    --serve)
+      set_action "serve"
+      shift
+      ;;
+    --port)
+      SERVE_PORT="$(validate_positive_int "${2:?missing value for --port}" "--port")"
+      if [[ "$SERVE_PORT" -gt 65535 ]]; then
+        echo "error: --port must be between 1 and 65535 (got '$2')" >&2
+        exit 2
+      fi
+      SERVE_PORT_EXPLICIT=1
+      shift 2
+      ;;
+    --no-open) NO_OPEN=1; shift ;;
     --repo)
       shift
       if [[ $# -gt 0 && "$1" != -* ]]; then
@@ -375,6 +399,242 @@ if [[ -n "$REPO_FILTER" ]]; then
       exit 1
     fi
   fi
+fi
+
+# Handle --serve: local read-only dashboard (python3 stdlib HTTP server bound to 127.0.0.1).
+if [[ "$ACTION" == "serve" ]]; then
+  SCRIPT_DIR="$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+  VIEWER_HTML="$SCRIPT_DIR/audit_viewer.html"
+  if [[ ! -f "$VIEWER_HTML" ]]; then
+    echo "error: dashboard page not found next to this script: $VIEWER_HTML" >&2
+    exit 1
+  fi
+  PYTHON_BIN=""
+  if command -v python3 >/dev/null 2>&1; then
+    PYTHON_BIN="python3"
+  elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+    PYTHON_BIN="python"
+  fi
+  if [[ -z "$PYTHON_BIN" ]]; then
+    echo "error: --serve requires python3 on PATH (all other audit_codex actions stay zero-dependency)" >&2
+    exit 1
+  fi
+
+  # Feed the server source over stdin (avoids argv quoting limits in python launchers/shims).
+  exec "$PYTHON_BIN" - "$AUDIT_DIR" "$AUDIT_FILE" "$VIEWER_HTML" "$SERVE_PORT" "$SERVE_PORT_EXPLICIT" "$NO_OPEN" <<'PY'
+import errno
+import http.server
+import json
+import os
+import re
+import socketserver
+import subprocess
+import sys
+import urllib.parse
+import webbrowser
+
+audit_dir, audit_file, viewer_html, base_port, port_explicit, no_open = sys.argv[1:7]
+base_port = int(base_port)
+SNAPSHOT_MAX = 2097152
+LOG_TAIL_MAX = 262144
+CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; "
+       "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+audit_real = os.path.realpath(audit_dir)
+bound = {"port": base_port}
+NATIVE_CACHE = {}
+
+
+def read_bytes(path, max_bytes=0, from_tail=False):
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        take = max_bytes if (max_bytes > 0 and size > max_bytes) else size
+        fh.seek(size - take if from_tail else 0)
+        return fh.read(take), take < size
+
+
+def to_native(path):
+    # Git Bash / Cygwin record POSIX paths (/tmp/..., /c/...) that native Windows Python cannot open.
+    if os.name != "nt" or not path.startswith("/"):
+        return path
+    if path not in NATIVE_CACHE:
+        try:
+            NATIVE_CACHE[path] = subprocess.check_output(["cygpath", "-w", path]).decode("utf-8").strip() or path
+        except Exception:
+            NATIVE_CACHE[path] = path
+    return NATIVE_CACHE[path]
+
+
+def read_snapshot(path, max_bytes, from_tail=False):
+    res = {"text": "", "truncated": False, "exists": False}
+    if not path:
+        return res
+    real = os.path.realpath(to_native(path))
+    # Only serve files that resolve inside the audit directory (symlinks are resolved first).
+    if not real.startswith(audit_real.rstrip(os.sep) + os.sep) or not os.path.isfile(real):
+        return res
+    data, truncated = read_bytes(real, max_bytes, from_tail)
+    text = data.decode("utf-8", "replace")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    if from_tail and truncated and "\n" in text:
+        text = text.split("\n", 1)[1]
+    res.update(text=text, truncated=truncated, exists=True)
+    return res
+
+
+def find_record(run_id):
+    if not os.path.isfile(audit_file):
+        return None
+    found = None
+    data, _ = read_bytes(audit_file)
+    for line in data.decode("utf-8", "replace").split("\n"):
+        if run_id not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("run_id") == run_id:
+            found = rec
+    return found
+
+
+def valid_run_id(value):
+    return bool(value) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", value) is not None
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "codex-worker-audit"
+    sys_version = ""
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code, ctype, body, csp=None):
+        self.send_response(code)
+        if ctype:
+            self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if code == 405:
+            self.send_header("Allow", "GET, HEAD")
+        if csp:
+            self.send_header("Content-Security-Policy", csp)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command != "HEAD" and body:
+            self.wfile.write(body)
+
+    def _json(self, code, obj):
+        self._send(code, "application/json; charset=utf-8", json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def _host_ok(self):
+        # DNS-rebinding guard: only accept loopback Host headers for this exact port.
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host in ("127.0.0.1:%d" % bound["port"], "localhost:%d" % bound["port"]):
+            return True
+        self._json(403, {"error": "forbidden host"})
+        return False
+
+    def _not_allowed(self):
+        if self._host_ok():
+            self._json(405, {"error": "method not allowed"})
+
+    do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _not_allowed
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        if not self._host_ok():
+            return
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        if path in ("/", "/index.html"):
+            body, _ = read_bytes(viewer_html)
+            self._send(200, "text/html; charset=utf-8", body, CSP)
+        elif path == "/api/meta":
+            exists = os.path.isfile(audit_file)
+            self._json(200, {
+                "audit_dir": audit_dir,
+                "ledger_file": audit_file,
+                "exists": exists,
+                "ledger_bytes": os.path.getsize(audit_file) if exists else 0,
+                "server": "audit_codex.sh",
+                "api_version": 1,
+            })
+        elif path == "/api/ledger":
+            body = read_bytes(audit_file)[0] if os.path.isfile(audit_file) else b""
+            self._send(200, "application/x-ndjson; charset=utf-8", body)
+        elif path == "/api/run":
+            run_id = (urllib.parse.parse_qs(parsed.query).get("id") or [""])[0]
+            if not valid_run_id(run_id):
+                self._json(400, {"error": "invalid run id"})
+                return
+            rec = find_record(run_id)
+            if rec is None:
+                self._json(404, {"error": "no audit record matched run_id '%s'" % run_id})
+                return
+            self._json(200, {
+                "run_id": run_id,
+                "max_bytes": SNAPSHOT_MAX,
+                "prompt": read_snapshot(str(rec.get("prompt_file") or ""), SNAPSHOT_MAX),
+                "output": read_snapshot(str(rec.get("out_file") or ""), SNAPSHOT_MAX),
+                "log": read_snapshot(str(rec.get("log_file") or ""), LOG_TAIL_MAX, True),
+            })
+        elif path == "/favicon.ico":
+            self._send(204, "", b"")
+        else:
+            self._json(404, {"error": "not found"})
+
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False
+
+
+server = None
+attempts = 1 if port_explicit == "1" else 10
+for offset in range(attempts):
+    candidate = base_port + offset
+    if candidate > 65535:
+        break
+    try:
+        server = Server(("127.0.0.1", candidate), Handler)
+        bound["port"] = candidate
+        break
+    except OSError as exc:
+        if exc.errno not in (errno.EADDRINUSE, errno.EACCES, getattr(errno, "WSAEADDRINUSE", -1)):
+            sys.stderr.write("error: unable to listen on 127.0.0.1:%d: %s\n" % (candidate, exc))
+            sys.exit(1)
+if server is None:
+    sys.stderr.write("error: unable to listen on 127.0.0.1:%d (port busy? pass --port <N>)\n" % base_port)
+    sys.exit(1)
+
+url = "http://127.0.0.1:%d/" % bound["port"]
+print("Codex audit dashboard: " + url)
+print("Audit ledger         : " + audit_file + ("" if os.path.isfile(audit_file) else " (not created yet)"))
+print("Read-only, bound to 127.0.0.1 only. Press Ctrl+C to stop.")
+sys.stdout.flush()
+# Avoid webbrowser's console-browser fallback (lynx/w3m) hijacking a headless terminal.
+has_gui = sys.platform in ("darwin", "win32") or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+if no_open != "1" and has_gui:
+    try:
+        webbrowser.open(url)
+    except Exception:
+        sys.stderr.write("warning: unable to open a browser automatically; visit %s\n" % url)
+try:
+    server.serve_forever(poll_interval=0.25)
+except KeyboardInterrupt:
+    pass
+finally:
+    server.server_close()
+PY
 fi
 
 # Handle --prune directly.

@@ -265,6 +265,29 @@ skills/codex-worker/scripts/audit_codex.sh --show 20261202T143245Z
 skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 ```
 
+### Visual Dashboard (`--serve`)
+
+Prefer a browser? Start the local dashboard:
+
+```bash
+skills/codex-worker/scripts/audit_codex.sh --serve          # macOS / Linux (needs python3)
+```
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File skills\codex-worker\scripts\audit_codex.ps1 --serve   # Windows (zero dependencies)
+```
+
+It opens `http://127.0.0.1:47815/` (use `--port <N>` to change the port, `--no-open` to skip launching the browser) with:
+
+- **KPI cards**: run count, success rate, session-deduplicated tokens, total/average duration, Codex sessions & resumes, Frontier L3 count, and Antigravity vs. manual callers.
+- **Activity chart**: runs per day stacked by status, or deduplicated tokens per day.
+- **Breakdowns by scene / model / repo**: click any bar to filter.
+- **Filterable, sortable run table**: filter by time range, repo, scene, model, status, or caller, plus full-text search over run_id, prompt preview, session, conversation, and branch.
+- **Run detail drawer**: full metadata, a copyable `conversation://` link, rendered `output.md`, `prompt.txt`, and the `raw.log` tail for failed runs. Use `j`/`k` to step through runs and `Esc` to close.
+- Light/dark themes, English/Chinese UI, and optional 15s auto-refresh.
+
+The dashboard is **read-only and bound to `127.0.0.1` only**. It rejects foreign `Host` headers (DNS-rebinding guard), only serves snapshot files inside the audit directory, and sends no CORS headers. The page itself is a single self-contained file (`scripts/audit_viewer.html`, no CDN or build step). You can also open it directly and drop in an `audit.jsonl` for offline viewing.
+
 ---
 
 ## Repository Structure
@@ -288,7 +311,8 @@ antigravity-codex-workflow/
 │           ├── run_codex.sh
 │           ├── run_codex.ps1
 │           ├── audit_codex.sh
-│           └── audit_codex.ps1
+│           ├── audit_codex.ps1
+│           └── audit_viewer.html
 ├── tests/
 │   ├── install.test.sh
 │   ├── install.test.ps1

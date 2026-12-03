@@ -569,6 +569,118 @@ exit 0
   $wideOut = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $wideAudit, '--recent', '5')
   Assert-Contains $wideOut.Stdout 'antigravity-c... review.l2 very-long-m...' 'long repo/model values fit column width including ellipsis'
 
+  # 11. --serve local dashboard: routes, snapshot reads, and security guards
+  $badPort = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--serve', '--port', '70000')
+  Assert-Eq "$($badPort.ExitCode)" '2' '--serve rejects --port above 65535'
+  $conflict = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--serve', '--stats')
+  Assert-Eq "$($conflict.ExitCode)" '2' '--serve conflicts with --stats'
+
+  $secretFile = Join-Path $TmpRoot 'outside-secret.txt'
+  [System.IO.File]::WriteAllText($secretFile, "TOP_SECRET_MARKER`n", $utf8NoBom)
+  $escapeRec = '{"schema_version":1,"run_id":"20261202T150000Z_escape01","started_at":"2026-12-02T15:00:00Z","finished_at":"2026-12-02T15:00:01Z","duration_ms":100,"caller":"manual","mode":"exec","scene":"plan","status":"ok","exit_code":0,"tokens_used":1,"prompt_preview":"escape","run_dir":"","prompt_file":' + ($secretFile | ConvertTo-Json) + ',"out_file":"","log_file":""}'
+  [System.IO.File]::AppendAllText((Join-Path $AuditDir 'audit.jsonl'), ($escapeRec + "`n"), $utf8NoBom)
+
+  $probe = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+  $probe.Start()
+  $servePort = ([System.Net.IPEndPoint]$probe.LocalEndpoint).Port
+  $probe.Stop()
+
+  $spsi = New-Object System.Diagnostics.ProcessStartInfo
+  $spsi.FileName = $PsExe
+  $spsi.WorkingDirectory = $TmpRoot
+  $spsi.UseShellExecute = $false
+  $spsi.CreateNoWindow = $true
+  $spsi.RedirectStandardOutput = $true
+  $spsi.RedirectStandardError = $true
+  $spsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+  $spsi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_DIR')
+  $spsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Auditor, '--dir', $AuditDir, '--serve', '--no-open', '--port', "$servePort") | ForEach-Object { Quote-Arg $_ }) -join ' '
+  $serveProc = [System.Diagnostics.Process]::Start($spsi)
+  $serveOutTask = $serveProc.StandardOutput.ReadToEndAsync()
+  $serveErrTask = $serveProc.StandardError.ReadToEndAsync()
+
+  function Invoke-RawHttp {
+    param([int]$Port, [string]$Path, [string]$Method = 'GET', [string]$HostHeader = '')
+    if (-not $HostHeader) { $HostHeader = "127.0.0.1:$Port" }
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+      $client.Connect('127.0.0.1', $Port)
+      $client.ReceiveTimeout = 10000
+      $ns = $client.GetStream()
+      $reqBytes = [System.Text.Encoding]::ASCII.GetBytes("$Method $Path HTTP/1.1`r`nHost: $HostHeader`r`nConnection: close`r`n`r`n")
+      $ns.Write($reqBytes, 0, $reqBytes.Length)
+      $ms = New-Object System.IO.MemoryStream
+      $ns.CopyTo($ms)
+      $raw = $utf8NoBom.GetString($ms.ToArray())
+    } finally {
+      $client.Close()
+    }
+    $sep = $raw.IndexOf("`r`n`r`n")
+    $head = if ($sep -ge 0) { $raw.Substring(0, $sep) } else { $raw }
+    $body = if ($sep -ge 0) { $raw.Substring($sep + 4) } else { '' }
+    $code = 0
+    if ($head -match '^HTTP/1\.[01] (\d{3})') { $code = [int]$Matches[1] }
+    return [PSCustomObject]@{ Status = $code; Head = $head; Body = $body }
+  }
+
+  try {
+    $ready = $false
+    for ($w = 0; $w -lt 100 -and -not $ready; $w++) {
+      try {
+        if ((Invoke-RawHttp -Port $servePort -Path '/api/meta').Status -eq 200) { $ready = $true }
+      } catch {
+        Start-Sleep -Milliseconds 150
+      }
+    }
+    Assert-Eq "$ready" 'True' '--serve starts and answers on 127.0.0.1'
+
+    if ($ready) {
+      $root = Invoke-RawHttp -Port $servePort -Path '/'
+      Assert-Eq "$($root.Status)" '200' '--serve GET / returns 200'
+      Assert-Contains $root.Body 'Codex Worker Audit' '--serve GET / returns the dashboard page'
+      Assert-Contains $root.Head "Content-Security-Policy: default-src 'none'" '--serve dashboard sends a restrictive CSP'
+
+      $meta = Invoke-RawHttp -Port $servePort -Path '/api/meta'
+      $metaObj = $meta.Body | ConvertFrom-Json
+      Assert-Eq "$($metaObj.exists)" 'True' '--serve /api/meta reports ledger exists'
+      Assert-Eq "$($metaObj.server)" 'audit_codex.ps1' '--serve /api/meta identifies the server'
+
+      $ledger = Invoke-RawHttp -Port $servePort -Path '/api/ledger'
+      Assert-Contains $ledger.Head 'application/x-ndjson' '--serve /api/ledger is NDJSON'
+      Assert-Contains $ledger.Body $runId1 '--serve /api/ledger includes run 1'
+      Assert-Contains $ledger.Body $runId4 '--serve /api/ledger includes run 4'
+
+      $run1 = Invoke-RawHttp -Port $servePort -Path "/api/run?id=$runId1"
+      Assert-Eq "$($run1.Status)" '200' '--serve /api/run returns 200 for a known run'
+      Assert-Contains $run1.Body 'DEEP_PROMPT_TOKEN_ALPHA' '--serve /api/run returns full prompt.txt'
+      Assert-Contains $run1.Body 'DEEP_OUTPUT_MARKER_OMEGA' '--serve /api/run returns full output.md'
+
+      $run4 = Invoke-RawHttp -Port $servePort -Path "/api/run?id=$runId4"
+      Assert-Contains $run4.Body 'simulated audit error' '--serve /api/run returns raw.log tail for failed run'
+
+      $escape = Invoke-RawHttp -Port $servePort -Path '/api/run?id=20261202T150000Z_escape01'
+      Assert-Eq "$($escape.Status)" '200' '--serve /api/run answers for a record pointing outside the audit dir'
+      Assert-NotContains $escape.Body 'TOP_SECRET_MARKER' '--serve never reads snapshot files outside the audit dir'
+
+      Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/run?id=..%2F..%2Fsecret').Status)" '400' '--serve rejects malformed run ids'
+      Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/run?id=nonexistent-run').Status)" '404' '--serve returns 404 for unknown run ids'
+      Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "evil.example:$servePort").Status)" '403' '--serve rejects foreign Host headers (DNS rebinding guard)'
+      Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -Method 'POST').Status)" '405' '--serve rejects non-GET methods'
+      Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/nope').Status)" '404' '--serve returns 404 for unknown paths'
+
+      $busy = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--serve', '--no-open', '--port', "$servePort")
+      Assert-Eq "$($busy.ExitCode)" '1' '--serve exits 1 when an explicit --port is busy'
+      Assert-Contains $busy.Stderr 'unable to listen' '--serve busy-port error is clear'
+    }
+  } finally {
+    if (-not $serveProc.HasExited) { $serveProc.Kill() }
+    $serveProc.WaitForExit()
+    $serveOut = $serveOutTask.GetAwaiter().GetResult()
+    [void]$serveErrTask.GetAwaiter().GetResult()
+    $serveProc.Dispose()
+  }
+  Assert-Contains $serveOut "Codex audit dashboard: http://127.0.0.1:$servePort/" '--serve prints the dashboard URL'
+
   Write-Output "Passed: $($script:Pass), Failed: $($script:Fail)"
   if ($script:Fail -gt 0) { exit 1 }
 } finally {

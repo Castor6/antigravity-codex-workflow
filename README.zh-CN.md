@@ -265,6 +265,29 @@ skills/codex-worker/scripts/audit_codex.sh --show 20261202T143245Z
 skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 ```
 
+### 可视化面板（`--serve`）
+
+想在浏览器里看？启动本地面板：
+
+```bash
+skills/codex-worker/scripts/audit_codex.sh --serve          # macOS / Linux（需要 python3）
+```
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File skills\codex-worker\scripts\audit_codex.ps1 --serve   # Windows（零依赖）
+```
+
+启动后会自动打开 `http://127.0.0.1:47815/`（`--port <N>` 换端口，`--no-open` 不自动开浏览器），面板包含：
+
+- **指标卡片**：调用次数、成功率、按 session 去重的 Token、总/平均耗时、Codex 会话与续跑数、旗舰 L3 次数、Antigravity 与手动调用占比。
+- **趋势图**：每日调用次数（按状态堆叠），可切换为每日去重 Token。
+- **按场景 / 模型 / 仓库分布**：点击任意一行即可筛选。
+- **可筛选、可排序的调用表**：按时间范围、仓库、场景、模型、状态、调用方筛选，支持对 run_id、Prompt 摘要、session、会话 ID、分支全文搜索。
+- **单次调用详情抽屉**：完整元数据、可复制的 `conversation://` 链接、渲染后的 `output.md`、`prompt.txt`，失败时附带 `raw.log` 末尾内容；`j`/`k` 切换上下条，`Esc` 关闭。
+- 浅色/深色主题、中英文界面，可选每 15 秒自动刷新。
+
+面板**只读，且只监听 `127.0.0.1`**：会拒绝非本机的 `Host` 头（防 DNS rebinding），只读取审计目录内的快照文件，也不返回任何 CORS 头。页面本身是一个独立的单文件（`scripts/audit_viewer.html`），不依赖 CDN，也不需要构建；直接用浏览器打开并拖入 `audit.jsonl` 也能离线查看。
+
 ---
 
 ## 仓库结构
@@ -288,7 +311,8 @@ antigravity-codex-workflow/
 │           ├── run_codex.sh
 │           ├── run_codex.ps1
 │           ├── audit_codex.sh
-│           └── audit_codex.ps1
+│           ├── audit_codex.ps1
+│           └── audit_viewer.html
 ├── tests/
 │   ├── install.test.sh
 │   ├── install.test.ps1

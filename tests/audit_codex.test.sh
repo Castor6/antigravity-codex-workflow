@@ -576,6 +576,112 @@ printf '{"schema_version":1,"run_id":"20261202T140000Z_wide0001","started_at":"2
 WIDE_OUT="$(bash "$AUDITOR" --dir "$LONG_AUDIT" --recent 5)"
 assert_contains "$WIDE_OUT" "antigravity-c... review.l2 very-long-m..." "long repo/model values fit column width including ellipsis"
 
+# 12. --serve local dashboard: routes, snapshot reads, and security guards (requires python3)
+set +e
+bash "$AUDITOR" --dir "$AUDIT_DIR" --serve --port 70000 >/dev/null 2>&1
+RC_BAD_PORT=$?
+bash "$AUDITOR" --dir "$AUDIT_DIR" --serve --stats >/dev/null 2>&1
+RC_SERVE_CONFLICT=$?
+set -e
+assert_eq "$RC_BAD_PORT" "2" "--serve rejects --port above 65535"
+assert_eq "$RC_SERVE_CONFLICT" "2" "--serve conflicts with --stats"
+
+if command -v python3 >/dev/null 2>&1; then
+  http_req() {
+    python3 - "$@" <<'PY'
+import http.client
+import sys
+port, path = int(sys.argv[1]), "/" + sys.argv[2].lstrip("/")
+method = sys.argv[3] if len(sys.argv) > 3 else "GET"
+host = sys.argv[4] if len(sys.argv) > 4 else "127.0.0.1:%d" % port
+conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+conn.putheader("Host", host)
+conn.endheaders()
+resp = conn.getresponse()
+body = resp.read().decode("utf-8", "replace")
+sys.stdout.write("%d\n%s\n%s\n%s" % (resp.status, resp.getheader("Content-Type") or "",
+                                     resp.getheader("Content-Security-Policy") or "", body))
+PY
+  }
+  # Paths are passed without a leading slash so MSYS/Git Bash never rewrites them as file paths.
+  http_status() { http_req "$@" 2>/dev/null | head -n 1; }
+
+  SECRET_FILE="$TMP_ROOT/outside-secret.txt"
+  printf 'TOP_SECRET_MARKER\n' >"$SECRET_FILE"
+  mkdir -p -- "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01"
+  ln -s "$SECRET_FILE" "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01/prompt.txt"
+  printf '{"schema_version":1,"run_id":"20261202T150000Z_escape01","started_at":"2026-12-02T15:00:00Z","status":"ok","prompt_preview":"escape","prompt_file":"%s","out_file":"","log_file":""}\n' "$SECRET_FILE" >>"$AUDIT_DIR/audit.jsonl"
+  printf '{"schema_version":1,"run_id":"20261202T150000Z_symlnk01","started_at":"2026-12-02T15:00:00Z","status":"ok","prompt_preview":"symlink","prompt_file":"%s","out_file":"","log_file":""}\n' "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01/prompt.txt" >>"$AUDIT_DIR/audit.jsonl"
+
+  SERVE_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+  bash "$AUDITOR" --dir "$AUDIT_DIR" --serve --no-open --port "$SERVE_PORT" >"$TMP_ROOT/serve.log" 2>&1 &
+  SERVE_PID=$!
+  trap 'kill "$SERVE_PID" 2>/dev/null || true; rm -rf -- "$TMP_ROOT"' EXIT
+
+  SERVE_READY=0
+  for _ in $(seq 1 75); do
+    if [[ "$(http_status "$SERVE_PORT" api/meta || true)" == "200" ]]; then
+      SERVE_READY=1
+      break
+    fi
+    sleep 0.2
+  done
+  assert_eq "$SERVE_READY" "1" "--serve starts and answers on 127.0.0.1"
+
+  if [[ "$SERVE_READY" -eq 1 ]]; then
+    ROOT_RES="$(http_req "$SERVE_PORT" "")"
+    assert_eq "$(head -n 1 <<<"$ROOT_RES")" "200" "--serve GET / returns 200"
+    assert_contains "$ROOT_RES" "Codex Worker Audit" "--serve GET / returns the dashboard page"
+    assert_contains "$ROOT_RES" "default-src 'none'" "--serve dashboard sends a restrictive CSP"
+
+    META_RES="$(http_req "$SERVE_PORT" api/meta)"
+    assert_contains "$META_RES" '"exists": true' "--serve /api/meta reports ledger exists"
+    assert_contains "$META_RES" '"server": "audit_codex.sh"' "--serve /api/meta identifies the server"
+
+    LEDGER_RES="$(http_req "$SERVE_PORT" api/ledger)"
+    assert_contains "$LEDGER_RES" "application/x-ndjson" "--serve /api/ledger is NDJSON"
+    assert_contains "$LEDGER_RES" "$RUN_ID_1" "--serve /api/ledger includes run 1"
+    assert_contains "$LEDGER_RES" "$RUN_ID_4" "--serve /api/ledger includes run 4"
+
+    RUN1_RES="$(http_req "$SERVE_PORT" "api/run?id=$RUN_ID_1")"
+    assert_eq "$(head -n 1 <<<"$RUN1_RES")" "200" "--serve /api/run returns 200 for a known run"
+    assert_contains "$RUN1_RES" "DEEP_PROMPT_TOKEN_ALPHA" "--serve /api/run returns full prompt.txt"
+    assert_contains "$RUN1_RES" "DEEP_OUTPUT_MARKER_OMEGA" "--serve /api/run returns full output.md"
+
+    RUN4_RES="$(http_req "$SERVE_PORT" "api/run?id=$RUN_ID_4")"
+    assert_contains "$RUN4_RES" "simulated audit error" "--serve /api/run returns raw.log tail for failed run"
+
+    ESC_RES="$(http_req "$SERVE_PORT" "api/run?id=20261202T150000Z_escape01")"
+    assert_eq "$(head -n 1 <<<"$ESC_RES")" "200" "--serve /api/run answers for a record pointing outside the audit dir"
+    assert_not_contains "$ESC_RES" "TOP_SECRET_MARKER" "--serve never reads snapshot files outside the audit dir"
+    # Only meaningful where ln -s creates a real symlink (Git Bash without developer mode copies instead).
+    if [[ -L "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01/prompt.txt" ]]; then
+      SYM_RES="$(http_req "$SERVE_PORT" "api/run?id=20261202T150000Z_symlnk01")"
+      assert_not_contains "$SYM_RES" "TOP_SECRET_MARKER" "--serve never follows symlinks out of the audit dir"
+    fi
+
+    assert_eq "$(http_status "$SERVE_PORT" 'api/run?id=..%2F..%2Fsecret')" "400" "--serve rejects malformed run ids"
+    assert_eq "$(http_status "$SERVE_PORT" 'api/run?id=nonexistent-run')" "404" "--serve returns 404 for unknown run ids"
+    assert_eq "$(http_status "$SERVE_PORT" api/meta GET "evil.example:$SERVE_PORT")" "403" "--serve rejects foreign Host headers (DNS rebinding guard)"
+    assert_eq "$(http_status "$SERVE_PORT" api/meta POST)" "405" "--serve rejects non-GET methods"
+    assert_eq "$(http_status "$SERVE_PORT" nope)" "404" "--serve returns 404 for unknown paths"
+
+    set +e
+    BUSY_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --serve --no-open --port "$SERVE_PORT" 2>&1)"
+    RC_BUSY=$?
+    set -e
+    assert_eq "$RC_BUSY" "1" "--serve exits 1 when an explicit --port is busy"
+    assert_contains "$BUSY_OUT" "unable to listen" "--serve busy-port error is clear"
+  fi
+
+  kill "$SERVE_PID" 2>/dev/null || true
+  wait "$SERVE_PID" 2>/dev/null || true
+  assert_contains "$(cat "$TMP_ROOT/serve.log")" "Codex audit dashboard: http://127.0.0.1:$SERVE_PORT/" "--serve prints the dashboard URL"
+else
+  echo "SKIP: --serve tests (python3 not available)"
+fi
+
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
   exit 1

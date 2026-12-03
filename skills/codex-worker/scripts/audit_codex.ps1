@@ -30,6 +30,9 @@ $script:GrepFilter = ''
 $script:JsonOut = $false
 $script:DryRun = $false
 $script:AuditDirCli = ''
+$script:ServePort = 47815
+$script:ServePortExplicit = $false
+$script:NoOpen = $false
 
 function Show-Usage {
   @'
@@ -45,6 +48,13 @@ Actions (default: --recent 20):
                             (supports unique run_id prefix match)
   --prune                   Delete run snapshot directories under runs/ older than --days
                             (preserves audit.jsonl; requires --days N > 0 or config retention_days > 0)
+  --serve                   Start the local read-only web dashboard on http://127.0.0.1
+                            (zero dependencies; press Ctrl+C to stop)
+
+Serve options:
+  --port <N>                Port for --serve (default: 47815; auto-advances up to 10 ports
+                            when the default is busy and --port is not given)
+  --no-open                 Do not open the dashboard in the default browser
 
 Filters (combine with --recent or --stats):
   --repo [path]             Filter by repository or directory (default: current directory)
@@ -371,6 +381,22 @@ while ($i -lt $argCount) {
       Set-AuditAction 'prune'
       $i += 1
     }
+    '--serve' {
+      Set-AuditAction 'serve'
+      $i += 1
+    }
+    '--port' {
+      if ($i + 1 -ge $argCount) { Fail-Arg 'error: missing value for --port' }
+      $portVal = Validate-PositiveInt ([string]$args[$i + 1]) '--port'
+      if ($portVal -gt 65535) { Fail-Arg "error: --port must be between 1 and 65535 (got '$($args[$i + 1])')" }
+      $script:ServePort = $portVal
+      $script:ServePortExplicit = $true
+      $i += 2
+    }
+    '--no-open' {
+      $script:NoOpen = $true
+      $i += 1
+    }
     '--repo' {
       $i += 1
       if ($i -lt $argCount -and -not ([string]$args[$i]).StartsWith('-')) {
@@ -486,6 +512,298 @@ if ($script:RepoFilter) {
   if (Test-Path -LiteralPath $script:RepoFilter -PathType Container) {
     $script:RepoFilterRoot = Invoke-GitTopLevel $script:RepoFilter
   }
+}
+
+if ($script:Action -eq 'serve') {
+  # Local read-only dashboard: loopback-only TCP listener with a tiny HTTP/1.1 responder.
+  # TcpListener avoids http.sys URL ACL reservations and works identically on PS 5.1 and PS 7+.
+  $viewerPath = Join-Path $PSScriptRoot 'audit_viewer.html'
+  if (-not (Test-Path -LiteralPath $viewerPath -PathType Leaf)) {
+    Fail-Arg "error: dashboard page not found next to this script: $viewerPath" 1
+  }
+  $script:SnapshotMaxBytes = 2097152
+  $script:LogTailMaxBytes = 262144
+  $script:DirSep = [string][System.IO.Path]::DirectorySeparatorChar
+
+  function Read-SharedBytes {
+    param([string]$PathValue, [long]$MaxBytes, [bool]$FromTail)
+    $fs = [System.IO.File]::Open($PathValue, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]'ReadWrite, Delete')
+    try {
+      $len = $fs.Length
+      $take = if ($MaxBytes -gt 0 -and $len -gt $MaxBytes) { $MaxBytes } else { $len }
+      if ($FromTail -and $take -lt $len) { [void]$fs.Seek($len - $take, [System.IO.SeekOrigin]::Begin) }
+      $buf = New-Object byte[] $take
+      $read = 0
+      while ($read -lt $take) {
+        $n = $fs.Read($buf, $read, [int]($take - $read))
+        if ($n -le 0) { break }
+        $read += $n
+      }
+      if ($read -lt $take) { [System.Array]::Resize([ref]$buf, [int]$read) }
+      return [PSCustomObject]@{ Bytes = $buf; Truncated = ($take -lt $len) }
+    } finally {
+      $fs.Dispose()
+    }
+  }
+
+  function Read-SnapshotText {
+    param([string]$PathValue, [long]$MaxBytes, [bool]$FromTail)
+    $res = [ordered]@{ text = ''; truncated = $false; exists = $false }
+    if (-not $PathValue) { return $res }
+    try { $full = [System.IO.Path]::GetFullPath($PathValue) } catch { return $res }
+    $rootPrefix = $auditDir.TrimEnd('\', '/') + $script:DirSep
+    # Only serve files inside the audit directory, never through symlinks/junctions.
+    if (-not $full.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $res }
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { return $res }
+    if (Test-IsReparsePoint $full) { return $res }
+    $parent = Split-Path -Path $full -Parent
+    while ($parent -and $parent.Length -gt $auditDir.TrimEnd('\', '/').Length) {
+      if (Test-IsReparsePoint $parent) { return $res }
+      $parent = Split-Path -Path $parent -Parent
+    }
+    $data = Read-SharedBytes $full $MaxBytes $FromTail
+    $text = $utf8NoBom.GetString($data.Bytes)
+    if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
+    if ($FromTail -and $data.Truncated) {
+      $nl = $text.IndexOf("`n")
+      if ($nl -ge 0) { $text = $text.Substring($nl + 1) }
+    }
+    $res['text'] = $text
+    $res['truncated'] = [bool]$data.Truncated
+    $res['exists'] = $true
+    return $res
+  }
+
+  function Get-ReasonPhrase {
+    param([int]$Code)
+    switch ($Code) {
+      200 { 'OK' } 204 { 'No Content' } 400 { 'Bad Request' } 403 { 'Forbidden' } 404 { 'Not Found' }
+      405 { 'Method Not Allowed' } 431 { 'Request Header Fields Too Large' } default { 'Internal Server Error' }
+    }
+  }
+
+  function Send-HttpResponse {
+    param($Stream, [int]$Code, [string]$ContentType, [byte[]]$Body, [bool]$HeadOnly, [string]$Csp = '')
+    if ($null -eq $Body) { $Body = New-Object byte[] 0 }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("HTTP/1.1 $Code $(Get-ReasonPhrase $Code)`r`n")
+    if ($ContentType) { [void]$sb.Append("Content-Type: $ContentType`r`n") }
+    [void]$sb.Append("Content-Length: $($Body.Length)`r`n")
+    [void]$sb.Append("Cache-Control: no-store`r`n")
+    [void]$sb.Append("X-Content-Type-Options: nosniff`r`n")
+    [void]$sb.Append("X-Frame-Options: DENY`r`n")
+    [void]$sb.Append("Referrer-Policy: no-referrer`r`n")
+    if ($Code -eq 405) { [void]$sb.Append("Allow: GET, HEAD`r`n") }
+    if ($Csp) { [void]$sb.Append("Content-Security-Policy: $Csp`r`n") }
+    [void]$sb.Append("Connection: close`r`n`r`n")
+    $hdr = [System.Text.Encoding]::ASCII.GetBytes($sb.ToString())
+    $Stream.Write($hdr, 0, $hdr.Length)
+    if (-not $HeadOnly -and $Body.Length -gt 0) { $Stream.Write($Body, 0, $Body.Length) }
+    $Stream.Flush()
+  }
+
+  function Send-JsonResponse {
+    param($Stream, [int]$Code, $Obj, [bool]$HeadOnly)
+    $json = $Obj | ConvertTo-Json -Depth 5 -Compress
+    Send-HttpResponse $Stream $Code 'application/json; charset=utf-8' ($utf8NoBom.GetBytes($json)) $HeadOnly
+  }
+
+  function Get-QueryParam {
+    param([string]$Query, [string]$Name)
+    if (-not $Query) { return $null }
+    foreach ($pair in $Query.Split('&')) {
+      $kv = $pair.Split([char[]]@('='), 2)
+      $k = [System.Uri]::UnescapeDataString($kv[0].Replace('+', ' '))
+      if ($k -ceq $Name) {
+        if ($kv.Count -lt 2) { return '' }
+        return [System.Uri]::UnescapeDataString($kv[1].Replace('+', ' '))
+      }
+    }
+    return $null
+  }
+
+  function Invoke-AuditRequest {
+    param([System.Net.Sockets.TcpClient]$Client)
+    $Client.ReceiveTimeout = 3000
+    $Client.SendTimeout = 10000
+    $stream = $Client.GetStream()
+    $ms = New-Object System.IO.MemoryStream
+    $buf = New-Object byte[] 4096
+    $headerEnd = -1
+    while ($headerEnd -lt 0) {
+      $n = 0
+      try { $n = $stream.Read($buf, 0, $buf.Length) } catch { return }
+      if ($n -le 0) { return }
+      $ms.Write($buf, 0, $n)
+      $all = $ms.ToArray()
+      for ($q = [Math]::Max(0, $all.Length - $n - 3); $q -le $all.Length - 4; $q++) {
+        if ($all[$q] -eq 13 -and $all[$q + 1] -eq 10 -and $all[$q + 2] -eq 13 -and $all[$q + 3] -eq 10) { $headerEnd = $q; break }
+      }
+      if ($headerEnd -lt 0 -and $all.Length -gt 16384) {
+        Send-HttpResponse $stream 431 'text/plain; charset=utf-8' ([System.Text.Encoding]::ASCII.GetBytes('header too large')) $false
+        return
+      }
+    }
+    $head = [System.Text.Encoding]::ASCII.GetString($ms.ToArray(), 0, $headerEnd)
+    $lines = $head -split "`r`n"
+    $parts = $lines[0].Split(' ')
+    if ($parts.Count -lt 3) {
+      Send-HttpResponse $stream 400 'text/plain; charset=utf-8' ([System.Text.Encoding]::ASCII.GetBytes('bad request')) $false
+      return
+    }
+    $method = $parts[0]
+    $target = $parts[1]
+    $hostHdr = ''
+    for ($h = 1; $h -lt $lines.Count; $h++) {
+      $c = $lines[$h].IndexOf(':')
+      if ($c -gt 0 -and $lines[$h].Substring(0, $c).Trim().Equals('Host', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $hostHdr = $lines[$h].Substring($c + 1).Trim()
+      }
+    }
+    # DNS-rebinding guard: only accept loopback Host headers for this exact port.
+    $okHosts = @("127.0.0.1:$script:BoundPort", "localhost:$script:BoundPort")
+    if ($okHosts -notcontains $hostHdr.ToLowerInvariant()) {
+      Send-JsonResponse $stream 403 ([ordered]@{ error = 'forbidden host' }) $false
+      return
+    }
+    $headOnly = ($method -ceq 'HEAD')
+    if (-not ($method -ceq 'GET' -or $headOnly)) {
+      Send-JsonResponse $stream 405 ([ordered]@{ error = 'method not allowed' }) $false
+      return
+    }
+    $qIdx = $target.IndexOf('?')
+    $path = if ($qIdx -ge 0) { $target.Substring(0, $qIdx) } else { $target }
+    $query = if ($qIdx -ge 0) { $target.Substring($qIdx + 1) } else { '' }
+
+    switch -CaseSensitive ($path) {
+      { $_ -eq '/' -or $_ -eq '/index.html' } {
+        $csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        Send-HttpResponse $stream 200 'text/html; charset=utf-8' ([System.IO.File]::ReadAllBytes($viewerPath)) $headOnly $csp
+        return
+      }
+      '/api/meta' {
+        $exists = Test-Path -LiteralPath $auditFile -PathType Leaf
+        $size = [long]0
+        if ($exists) { $size = (Get-Item -LiteralPath $auditFile).Length }
+        Send-JsonResponse $stream 200 ([ordered]@{
+          audit_dir    = $auditDir
+          ledger_file  = $auditFile
+          exists       = [bool]$exists
+          ledger_bytes = $size
+          server       = 'audit_codex.ps1'
+          api_version  = 1
+        }) $headOnly
+        return
+      }
+      '/api/ledger' {
+        $bytes = New-Object byte[] 0
+        if (Test-Path -LiteralPath $auditFile -PathType Leaf) { $bytes = (Read-SharedBytes $auditFile 0 $false).Bytes }
+        Send-HttpResponse $stream 200 'application/x-ndjson; charset=utf-8' $bytes $headOnly
+        return
+      }
+      '/api/run' {
+        $rid = Get-QueryParam $query 'id'
+        if (-not $rid -or $rid -notmatch '^[A-Za-z0-9._-]{1,128}$') {
+          Send-JsonResponse $stream 400 ([ordered]@{ error = 'invalid run id' }) $headOnly
+          return
+        }
+        $found = $null
+        if (Test-Path -LiteralPath $auditFile -PathType Leaf) {
+          $ledgerText = $utf8NoBom.GetString((Read-SharedBytes $auditFile 0 $false).Bytes)
+          foreach ($ln in ($ledgerText -split "`n")) {
+            if ($ln.IndexOf($rid, [System.StringComparison]::Ordinal) -lt 0) { continue }
+            try { $rec = $ln | ConvertFrom-Json } catch { continue }
+            if ((Test-ValidRecordObject $rec) -and ((Get-PropString $rec 'run_id') -ceq $rid)) { $found = $rec }
+          }
+        }
+        if ($null -eq $found) {
+          Send-JsonResponse $stream 404 ([ordered]@{ error = "no audit record matched run_id '$rid'" }) $headOnly
+          return
+        }
+        Send-JsonResponse $stream 200 ([ordered]@{
+          run_id    = $rid
+          max_bytes = $script:SnapshotMaxBytes
+          prompt    = (Read-SnapshotText (Get-PropString $found 'prompt_file') $script:SnapshotMaxBytes $false)
+          output    = (Read-SnapshotText (Get-PropString $found 'out_file') $script:SnapshotMaxBytes $false)
+          log       = (Read-SnapshotText (Get-PropString $found 'log_file') $script:LogTailMaxBytes $true)
+        }) $headOnly
+        return
+      }
+      '/favicon.ico' {
+        Send-HttpResponse $stream 204 '' $null $headOnly
+        return
+      }
+      default {
+        Send-JsonResponse $stream 404 ([ordered]@{ error = 'not found' }) $headOnly
+        return
+      }
+    }
+  }
+
+  $listener = $null
+  $attempts = if ($script:ServePortExplicit) { 1 } else { 10 }
+  for ($a = 0; $a -lt $attempts; $a++) {
+    $candidate = $script:ServePort + $a
+    if ($candidate -gt 65535) { break }
+    $l = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $candidate)
+    try { $l.ExclusiveAddressUse = $true } catch {}
+    try {
+      $l.Start()
+      $listener = $l
+      $script:BoundPort = $candidate
+      break
+    } catch {
+      try { $l.Stop() } catch {}
+    }
+  }
+  if ($null -eq $listener) {
+    Fail-Arg "error: unable to listen on 127.0.0.1:$($script:ServePort) (port busy? pass --port <N>)" 1
+  }
+
+  $url = "http://127.0.0.1:$($script:BoundPort)/"
+  [Console]::Out.WriteLine("Codex audit dashboard: $url")
+  [Console]::Out.WriteLine("Audit ledger         : $auditFile$(if (-not (Test-Path -LiteralPath $auditFile -PathType Leaf)) { ' (not created yet)' })")
+  [Console]::Out.WriteLine('Read-only, bound to 127.0.0.1 only. Press Ctrl+C to stop.')
+  [Console]::Out.Flush()
+  if (-not $script:NoOpen) {
+    try { Start-Process $url | Out-Null } catch { [Console]::Error.WriteLine("warning: unable to open a browser automatically; visit $url") }
+  }
+
+  $pendingClients = New-Object System.Collections.Generic.List[object]
+  try {
+    while ($true) {
+      $busy = $false
+      while ($listener.Pending()) {
+        $pendingClients.Add([PSCustomObject]@{ Client = $listener.AcceptTcpClient(); Since = [DateTime]::UtcNow })
+        $busy = $true
+      }
+      # Serve only sockets that already have data, so idle browser preconnects never block the loop.
+      for ($k = $pendingClients.Count - 1; $k -ge 0; $k--) {
+        $pc = $pendingClients[$k]
+        $ready = $true
+        try { $ready = $pc.Client.Client.Poll(0, [System.Net.Sockets.SelectMode]::SelectRead) } catch { $ready = $true }
+        if ($ready) {
+          $pendingClients.RemoveAt($k)
+          $busy = $true
+          try {
+            Invoke-AuditRequest $pc.Client
+          } catch {
+            [Console]::Error.WriteLine("warning: request failed: $($_.Exception.Message)")
+          } finally {
+            try { $pc.Client.Close() } catch {}
+          }
+        } elseif (([DateTime]::UtcNow - $pc.Since).TotalSeconds -gt 15) {
+          $pendingClients.RemoveAt($k)
+          try { $pc.Client.Close() } catch {}
+        }
+      }
+      if (-not $busy) { Start-Sleep -Milliseconds 25 }
+    }
+  } finally {
+    foreach ($pc in $pendingClients) { try { $pc.Client.Close() } catch {} }
+    $listener.Stop()
+  }
+  exit 0
 }
 
 if ($script:Action -eq 'prune') {
