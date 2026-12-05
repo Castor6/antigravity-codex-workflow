@@ -80,6 +80,14 @@ fi
 if [[ "${MOCK_CODEX_SLEEP:-0}" -gt 0 ]]; then
   exec sleep "$MOCK_CODEX_SLEEP"
 fi
+if [[ -n "${MOCK_CODEX_GATE_FILE:-}" ]]; then
+  echo "LIVE_PROGRESS_MARKER_START"
+  gate_tries=0
+  while [[ ! -f "$MOCK_CODEX_GATE_FILE" && "$gate_tries" -lt 300 ]]; do
+    sleep 0.05
+    gate_tries=$((gate_tries + 1))
+  done
+fi
 
 if [[ "${MOCK_CODEX_OMIT_TOKENS:-0}" != "1" ]]; then
   echo "tokens used"
@@ -747,10 +755,32 @@ JS
 
   SECRET_FILE="$TMP_ROOT/outside-secret.txt"
   printf 'TOP_SECRET_MARKER\n' >"$SECRET_FILE"
-  mkdir -p -- "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01"
+  FAKE_CODEX_HOME="$TMP_ROOT/fake-codex-home"
+  TODAY_PATH="$(date -u '+%Y/%m/%d')"
+  mkdir -p -- "$FAKE_CODEX_HOME/sessions/$TODAY_PATH" "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01"
   ln -s "$SECRET_FILE" "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01/prompt.txt"
   printf '{"schema_version":1,"run_id":"20261202T150000Z_escape01","started_at":"2026-12-02T15:00:00Z","status":"ok","prompt_preview":"escape","prompt_file":"%s","out_file":"","log_file":""}\n' "$SECRET_FILE" >>"$AUDIT_DIR/audit.jsonl"
   printf '{"schema_version":1,"run_id":"20261202T150000Z_symlnk01","started_at":"2026-12-02T15:00:00Z","status":"ok","prompt_preview":"symlink","prompt_file":"%s","out_file":"","log_file":""}\n' "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01/prompt.txt" >>"$AUDIT_DIR/audit.jsonl"
+
+  # Synthetic rollout fixture for RUN_ID_1 ($SESS_1) + symlinked rollout escape fixture.
+  SESS_SYM_UUID="99999999-2222-3333-4444-555555555555"
+  printf '{"schema_version":1,"run_id":"20261202T150002Z_symtrc01","started_at":"2026-12-02T15:00:02Z","status":"ok","session_id":"%s","prompt_preview":"symtrace","prompt_file":"","out_file":"","log_file":""}\n' "$SESS_SYM_UUID" >>"$AUDIT_DIR/audit.jsonl"
+  ln -s "$SECRET_FILE" "$FAKE_CODEX_HOME/sessions/$TODAY_PATH/rollout-2026-12-02T15-00-02-$SESS_SYM_UUID.jsonl"
+  ROLLOUT_1="$FAKE_CODEX_HOME/sessions/$TODAY_PATH/rollout-2026-12-02T14-00-00-$SESS_1.jsonl"
+  cat >"$ROLLOUT_1" <<'RJSONL'
+{"timestamp":"2026-12-02T14:00:00Z","type":"session_meta","payload":{"id":"meta","base_instructions":"BASE_INSTR_SHOULD_STRIP"}}
+{"timestamp":"2026-12-02T14:00:00Z","type":"world_state","payload":{"full":"WORLD_STATE_SHOULD_STRIP"}}
+{"timestamp":"2026-12-02T14:00:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","model_context_window":272000}}
+{"timestamp":"2026-12-02T14:00:01Z","type":"turn_context","payload":{"turn_id":"turn-1","model":"gpt-6.2-sol","effort":"xhigh","cwd":"/tmp"}}
+{"timestamp":"2026-12-02T14:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>BOILERPLATE_STRIP</environment_context>"}]}}
+{"timestamp":"2026-12-02T14:00:02Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"SUMMARY_REASONING_OK"}],"encrypted_content":"ENCRYPTED_BLOB_SHOULD_STRIP"}}
+{"timestamp":"2026-12-02T14:00:03Z","type":"response_item","payload":{"type":"reasoning","summary":[],"encrypted_content":"ENCRYPTED_ONLY_STRIP"}}
+{"timestamp":"2026-12-02T14:00:04Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-1","name":"exec","input":"{\"cmd\":\"echo TRACE_CMD_OK\"}"}}
+{"timestamp":"2026-12-02T14:00:05Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-1","output":[{"type":"output_text","text":"TRACE_OUT_OK"}]}}
+{"timestamp":"2026-12-02T14:00:06Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"TRACE_COMMENTARY_OK"}]}}
+{"timestamp":"2026-12-02T14:00:07Z","type":"token_usage_record","payload":{"thread_token_usage":{"input_tokens":1200,"cached_input_tokens":800,"output_tokens":300,"reasoning_output_tokens":150,"total_tokens":1500}}}
+{"timestamp":"2026-12-02T14:00:08Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","duration_ms":7000}}
+RJSONL
 
   run_serve_suite() {
     local label="$1"
@@ -762,9 +792,9 @@ JS
     port="$(pick_free_port)"
     log_file="$TMP_ROOT/serve-${label}.log"
     if [[ -n "$path_prefix" ]]; then
-      PATH="$path_prefix:$PATH" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --port "$port" >"$log_file" 2>&1 &
+      CODEX_HOME="$FAKE_CODEX_HOME" PATH="$path_prefix:$PATH" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --port "$port" >"$log_file" 2>&1 &
     else
-      bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --port "$port" >"$log_file" 2>&1 &
+      CODEX_HOME="$FAKE_CODEX_HOME" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --port "$port" >"$log_file" 2>&1 &
     fi
     pid=$!
     track_serve_pid "$pid"
@@ -788,6 +818,8 @@ JS
 
       meta_res="$(http_req "$port" api/meta | tr -d ' ')"
       assert_contains "$meta_res" '"exists":true' "--serve ($label) /api/meta reports ledger exists"
+      assert_contains "$meta_res" '"sessions_enabled":true' "--serve ($label) /api/meta reports sessions_enabled by default"
+      assert_contains "$meta_res" '"active_supported":true' "--serve ($label) /api/meta reports active_supported"
       assert_contains "$meta_res" '"server":"audit_codex.sh"' "--serve ($label) /api/meta identifies the server"
       assert_contains "$meta_res" "\"runtime\":\"$runtime_name\"" "--serve ($label) /api/meta reports expected runtime"
 
@@ -815,6 +847,110 @@ JS
 
       assert_eq "$(http_status "$port" 'api/run?id=..%2F..%2Fsecret')" "400" "--serve ($label) rejects malformed run ids"
       assert_eq "$(http_status "$port" 'api/run?id=nonexistent-run')" "404" "--serve ($label) returns 404 for unknown run ids"
+      assert_eq "$(http_status "$port" 'api/trace?id=..%2Fsecret')" "400" "--serve ($label) /api/trace rejects malformed run ids"
+      assert_eq "$(http_status "$port" "api/trace?id=$RUN_ID_1&offset=-1")" "400" "--serve ($label) /api/trace rejects negative offset"
+      assert_eq "$(http_status "$port" "api/trace?id=$RUN_ID_1&offset=abc")" "400" "--serve ($label) /api/trace rejects non-numeric offset"
+      assert_eq "$(http_status "$port" 'api/trace?id=nonexistent-run')" "404" "--serve ($label) /api/trace returns 404 for unknown run ids"
+
+      # Completed rollout trace slimming + symlink containment.
+      local trc1_res trc1_compact trc1_off trc1_same sym_trc_res
+      trc1_res="$(http_req "$port" "api/trace?id=$RUN_ID_1")"
+      assert_eq "$(head -n 1 <<<"$trc1_res")" "200" "--serve ($label) /api/trace returns 200 for completed run"
+      trc1_compact="$(tail -n +4 <<<"$trc1_res" | tr -d ' ')"
+      assert_contains "$trc1_compact" '"found":true' "--serve ($label) /api/trace locates rollout by session_id"
+      assert_contains "$trc1_compact" '"active":false' "--serve ($label) /api/trace marks completed run inactive"
+      assert_contains "$trc1_res" "SUMMARY_REASONING_OK" "--serve ($label) /api/trace includes reasoning summary"
+      assert_contains "$trc1_res" "TRACE_CMD_OK" "--serve ($label) /api/trace includes tool_call input"
+      assert_contains "$trc1_res" "TRACE_OUT_OK" "--serve ($label) /api/trace includes tool_out output"
+      assert_contains "$trc1_res" "TRACE_COMMENTARY_OK" "--serve ($label) /api/trace includes assistant commentary"
+      assert_contains "$trc1_compact" '"cached_input":800' "--serve ($label) /api/trace returns granular token usage"
+      assert_contains "$trc1_compact" '"enc":true' "--serve ($label) /api/trace emits compact encrypted-only reasoning marker"
+      assert_not_contains "$trc1_res" "ENCRYPTED_BLOB_SHOULD_STRIP" "--serve ($label) /api/trace strips encrypted_content"
+      assert_not_contains "$trc1_res" "WORLD_STATE_SHOULD_STRIP" "--serve ($label) /api/trace strips world_state"
+      assert_not_contains "$trc1_res" "BASE_INSTR_SHOULD_STRIP" "--serve ($label) /api/trace strips session_meta base_instructions"
+      assert_not_contains "$trc1_res" "BOILERPLATE_STRIP" "--serve ($label) /api/trace strips injected user boilerplate"
+      trc1_off="$(sed -n 's/.*"offset":\([0-9][0-9]*\).*/\1/p' <<<"$trc1_compact" | head -n 1)"
+      trc1_same="$(http_body "$port" "api/trace?id=$RUN_ID_1&offset=${trc1_off:-0}" | tr -d ' ')"
+      assert_contains "$trc1_same" '"unchanged":true' "--serve ($label) /api/trace short-circuits when offset equals file size"
+      assert_contains "$trc1_same" '"events":[]' "--serve ($label) /api/trace returns empty events when unchanged"
+      if [[ -L "$FAKE_CODEX_HOME/sessions/$TODAY_PATH/rollout-2026-12-02T15-00-02-$SESS_SYM_UUID.jsonl" ]]; then
+        sym_trc_res="$(http_req "$port" "api/trace?id=20261202T150002Z_symtrc01")"
+        assert_not_contains "$sym_trc_res" "TOP_SECRET_MARKER" "--serve ($label) /api/trace never follows symlinked rollouts outside sessions dir"
+      fi
+
+      # End-to-end live active run lifecycle + dead-PID filtering + dedup + incremental trace.
+      local dead_pid live_gate live_sess live_rollout live_pid live_id active_res active_compact
+      local live_run_res live_trc_1 live_trc_1_c live_off_1 live_trc_2 live_trc_2_c
+      (exit 0) &
+      dead_pid=$!
+      wait "$dead_pid" || true
+      mkdir -p -- "$AUDIT_DIR/active"
+      printf '{"schema_version":1,"run_id":"20261202T150000Z_deadpid1","status":"running","started_at":"2026-12-02T15:00:00Z","wrapper_pid":%s,"child_pid":%s,"prompt_preview":"stale"}\n' "$dead_pid" "$dead_pid" >"$AUDIT_DIR/active/20261202T150000Z_deadpid1.json"
+      printf '{"schema_version":1,"run_id":"%s","status":"running","started_at":"2026-12-02T14:00:00Z","wrapper_pid":%s,"child_pid":%s,"prompt_preview":"dup"}\n' "$RUN_ID_1" "$$" "$$" >"$AUDIT_DIR/active/${RUN_ID_1}.json"
+
+      live_gate="$TMP_ROOT/live-gate-${label}"
+      rm -f -- "$live_gate"
+      live_sess="77777777-2222-3333-4444-555555555555"
+      live_rollout="$FAKE_CODEX_HOME/sessions/$TODAY_PATH/rollout-2026-12-05T14-00-00-$live_sess.jsonl"
+      printf '{"timestamp":"2026-12-05T14:00:01Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"lc-1","name":"exec","input":"LIVE_STEP_ONE"}}\n{"timestamp":"2026-12-05T14:00:02Z","type":"response_item","pay' >"$live_rollout"
+
+      PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT_DIR="$AUDIT_DIR" \
+        MOCK_CODEX_GATE_FILE="$live_gate" MOCK_CODEX_SESSION="$live_sess" MOCK_CODEX_MODEL="gpt-live-model" \
+        MOCK_CODEX_EFFORT="high" MOCK_CODEX_OUTPUT="LIVE_FINAL_OUTPUT_OK" \
+        bash "$WRAPPER" --cwd "$REPO_A" --scene backend --prompt "LIVE_PROMPT_BODY_${label}" >"$TMP_ROOT/live-out-${label}.txt" 2>&1 &
+      live_pid=$!
+      live_id=""
+      for _ in $(seq 1 80); do
+        active_res="$(http_body "$port" api/active || true)"
+        if grep -Fq "LIVE_PROMPT_BODY_${label}" <<<"$active_res"; then
+          live_id="$(sed -n 's/.*"run_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$active_res" | head -n 1)"
+          break
+        fi
+        sleep 0.05
+      done
+      active_compact="$(tr -d ' ' <<<"$active_res")"
+      assert_contains "$active_res" "LIVE_PROMPT_BODY_${label}" "--serve ($label) /api/active lists live run_codex invocation"
+      assert_not_contains "$active_res" "20261202T150000Z_deadpid1" "--serve ($label) /api/active filters stale dead-PID records"
+      assert_contains "$active_compact" '"stale_count":1' "--serve ($label) /api/active reports stale_count without modifying disk"
+      assert_not_contains "$active_res" "$RUN_ID_1" "--serve ($label) /api/active deduplicates runs already written to audit.jsonl"
+
+      if [[ -n "$live_id" ]]; then
+        live_run_res=""
+        for _ in $(seq 1 40); do
+          live_run_res="$(http_body "$port" "api/run?id=$live_id" || true)"
+          if grep -Fq "$live_sess" <<<"$live_run_res"; then break; fi
+          sleep 0.05
+        done
+        assert_contains "$(tr -d ' ' <<<"$live_run_res")" '"active":true' "--serve ($label) /api/run serves active run"
+        assert_contains "$live_run_res" "LIVE_PROMPT_BODY_${label}" "--serve ($label) /api/run returns live prompt snapshot"
+        assert_contains "$live_run_res" "LIVE_PROGRESS_MARKER_START" "--serve ($label) /api/run returns live raw.log tail"
+        assert_contains "$live_run_res" "$live_sess" "--serve ($label) /api/run extracts live session_id from log header"
+        assert_contains "$live_run_res" "gpt-live-model" "--serve ($label) /api/run extracts live model from log header"
+
+        live_trc_1="$(http_body "$port" "api/trace?id=$live_id&offset=0")"
+        live_trc_1_c="$(tr -d ' ' <<<"$live_trc_1")"
+        assert_contains "$live_trc_1_c" '"active":true' "--serve ($label) /api/trace marks active run live"
+        assert_contains "$live_trc_1" "LIVE_STEP_ONE" "--serve ($label) /api/trace streams completed JSONL line"
+        live_off_1="$(sed -n 's/.*"offset":\([0-9][0-9]*\).*/\1/p' <<<"$live_trc_1_c" | head -n 1)"
+        # Complete the partial trailing line and verify incremental read picks it up cleanly.
+        printf 'load":{"type":"custom_tool_call_output","call_id":"lc-1","output":"LIVE_STEP_TWO"}}\n' >>"$live_rollout"
+        live_trc_2="$(http_body "$port" "api/trace?id=$live_id&offset=${live_off_1:-0}")"
+        live_trc_2_c="$(tr -d ' ' <<<"$live_trc_2")"
+        assert_not_contains "$live_trc_2" "LIVE_STEP_ONE" "--serve ($label) /api/trace incremental offset skips already-read events"
+        assert_contains "$live_trc_2" "LIVE_STEP_TWO" "--serve ($label) /api/trace resumes cleanly across partial trailing JSON line"
+        assert_contains "$live_trc_2_c" '"unchanged":false' "--serve ($label) /api/trace reports changed when new line arrives"
+      fi
+
+      : >"$live_gate"
+      wait "$live_pid" || true
+      rm -f -- "$AUDIT_DIR/active/20261202T150000Z_deadpid1.json" "$AUDIT_DIR/active/${RUN_ID_1}.json" "$live_rollout"
+      if [[ -n "$live_id" ]]; then
+        assert_path_missing "$AUDIT_DIR/active/${live_id}.json" "run_codex.sh ($label) removes active manifest on exit"
+        assert_path_missing "$AUDIT_DIR/active/${live_id}.prompt.txt" "run_codex.sh ($label) removes active prompt snapshot on exit"
+        assert_path_missing "$AUDIT_DIR/active/${live_id}.log" "run_codex.sh ($label) removes active temp log on exit"
+        assert_contains "$(http_body "$port" "api/run?id=$live_id")" "LIVE_FINAL_OUTPUT_OK" "--serve ($label) /api/run transitions to completed output.md"
+        assert_not_contains "$(http_body "$port" api/active)" "$live_id" "--serve ($label) /api/active drops finished run"
+      fi
       assert_eq "$(http_status "$port" api/meta GET "evil.example:$port")" "403" "--serve ($label) rejects foreign Host headers"
       assert_eq "$(http_status "$port" api/meta GET "127.0.0.1:$port" "evil.example:$port")" "403" "--serve ($label) rejects duplicate Host headers"
       assert_eq "$(http_status "$port" api/meta GET "127.0.0.1:$port" "127.0.0.1:$port")" "403" "--serve ($label) rejects two identical Host headers"
@@ -834,6 +970,31 @@ JS
       set -e
       assert_eq "$rc_busy" "1" "--serve ($label) exits 1 when an explicit --port is busy"
       assert_contains "$busy_out" "unable to listen" "--serve ($label) busy-port error is clear"
+
+      # --no-sessions disables rollout trace reads.
+      local ns_port ns_pid ns_ready=0 ns_meta ns_trc
+      ns_port="$(pick_free_port)"
+      if [[ -n "$path_prefix" ]]; then
+        CODEX_HOME="$FAKE_CODEX_HOME" PATH="$path_prefix:$PATH" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --no-sessions --port "$ns_port" >"$TMP_ROOT/serve-nosess-${label}.log" 2>&1 &
+      else
+        CODEX_HOME="$FAKE_CODEX_HOME" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --no-sessions --port "$ns_port" >"$TMP_ROOT/serve-nosess-${label}.log" 2>&1 &
+      fi
+      ns_pid=$!
+      track_serve_pid "$ns_pid"
+      for _ in $(seq 1 50); do
+        if [[ "$(http_status "$ns_port" api/meta || true)" == "200" ]]; then ns_ready=1; break; fi
+        sleep 0.1
+      done
+      assert_eq "$ns_ready" "1" "--serve --no-sessions ($label) starts cleanly"
+      if [[ "$ns_ready" -eq 1 ]]; then
+        ns_meta="$(http_body "$ns_port" api/meta | tr -d ' ')"
+        assert_contains "$ns_meta" '"sessions_enabled":false' "--serve --no-sessions ($label) reports sessions_enabled=false"
+        ns_trc="$(http_body "$ns_port" "api/trace?id=$RUN_ID_1" | tr -d ' ')"
+        assert_contains "$ns_trc" '"enabled":false' "--serve --no-sessions ($label) /api/trace reports enabled=false"
+        assert_contains "$ns_trc" '"reason":"disabled"' "--serve --no-sessions ($label) /api/trace reports reason=disabled"
+        assert_not_contains "$ns_trc" "TRACE_CMD_OK" "--serve --no-sessions ($label) never reads rollout files"
+      fi
+      stop_serve_pid "$ns_pid"
     fi
 
     stop_serve_pid "$pid"

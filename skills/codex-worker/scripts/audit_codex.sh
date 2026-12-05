@@ -24,6 +24,7 @@ AUDIT_DIR_CLI=""
 SERVE_PORT=47815
 SERVE_PORT_EXPLICIT=0
 NO_OPEN=0
+NO_SESSIONS=0
 
 usage() {
   cat <<'EOF'
@@ -46,6 +47,8 @@ Serve options:
   --port <N>                Port for --serve (default: 47815; reuses an existing instance for
                             the same audit dir or auto-advances when --port is not given)
   --no-open                 Do not open the dashboard in the default browser
+  --no-sessions             Do not read Codex session rollouts under $CODEX_HOME/sessions
+                            (disables the Trace timeline tab; reads only the audit directory)
 
 Filters (combine with --recent or --stats):
   --repo [path]             Filter by repository or directory (default: current directory)
@@ -293,6 +296,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --no-open) NO_OPEN=1; shift ;;
+    --no-sessions) NO_SESSIONS=1; shift ;;
     --repo)
       shift
       if [[ $# -gt 0 && "$1" != -* ]]; then
@@ -463,9 +467,24 @@ if [[ "$ACTION" == "serve" ]]; then
     exit 1
   fi
 
+  SESSIONS_DIR=""
+  if [[ "$NO_SESSIONS" -eq 0 ]]; then
+    if [[ -n "${CODEX_HOME:-}" ]]; then
+      SESSIONS_DIR="$(expand_tilde_path "$CODEX_HOME")"
+      SESSIONS_DIR="${SESSIONS_DIR%/}/sessions"
+    elif [[ -n "${HOME:-}" ]]; then
+      SESSIONS_DIR="${HOME%/}/.codex/sessions"
+    fi
+    if [[ -n "$SESSIONS_DIR" ]]; then
+      SESSIONS_DIR="$(resolve_abs_path "$SESSIONS_DIR" 2>/dev/null || printf '%s' "$SESSIONS_DIR")"
+    fi
+  fi
+
   if [[ -n "$PYTHON_BIN" ]]; then
     # Feed the server source over stdin (avoids argv quoting limits in python launchers/shims).
-    exec "$PYTHON_BIN" - "$AUDIT_DIR" "$AUDIT_FILE" "$VIEWER_HTML" "$SERVE_PORT" "$SERVE_PORT_EXPLICIT" "$NO_OPEN" "$CYGPATH_BIN" <<'PY'
+    exec "$PYTHON_BIN" - "$AUDIT_DIR" "$AUDIT_FILE" "$VIEWER_HTML" "$SERVE_PORT" "$SERVE_PORT_EXPLICIT" "$NO_OPEN" "$CYGPATH_BIN" "$SESSIONS_DIR" "$NO_SESSIONS" <<'PY'
+import ctypes
+import datetime
 import errno
 import http.client
 import http.server
@@ -481,13 +500,32 @@ import time
 import urllib.parse
 import webbrowser
 
-raw_audit_dir, raw_audit_file, raw_viewer_html, base_port, port_explicit, no_open, cygpath_bin = sys.argv[1:8]
+raw_audit_dir, raw_audit_file, raw_viewer_html, base_port, port_explicit, no_open, cygpath_bin, raw_sessions_dir, no_sessions_flag = sys.argv[1:10]
 base_port = int(base_port)
+sessions_enabled = (no_sessions_flag != "1" and bool(raw_sessions_dir))
 SNAPSHOT_MAX = 2097152
 LOG_TAIL_MAX = 262144
+ACTIVE_JSON_MAX = 262144
+LOG_HEAD_MAX = 8192
+TRACE_CHUNK_MAX = 8388608
+TRACE_LINE_SKIP_MAX = 33554432
+TRACE_TEXT_MAX = 16384
+TRACE_MAX_EVENTS = 1500
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+SKIP_LINE_RE = re.compile(rb'^\s*\{.{0,180}"type"\s*:\s*"(world_state|session_meta)"')
+USER_BOILERPLATE_PREFIXES = (
+    "<environment_context>",
+    "<permissions",
+    "<collaboration_mode>",
+    "<user_instructions>",
+    "<skill>",
+    "<agents",
+    "# agents.md instructions",
+)
 CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; "
        "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 NATIVE_CACHE = {}
+SESSION_FILE_CACHE = {}
 
 
 def unc_share_root(p):
@@ -524,7 +562,10 @@ def to_native(path):
 
 audit_dir = to_native(raw_audit_dir)
 audit_file = to_native(raw_audit_file)
+active_dir = os.path.join(audit_dir, "active")
 viewer_html = to_native(raw_viewer_html)
+sessions_dir = to_native(raw_sessions_dir) if sessions_enabled else ""
+sessions_unc_root = unc_share_root(sessions_dir) if sessions_dir else ""
 audit_unc_root = unc_share_root(audit_dir)
 audit_real = os.path.realpath(audit_dir)
 audit_prefix_exact = audit_real if audit_real.endswith(os.sep) else audit_real + os.sep
@@ -628,6 +669,599 @@ def valid_run_id(value):
     return bool(value) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", value) is not None
 
 
+def valid_uuid(value):
+    return bool(value) and UUID_RE.fullmatch(str(value).strip()) is not None
+
+
+def parse_pos_int(value):
+    if isinstance(value, bool):
+        return 0
+    try:
+        n = int(value)
+        return n if n > 0 else 0
+    except Exception:
+        return 0
+
+
+def pid_alive(pid):
+    p = parse_pos_int(pid)
+    if p <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenProcess(0x1000, False, p)
+            if not h:
+                return ctypes.GetLastError() == 5
+            try:
+                code = ctypes.c_ulong(0)
+                if k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return code.value == 259
+                return False
+            finally:
+                k32.CloseHandle(h)
+        except Exception:
+            pass
+    try:
+        os.kill(p, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError as exc:
+        return exc.errno == errno.EPERM
+
+
+def record_alive(rec):
+    if not isinstance(rec, dict):
+        return False
+    return pid_alive(rec.get("wrapper_pid")) or pid_alive(rec.get("child_pid"))
+
+
+def ledger_run_ids():
+    ids = set()
+    if not os.path.isfile(audit_file):
+        return ids
+    try:
+        data, _ = read_bytes(audit_file)
+        text = data.decode("utf-8", "replace")
+        if text.startswith("\ufeff"):
+            text = text[1:]
+        for line in text.split("\n"):
+            if '"run_id"' not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and isinstance(rec.get("run_id"), str):
+                ids.add(rec["run_id"])
+    except OSError:
+        pass
+    return ids
+
+
+def load_active_file(path, expected_id=None):
+    if not path or os.path.islink(path):
+        return None
+    real = os.path.realpath(path)
+    if not is_within_audit_dir(real) or not os.path.isfile(real):
+        return None
+    try:
+        if os.path.getsize(real) > ACTIVE_JSON_MAX:
+            return None
+        data, _ = read_bytes(real, ACTIVE_JSON_MAX)
+        text = data.decode("utf-8", "replace")
+        if text.startswith("\ufeff"):
+            text = text[1:]
+        rec = json.loads(text)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict):
+        return None
+    rid = rec.get("run_id")
+    if not isinstance(rid, str) or not valid_run_id(rid):
+        return None
+    if expected_id is not None and rid != expected_id:
+        return None
+    rec["status"] = "running"
+    return rec
+
+
+def list_active_runs():
+    # Intentionally reads only tiny active/*.json manifests (never raw.log or session rollouts).
+    runs = []
+    stale = 0
+    if not os.path.isdir(active_dir) or os.path.islink(active_dir):
+        return runs, stale
+    active_real = os.path.realpath(active_dir)
+    if not is_within_audit_dir(active_real):
+        return runs, stale
+    done_ids = ledger_run_ids()
+    try:
+        entries = os.listdir(active_real)
+    except OSError:
+        return runs, stale
+    for name in entries:
+        if name.startswith(".") or not name.endswith(".json"):
+            continue
+        stem = name[:-5]
+        if not valid_run_id(stem):
+            continue
+        if stem in done_ids:
+            continue
+        rec = load_active_file(os.path.join(active_real, name), stem)
+        if rec is None:
+            continue
+        if not record_alive(rec):
+            stale += 1
+            continue
+        runs.append(rec)
+    runs.sort(key=lambda r: (str(r.get("started_at") or ""), str(r.get("run_id") or "")), reverse=True)
+    return runs, stale
+
+
+def find_active_record(run_id):
+    if not valid_run_id(run_id) or not os.path.isdir(active_dir) or os.path.islink(active_dir):
+        return None
+    active_real = os.path.realpath(active_dir)
+    if not is_within_audit_dir(active_real):
+        return None
+    return load_active_file(os.path.join(active_real, run_id + ".json"), run_id)
+
+
+def peek_log_header(rec):
+    meta = {
+        "session_id": str(rec.get("session_id") or rec.get("resumed_session_id") or ""),
+        "effective_model": str(rec.get("effective_model") or rec.get("requested_model") or ""),
+        "effective_effort": str(rec.get("effective_effort") or rec.get("requested_effort") or ""),
+        "effective_cwd": str(rec.get("effective_cwd") or rec.get("cwd") or ""),
+        "sandbox": str(rec.get("sandbox") or ""),
+    }
+    found = {}
+    for field in ("err_file", "log_file"):
+        p = str(rec.get(field) or "")
+        if not p:
+            continue
+        snap = read_snapshot(p, LOG_HEAD_MAX, False)
+        if not snap["exists"] or not snap["text"]:
+            continue
+        for raw_line in snap["text"].splitlines():
+            line = raw_line.rstrip("\r")
+            low = line.lower()
+            if "session_id" not in found and low.startswith("session id:"):
+                v = line.split(":", 1)[1].strip()
+                if valid_uuid(v):
+                    found["session_id"] = v
+            elif "effective_cwd" not in found and low.startswith("workdir:"):
+                v = line.split(":", 1)[1].strip()
+                if v:
+                    found["effective_cwd"] = v
+            elif "effective_model" not in found and low.startswith("model:"):
+                v = line.split(":", 1)[1].strip()
+                if v:
+                    found["effective_model"] = v
+            elif "effective_effort" not in found and low.startswith("reasoning effort:"):
+                v = line.split(":", 1)[1].strip()
+                if v:
+                    found["effective_effort"] = v
+            elif "sandbox" not in found and low.startswith("sandbox:"):
+                v = line.split(":", 1)[1].strip()
+                if v:
+                    found["sandbox"] = v
+    meta.update(found)
+    return meta
+
+
+def read_active_log(rec):
+    log_snap = read_snapshot(str(rec.get("log_file") or ""), LOG_TAIL_MAX, True)
+    err_path = str(rec.get("err_file") or "")
+    if not err_path:
+        return log_snap
+    err_snap = read_snapshot(err_path, LOG_TAIL_MAX, True)
+    if not err_snap["exists"] or not err_snap["text"]:
+        return log_snap
+    if not log_snap["exists"] or not log_snap["text"]:
+        return err_snap
+    combined = err_snap["text"]
+    if not combined.endswith("\n"):
+        combined += "\n"
+    combined += log_snap["text"]
+    trunc = err_snap["truncated"] or log_snap["truncated"]
+    encoded = combined.encode("utf-8", "replace")
+    if len(encoded) > LOG_TAIL_MAX:
+        combined = encoded[-LOG_TAIL_MAX:].decode("utf-8", "replace")
+        if "\n" in combined:
+            combined = combined.split("\n", 1)[1]
+        trunc = True
+    return {"text": combined, "truncated": trunc, "exists": True}
+
+
+def is_within_dir(real_path, root_real):
+    prefix = root_real if root_real.endswith(os.sep) else root_real + os.sep
+    if real_path.startswith(prefix):
+        return True
+    if not os.path.isdir(root_real):
+        return False
+    cur = os.path.dirname(real_path)
+    while True:
+        try:
+            if os.path.samefile(cur, root_real):
+                return True
+        except OSError:
+            return False
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+
+
+def safe_session_file(candidate, sess_real):
+    if not candidate or os.path.islink(candidate):
+        return ""
+    if os.name == "nt":
+        share = unc_share_root(candidate)
+        if share and share != sessions_unc_root:
+            return ""
+    try:
+        real = os.path.realpath(candidate)
+    except OSError:
+        return ""
+    if not is_within_dir(real, sess_real) or not os.path.isfile(real):
+        return ""
+    # Reject any symlinked ancestor between sess_real and candidate.
+    cur = os.path.dirname(candidate)
+    while cur and cur != sess_real:
+        if os.path.islink(cur):
+            return ""
+        try:
+            if os.path.samefile(cur, sess_real):
+                break
+        except OSError:
+            return ""
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return real
+
+
+def match_rollout_in_dir(dir_path, suffix_low, sess_real):
+    if not os.path.isdir(dir_path) or os.path.islink(dir_path):
+        return ""
+    try:
+        names = sorted(os.listdir(dir_path), reverse=True)
+    except OSError:
+        return ""
+    for name in names:
+        low = name.lower()
+        if low.startswith("rollout-") and low.endswith(suffix_low):
+            found = safe_session_file(os.path.join(dir_path, name), sess_real)
+            if found:
+                return found
+    return ""
+
+
+def find_session_rollout(session_id, started_at=""):
+    if not sessions_enabled or not sessions_dir or not valid_uuid(session_id):
+        return ""
+    if os.path.islink(sessions_dir) or not os.path.isdir(sessions_dir):
+        return ""
+    sess_real = os.path.realpath(sessions_dir)
+    key = session_id.strip().lower()
+    cached = SESSION_FILE_CACHE.get(key)
+    if cached:
+        ok = safe_session_file(cached, sess_real)
+        if ok:
+            return ok
+        SESSION_FILE_CACHE.pop(key, None)
+    suffix_low = "-" + key + ".jsonl"
+    # Probe date directory hinted by started_at (+/- 1 day for UTC vs local day boundaries) first.
+    if started_at and len(started_at) >= 10:
+        try:
+            base_day = datetime.date.fromisoformat(started_at[:10])
+            for delta in (0, -1, 1):
+                d = base_day + datetime.timedelta(days=delta)
+                cand_dir = os.path.join(sess_real, "%04d" % d.year, "%02d" % d.month, "%02d" % d.day)
+                hit = match_rollout_in_dir(cand_dir, suffix_low, sess_real)
+                if hit:
+                    if len(SESSION_FILE_CACHE) >= 512:
+                        SESSION_FILE_CACHE.clear()
+                    SESSION_FILE_CACHE[key] = hit
+                    return hit
+        except ValueError:
+            pass
+    # Check flat files directly under sessions_dir, then walk YYYY/MM/DD newest-first.
+    hit = match_rollout_in_dir(sess_real, suffix_low, sess_real)
+    if hit:
+        SESSION_FILE_CACHE[key] = hit
+        return hit
+    try:
+        years = sorted(os.listdir(sess_real), reverse=True)
+    except OSError:
+        return ""
+    for yr in years:
+        yp = os.path.join(sess_real, yr)
+        if not os.path.isdir(yp) or os.path.islink(yp):
+            continue
+        try:
+            months = sorted(os.listdir(yp), reverse=True)
+        except OSError:
+            continue
+        for mo in months:
+            mp = os.path.join(yp, mo)
+            if not os.path.isdir(mp) or os.path.islink(mp):
+                continue
+            try:
+                days = sorted(os.listdir(mp), reverse=True)
+            except OSError:
+                continue
+            for dy in days:
+                dp = os.path.join(mp, dy)
+                hit = match_rollout_in_dir(dp, suffix_low, sess_real)
+                if hit:
+                    if len(SESSION_FILE_CACHE) >= 512:
+                        SESSION_FILE_CACHE.clear()
+                    SESSION_FILE_CACHE[key] = hit
+                    return hit
+    return ""
+
+
+def trunc_text(text, limit=TRACE_TEXT_MAX):
+    s = str(text or "")
+    if len(s) > limit:
+        return s[:limit], True
+    return s, False
+
+
+def flatten_text(val):
+    if val is None:
+        return ""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        parts = []
+        for item in val:
+            if isinstance(item, str):
+                if item:
+                    parts.append(item)
+            elif isinstance(item, dict):
+                txt = item.get("text")
+                if not isinstance(txt, str):
+                    txt = item.get("summary_text")
+                if isinstance(txt, str) and txt:
+                    parts.append(txt)
+        return "\n".join(parts)
+    if isinstance(val, dict):
+        txt = val.get("text")
+        if isinstance(txt, str):
+            return txt
+        try:
+            return json.dumps(val, ensure_ascii=False)
+        except Exception:
+            return str(val)
+    return str(val)
+
+
+def opt_int(val):
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        return int(val)
+    except Exception:
+        return None
+
+
+def extract_usage(obj, ctx_win=None):
+    if not isinstance(obj, dict):
+        return None
+    u = {
+        "input": opt_int(obj.get("input_tokens")),
+        "cached_input": opt_int(obj.get("cached_input_tokens")),
+        "output": opt_int(obj.get("output_tokens")),
+        "reasoning_output": opt_int(obj.get("reasoning_output_tokens")),
+        "total": opt_int(obj.get("total_tokens")),
+        "ctx_window": opt_int(ctx_win),
+    }
+    if all(v is None for v in u.values()):
+        return None
+    return u
+
+
+def get_turn_id(payload):
+    tid = payload.get("turn_id")
+    if isinstance(tid, str) and tid:
+        return tid
+    meta = payload.get("internal_chat_message_metadata_passthrough")
+    if isinstance(meta, dict) and isinstance(meta.get("turn_id"), str):
+        return meta["turn_id"]
+    return ""
+
+
+def is_user_boilerplate(text):
+    low = text.lstrip().lower()
+    return any(low.startswith(pref) for pref in USER_BOILERPLATE_PREFIXES)
+
+
+def slim_trace_line(raw_line, is_first):
+    if not raw_line or SKIP_LINE_RE.match(raw_line):
+        return None, None
+    text = raw_line.decode("utf-8", "replace")
+    if is_first and text.startswith("\ufeff"):
+        text = text[1:]
+    text = text.strip()
+    if not text:
+        return None, None
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return None, None
+    if not isinstance(obj, dict):
+        return None, None
+    otype = obj.get("type")
+    ts = str(obj.get("timestamp") or "")
+    p = obj.get("payload")
+    if not isinstance(p, dict):
+        return None, None
+
+    if otype == "turn_context":
+        effort = str(p.get("effort") or "")
+        if not effort and isinstance(p.get("collaboration_mode"), dict):
+            settings = p["collaboration_mode"].get("settings")
+            if isinstance(settings, dict):
+                effort = str(settings.get("reasoning_effort") or "")
+        return {"k": "turn_ctx", "ts": ts, "tid": get_turn_id(p), "model": str(p.get("model") or ""), "effort": effort, "cwd": str(p.get("cwd") or "")}, None
+
+    if otype == "token_usage_record":
+        u_src = p.get("thread_token_usage") if isinstance(p.get("thread_token_usage"), dict) else p.get("usage")
+        u = extract_usage(u_src)
+        if u and isinstance(p.get("turn_token_usage"), dict):
+            u["turn_total"] = opt_int(p["turn_token_usage"].get("total_tokens"))
+        return None, u
+
+    if otype == "event_msg":
+        pt = p.get("type")
+        tid = get_turn_id(p)
+        if pt == "task_started":
+            return {"k": "turn_start", "ts": ts, "tid": tid, "ctx_window": opt_int(p.get("model_context_window"))}, None
+        if pt == "task_complete":
+            return {"k": "turn_end", "ts": ts, "tid": tid, "dur_ms": opt_int(p.get("duration_ms"))}, None
+        if pt == "turn_aborted":
+            return {"k": "turn_abort", "ts": ts, "tid": tid, "reason": str(p.get("reason") or "")}, None
+        if pt == "agent_reasoning":
+            rt, tr = trunc_text(str(p.get("text") or "").strip())
+            if rt:
+                return {"k": "reasoning", "ts": ts, "tid": tid, "text": rt, "enc": False, "trunc": tr}, None
+        if pt == "token_count" and isinstance(p.get("info"), dict):
+            info = p["info"]
+            u_src = info.get("total_token_usage") if isinstance(info.get("total_token_usage"), dict) else info.get("last_token_usage")
+            return None, extract_usage(u_src, info.get("model_context_window"))
+        return None, None
+
+    if otype == "response_item":
+        pt = p.get("type")
+        tid = get_turn_id(p)
+        if pt == "reasoning":
+            rtxt = flatten_text(p.get("summary")).strip()
+            if not rtxt:
+                rtxt = flatten_text(p.get("content")).strip()
+            has_enc = bool(p.get("encrypted_content"))
+            if rtxt or has_enc:
+                rt, tr = trunc_text(rtxt)
+                return {"k": "reasoning", "ts": ts, "tid": tid, "text": rt, "enc": (not rt and has_enc), "trunc": tr}, None
+            return None, None
+        if pt == "message":
+            role = str(p.get("role") or "")
+            if role not in ("assistant", "user"):
+                return None, None
+            mtxt = flatten_text(p.get("content")).strip()
+            if not mtxt:
+                return None, None
+            if role == "user" and is_user_boilerplate(mtxt):
+                return None, None
+            mt, tr = trunc_text(mtxt)
+            return {"k": "msg", "ts": ts, "tid": tid, "role": role, "phase": str(p.get("phase") or ""), "text": mt, "trunc": tr}, None
+        if pt in ("function_call", "custom_tool_call"):
+            raw_in = p.get("arguments") if pt == "function_call" else p.get("input")
+            in_str = raw_in if isinstance(raw_in, str) else ("" if raw_in is None else json.dumps(raw_in, ensure_ascii=False))
+            it, tr = trunc_text(in_str)
+            cid = str(p.get("call_id") or p.get("id") or "")
+            return {"k": "tool_call", "ts": ts, "tid": tid, "cid": cid, "id": str(p.get("id") or ""), "name": str(p.get("name") or "tool"), "input": it, "trunc": tr}, None
+        if pt == "local_shell_call":
+            act = p.get("action") if isinstance(p.get("action"), dict) else {}
+            cmd = act.get("command")
+            cmd_str = " ".join(str(x) for x in cmd) if isinstance(cmd, list) else str(cmd or "")
+            it, tr = trunc_text(cmd_str)
+            cid = str(p.get("call_id") or p.get("id") or "")
+            return {"k": "tool_call", "ts": ts, "tid": tid, "cid": cid, "id": str(p.get("id") or ""), "name": "shell", "input": it, "trunc": tr}, None
+        if pt == "web_search_call":
+            act = p.get("action") if isinstance(p.get("action"), dict) else {}
+            q = act.get("query") or p.get("query") or ""
+            if not q and isinstance(act.get("queries"), list):
+                q = ", ".join(str(x) for x in act["queries"])
+            it, tr = trunc_text(str(q))
+            cid = str(p.get("call_id") or p.get("id") or "")
+            return {"k": "tool_call", "ts": ts, "tid": tid, "cid": cid, "id": str(p.get("id") or ""), "name": "web_search", "input": it, "trunc": tr}, None
+        if pt in ("function_call_output", "custom_tool_call_output"):
+            out_str = flatten_text(p.get("output"))
+            ot, tr = trunc_text(out_str)
+            cid = str(p.get("call_id") or p.get("id") or "")
+            return {"k": "tool_out", "ts": ts, "tid": tid, "cid": cid, "id": str(p.get("id") or ""), "name": str(p.get("name") or ""), "output": ot, "trunc": tr}, None
+    return None, None
+
+
+def read_trace_chunk(file_path, offset, is_active):
+    size = os.path.getsize(file_path)
+    reset = False
+    if offset < 0:
+        offset = 0
+    if offset > size:
+        offset = 0
+        reset = True
+    if offset == size:
+        return {"offset": size, "size": size, "reset": reset, "unchanged": True, "has_more": False, "events": [], "usage": None}
+    events = []
+    latest_usage = None
+    cur_off = offset
+    with open(file_path, "rb") as fh:
+        fh.seek(offset)
+        buf = fh.read(TRACE_CHUNK_MAX)
+        nl_last = buf.rfind(b"\n")
+        if nl_last < 0:
+            if offset + len(buf) < size:
+                # Single oversized line exceeds TRACE_CHUNK_MAX: skip forward to the next newline.
+                skipped = len(buf)
+                while skipped < TRACE_LINE_SKIP_MAX:
+                    more = fh.read(262144)
+                    if not more:
+                        break
+                    pos = more.find(b"\n")
+                    if pos >= 0:
+                        cur_off = offset + skipped + pos + 1
+                        return {"offset": cur_off, "size": size, "reset": reset, "unchanged": False, "has_more": cur_off < size, "events": [], "usage": None}
+                    skipped += len(more)
+                cur_off = min(size, offset + skipped)
+                return {"offset": cur_off, "size": size, "reset": reset, "unchanged": False, "has_more": cur_off < size, "events": [], "usage": None}
+            if is_active:
+                # Active run may still be writing the trailing line without a newline yet.
+                return {"offset": offset, "size": size, "reset": reset, "unchanged": True, "has_more": False, "events": [], "usage": None}
+            chunk = buf
+        else:
+            chunk = buf[:nl_last + 1]
+        pos = 0
+        total = len(chunk)
+        while pos < total:
+            nl = chunk.find(b"\n", pos)
+            if nl < 0:
+                raw_line = chunk[pos:]
+                line_end = total
+            else:
+                raw_line = chunk[pos:nl]
+                line_end = nl + 1
+            ev, usage = slim_trace_line(raw_line, cur_off == 0)
+            cur_off = offset + line_end
+            pos = line_end
+            if usage is not None:
+                if latest_usage is None:
+                    latest_usage = usage
+                else:
+                    for uk, uv in usage.items():
+                        if uv is not None:
+                            latest_usage[uk] = uv
+            if ev is not None:
+                events.append(ev)
+                if len(events) >= TRACE_MAX_EVENTS:
+                    break
+    return {
+        "offset": cur_off,
+        "size": size,
+        "reset": reset,
+        "unchanged": False,
+        "has_more": cur_off < size,
+        "events": events,
+        "usage": latest_usage,
+    }
+
+
 def probe_existing(port):
     conn = None
     deadline = time.monotonic() + 0.5
@@ -653,7 +1287,12 @@ def probe_existing(port):
                 return False
             chunks.append(chunk)
         data = json.loads(b"".join(chunks).decode("utf-8", "replace"))
-        return isinstance(data, dict) and data.get("api_version") == 1 and same_audit_dir(data.get("audit_dir"))
+        return (
+            isinstance(data, dict)
+            and data.get("api_version") == 1
+            and same_audit_dir(data.get("audit_dir"))
+            and bool(data.get("sessions_enabled", False)) == sessions_enabled
+        )
     except Exception:
         return False
     finally:
@@ -759,6 +1398,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "ledger_file": audit_file,
                 "exists": exists,
                 "ledger_bytes": os.path.getsize(audit_file) if exists else 0,
+                "sessions_enabled": sessions_enabled,
+                "active_supported": True,
                 "server": "audit_codex.sh",
                 "runtime": "python3",
                 "api_version": 1,
@@ -766,22 +1407,122 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/api/ledger":
             body = read_bytes(audit_file)[0] if os.path.isfile(audit_file) else b""
             self._send(200, "application/x-ndjson; charset=utf-8", body)
+        elif path == "/api/active":
+            runs, stale = list_active_runs()
+            self._json(200, {
+                "runs": runs,
+                "stale_count": stale,
+                "server_time": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            })
         elif path == "/api/run":
             run_id = (urllib.parse.parse_qs(parsed.query).get("id") or [""])[0]
             if not valid_run_id(run_id):
                 self._json(400, {"error": "invalid run id"})
                 return
             rec = find_record(run_id)
-            if rec is None:
+            if rec is not None:
+                self._json(200, {
+                    "run_id": run_id,
+                    "active": False,
+                    "alive": False,
+                    "max_bytes": SNAPSHOT_MAX,
+                    "record": rec,
+                    "prompt": read_snapshot(str(rec.get("prompt_file") or ""), SNAPSHOT_MAX),
+                    "output": read_snapshot(str(rec.get("out_file") or ""), SNAPSHOT_MAX),
+                    "log": read_snapshot(str(rec.get("log_file") or ""), LOG_TAIL_MAX, True),
+                })
+                return
+            arec = find_active_record(run_id)
+            if arec is None:
                 self._json(404, {"error": "no audit record matched run_id '%s'" % run_id})
                 return
             self._json(200, {
                 "run_id": run_id,
+                "active": True,
+                "alive": record_alive(arec),
                 "max_bytes": SNAPSHOT_MAX,
-                "prompt": read_snapshot(str(rec.get("prompt_file") or ""), SNAPSHOT_MAX),
-                "output": read_snapshot(str(rec.get("out_file") or ""), SNAPSHOT_MAX),
-                "log": read_snapshot(str(rec.get("log_file") or ""), LOG_TAIL_MAX, True),
+                "meta": peek_log_header(arec),
+                "prompt": read_snapshot(str(arec.get("prompt_file") or ""), SNAPSHOT_MAX),
+                "output": {"text": "", "truncated": False, "exists": False},
+                "log": read_active_log(arec),
             })
+        elif path == "/api/trace":
+            qs = urllib.parse.parse_qs(parsed.query)
+            run_id = (qs.get("id") or [""])[0]
+            if not valid_run_id(run_id):
+                self._json(400, {"error": "invalid run id"})
+                return
+            off_raw = (qs.get("offset") or ["0"])[0]
+            if not re.fullmatch(r"[0-9]{1,15}", off_raw):
+                self._json(400, {"error": "invalid offset"})
+                return
+            offset = int(off_raw)
+            rec = find_record(run_id)
+            is_active = False
+            alive = False
+            live_meta = None
+            if rec is None:
+                rec = find_active_record(run_id)
+                if rec is None:
+                    self._json(404, {"error": "no audit record matched run_id '%s'" % run_id})
+                    return
+                is_active = True
+                alive = record_alive(rec)
+                live_meta = peek_log_header(rec)
+                sid = live_meta["session_id"]
+            else:
+                sid = str(rec.get("session_id") or rec.get("resumed_session_id") or "")
+            if not sessions_enabled:
+                self._json(200, {
+                    "run_id": run_id, "active": is_active, "alive": alive,
+                    "status": "running" if is_active else str(rec.get("status") or ""),
+                    "enabled": False, "found": False, "reason": "disabled",
+                    "session_id": sid if valid_uuid(sid) else "", "meta": live_meta,
+                    "offset": 0, "size": 0, "reset": False, "unchanged": False, "has_more": False,
+                    "events": [], "usage": None,
+                })
+                return
+            if not valid_uuid(sid):
+                self._json(200, {
+                    "run_id": run_id, "active": is_active, "alive": alive,
+                    "status": "running" if is_active else str(rec.get("status") or ""),
+                    "enabled": True, "found": False, "reason": "pending_session" if is_active else "no_session",
+                    "session_id": "", "meta": live_meta,
+                    "offset": 0, "size": 0, "reset": False, "unchanged": False, "has_more": False,
+                    "events": [], "usage": None,
+                })
+                return
+            rollout = find_session_rollout(sid, str(rec.get("started_at") or ""))
+            if not rollout:
+                self._json(200, {
+                    "run_id": run_id, "active": is_active, "alive": alive,
+                    "status": "running" if is_active else str(rec.get("status") or ""),
+                    "enabled": True, "found": False, "reason": "not_found",
+                    "session_id": sid, "meta": live_meta,
+                    "offset": 0, "size": 0, "reset": False, "unchanged": False, "has_more": False,
+                    "events": [], "usage": None,
+                })
+                return
+            try:
+                chunk = read_trace_chunk(rollout, offset, is_active)
+            except OSError:
+                self._json(200, {
+                    "run_id": run_id, "active": is_active, "alive": alive,
+                    "status": "running" if is_active else str(rec.get("status") or ""),
+                    "enabled": True, "found": False, "reason": "read_error",
+                    "session_id": sid, "meta": live_meta,
+                    "offset": offset, "size": 0, "reset": False, "unchanged": True, "has_more": False,
+                    "events": [], "usage": None,
+                })
+                return
+            resp_obj = {
+                "run_id": run_id, "active": is_active, "alive": alive,
+                "status": "running" if is_active else str(rec.get("status") or ""),
+                "enabled": True, "found": True, "reason": "",
+                "session_id": sid, "meta": live_meta,
+            }
+            resp_obj.update(chunk)
+            self._json(200, resp_obj)
         elif path == "/favicon.ico":
             self._send(204, "", b"")
         else:
@@ -852,20 +1593,35 @@ PY
   fi
 
   # Fallback when python3 is absent (or only an uninstalled macOS/Windows stub): zero-dep Node.js server.
-  exec "$NODE_BIN" - "$AUDIT_DIR" "$AUDIT_FILE" "$VIEWER_HTML" "$SERVE_PORT" "$SERVE_PORT_EXPLICIT" "$NO_OPEN" "$CYGPATH_BIN" <<'JS'
+  exec "$NODE_BIN" - "$AUDIT_DIR" "$AUDIT_FILE" "$VIEWER_HTML" "$SERVE_PORT" "$SERVE_PORT_EXPLICIT" "$NO_OPEN" "$CYGPATH_BIN" "$SESSIONS_DIR" "$NO_SESSIONS" <<'JS'
 'use strict';
 const cp = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
 
-const [rawAuditDir, rawAuditFile, rawViewerHtml, basePortRaw, portExplicit, noOpen, cygpathBin] = process.argv.slice(2);
+const [rawAuditDir, rawAuditFile, rawViewerHtml, basePortRaw, portExplicit, noOpen, cygpathBin, rawSessionsDir, noSessionsFlag] = process.argv.slice(2);
 const basePort = Number(basePortRaw);
+const sessionsEnabled = noSessionsFlag !== '1' && Boolean(rawSessionsDir);
 const SNAPSHOT_MAX = 2097152;
 const LOG_TAIL_MAX = 262144;
+const ACTIVE_JSON_MAX = 262144;
+const LOG_HEAD_MAX = 8192;
+const TRACE_CHUNK_MAX = 8388608;
+const TRACE_LINE_SKIP_MAX = 33554432;
+const TRACE_TEXT_MAX = 16384;
+const TRACE_MAX_EVENTS = 1500;
+const RUN_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const SKIP_LINE_RE = /^\s*\{.{0,180}"type"\s*:\s*"(world_state|session_meta)"/;
+const USER_BOILERPLATE_PREFIXES = [
+  '<environment_context>', '<permissions', '<collaboration_mode>',
+  '<user_instructions>', '<skill>', '<agents', '# agents.md instructions',
+];
 const CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; " +
   "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const nativeCache = Object.create(null);
+const sessionFileCache = new Map();
 
 function uncShareRoot(p) {
   if (process.platform !== 'win32' || !p) return '';
@@ -912,7 +1668,10 @@ function sameFile(a, b) {
 
 const auditDir = toNative(rawAuditDir);
 const auditFile = toNative(rawAuditFile);
+const activeDir = path.join(auditDir, 'active');
 const viewerHtml = toNative(rawViewerHtml);
+const sessionsDir = sessionsEnabled ? toNative(rawSessionsDir) : '';
+const sessionsUncRoot = sessionsDir ? uncShareRoot(sessionsDir) : '';
 const auditUncRoot = uncShareRoot(auditDir);
 const auditReal = realOrAbs(auditDir);
 const auditPrefixExact = auditReal.endsWith(path.sep) ? auditReal : auditReal + path.sep;
@@ -1007,6 +1766,484 @@ function findRecord(runId) {
   return found;
 }
 
+function isSymlink(p) {
+  try { return fs.lstatSync(p).isSymbolicLink(); } catch (_) { return false; }
+}
+
+function validRunId(v) {
+  return typeof v === 'string' && RUN_ID_RE.test(v);
+}
+
+function validUuid(v) {
+  return typeof v === 'string' && UUID_RE.test(v.trim());
+}
+
+function parsePosInt(v) {
+  if (typeof v === 'boolean' || v === null || v === undefined) return 0;
+  const n = Number(v);
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+function pidAlive(pid) {
+  const p = parsePosInt(pid);
+  if (p <= 0) return false;
+  try { process.kill(p, 0); return true; } catch (e) { return Boolean(e && e.code === 'EPERM'); }
+}
+
+function recordAlive(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  return pidAlive(rec.wrapper_pid) || pidAlive(rec.child_pid);
+}
+
+function ledgerRunIds() {
+  const ids = new Set();
+  if (!isFile(auditFile)) return ids;
+  try {
+    let rawText = readBytes(auditFile, 0, false).buf.toString('utf8');
+    if (rawText.charCodeAt(0) === 0xFEFF) rawText = rawText.slice(1);
+    for (const line of rawText.split('\n')) {
+      if (!line.includes('"run_id"')) continue;
+      try {
+        const rec = JSON.parse(line);
+        if (rec && typeof rec === 'object' && !Array.isArray(rec) && typeof rec.run_id === 'string') ids.add(rec.run_id);
+      } catch (_) {}
+    }
+  } catch (_) {}
+  return ids;
+}
+
+function loadActiveFile(filePath, expectedId) {
+  if (!filePath || isSymlink(filePath)) return null;
+  let real;
+  try { real = fs.realpathSync(filePath); } catch (_) { return null; }
+  if (!isWithinAuditDir(real) || !isFile(real)) return null;
+  let rec;
+  try {
+    if (fs.statSync(real).size > ACTIVE_JSON_MAX) return null;
+    let text = readBytes(real, ACTIVE_JSON_MAX, false).buf.toString('utf8');
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    rec = JSON.parse(text);
+  } catch (_) { return null; }
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return null;
+  if (!validRunId(rec.run_id)) return null;
+  if (expectedId !== null && expectedId !== undefined && rec.run_id !== expectedId) return null;
+  rec.status = 'running';
+  return rec;
+}
+
+function listActiveRuns() {
+  // Intentionally reads only tiny active/*.json manifests (never raw.log or session rollouts).
+  const runs = [];
+  let stale = 0;
+  if (!isDir(activeDir) || isSymlink(activeDir)) return { runs, stale };
+  let activeReal;
+  try { activeReal = fs.realpathSync(activeDir); } catch (_) { return { runs, stale }; }
+  if (!isWithinAuditDir(activeReal)) return { runs, stale };
+  const doneIds = ledgerRunIds();
+  let entries;
+  try { entries = fs.readdirSync(activeReal); } catch (_) { return { runs, stale }; }
+  for (const name of entries) {
+    if (name.startsWith('.') || !name.endsWith('.json')) continue;
+    const stem = name.slice(0, -5);
+    if (!validRunId(stem) || doneIds.has(stem)) continue;
+    const rec = loadActiveFile(path.join(activeReal, name), stem);
+    if (!rec) continue;
+    if (!recordAlive(rec)) { stale++; continue; }
+    runs.push(rec);
+  }
+  runs.sort((a, b) => {
+    const sa = String(a.started_at || ''), sb = String(b.started_at || '');
+    if (sa !== sb) return sa < sb ? 1 : -1;
+    const ra = String(a.run_id || ''), rb = String(b.run_id || '');
+    return ra < rb ? 1 : (ra > rb ? -1 : 0);
+  });
+  return { runs, stale };
+}
+
+function findActiveRecord(runId) {
+  if (!validRunId(runId) || !isDir(activeDir) || isSymlink(activeDir)) return null;
+  let activeReal;
+  try { activeReal = fs.realpathSync(activeDir); } catch (_) { return null; }
+  if (!isWithinAuditDir(activeReal)) return null;
+  return loadActiveFile(path.join(activeReal, runId + '.json'), runId);
+}
+
+function peekLogHeader(rec) {
+  const meta = {
+    session_id: String(rec.session_id || rec.resumed_session_id || ''),
+    effective_model: String(rec.effective_model || rec.requested_model || ''),
+    effective_effort: String(rec.effective_effort || rec.requested_effort || ''),
+    effective_cwd: String(rec.effective_cwd || rec.cwd || ''),
+    sandbox: String(rec.sandbox || ''),
+  };
+  const found = Object.create(null);
+  for (const field of ['err_file', 'log_file']) {
+    const p = String(rec[field] || '');
+    if (!p) continue;
+    const snap = readSnapshot(p, LOG_HEAD_MAX, false);
+    if (!snap.exists || !snap.text) continue;
+    for (const rawLine of snap.text.split(/\r?\n/)) {
+      const low = rawLine.toLowerCase();
+      const ci = rawLine.indexOf(':');
+      if (ci < 0) continue;
+      const v = rawLine.slice(ci + 1).trim();
+      if (!('session_id' in found) && low.startsWith('session id:') && validUuid(v)) found.session_id = v;
+      else if (!('effective_cwd' in found) && low.startsWith('workdir:') && v) found.effective_cwd = v;
+      else if (!('effective_model' in found) && low.startsWith('model:') && v) found.effective_model = v;
+      else if (!('effective_effort' in found) && low.startsWith('reasoning effort:') && v) found.effective_effort = v;
+      else if (!('sandbox' in found) && low.startsWith('sandbox:') && v) found.sandbox = v;
+    }
+  }
+  return Object.assign(meta, found);
+}
+
+function readActiveLog(rec) {
+  const logSnap = readSnapshot(String(rec.log_file || ''), LOG_TAIL_MAX, true);
+  const errPath = String(rec.err_file || '');
+  if (!errPath) return logSnap;
+  const errSnap = readSnapshot(errPath, LOG_TAIL_MAX, true);
+  if (!errSnap.exists || !errSnap.text) return logSnap;
+  if (!logSnap.exists || !logSnap.text) return errSnap;
+  let combined = errSnap.text + (errSnap.text.endsWith('\n') ? '' : '\n') + logSnap.text;
+  let trunc = errSnap.truncated || logSnap.truncated;
+  const buf = Buffer.from(combined, 'utf8');
+  if (buf.length > LOG_TAIL_MAX) {
+    combined = buf.subarray(buf.length - LOG_TAIL_MAX).toString('utf8');
+    const nl = combined.indexOf('\n');
+    if (nl >= 0) combined = combined.slice(nl + 1);
+    trunc = true;
+  }
+  return { text: combined, truncated: trunc, exists: true };
+}
+
+function isWithinDir(realPath, rootReal) {
+  const prefix = rootReal.endsWith(path.sep) ? rootReal : rootReal + path.sep;
+  if (realPath.startsWith(prefix)) return true;
+  if (!isDir(rootReal)) return false;
+  let cur = path.dirname(realPath);
+  while (true) {
+    if (sameFile(cur, rootReal)) return true;
+    const parent = path.dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
+function safeSessionFile(candidate, sessReal) {
+  if (!candidate || isSymlink(candidate)) return '';
+  if (process.platform === 'win32') {
+    const share = uncShareRoot(candidate);
+    if (share && share !== sessionsUncRoot) return '';
+  }
+  let real;
+  try { real = fs.realpathSync(candidate); } catch (_) { return ''; }
+  if (!isWithinDir(real, sessReal) || !isFile(real)) return '';
+  let cur = path.dirname(candidate);
+  while (cur && cur !== sessReal) {
+    if (isSymlink(cur)) return '';
+    if (sameFile(cur, sessReal)) break;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return real;
+}
+
+function matchRolloutInDir(dirPath, suffixLow, sessReal) {
+  if (!isDir(dirPath) || isSymlink(dirPath)) return '';
+  let names;
+  try { names = fs.readdirSync(dirPath).sort().reverse(); } catch (_) { return ''; }
+  for (const name of names) {
+    const low = name.toLowerCase();
+    if (low.startsWith('rollout-') && low.endsWith(suffixLow)) {
+      const hit = safeSessionFile(path.join(dirPath, name), sessReal);
+      if (hit) return hit;
+    }
+  }
+  return '';
+}
+
+function findSessionRollout(sessionId, startedAt) {
+  if (!sessionsEnabled || !sessionsDir || !validUuid(sessionId)) return '';
+  if (isSymlink(sessionsDir) || !isDir(sessionsDir)) return '';
+  let sessReal;
+  try { sessReal = fs.realpathSync(sessionsDir); } catch (_) { return ''; }
+  const key = sessionId.trim().toLowerCase();
+  const cached = sessionFileCache.get(key);
+  if (cached) {
+    const ok = safeSessionFile(cached, sessReal);
+    if (ok) return ok;
+    sessionFileCache.delete(key);
+  }
+  const cacheSet = (hit) => {
+    if (sessionFileCache.size >= 512) sessionFileCache.clear();
+    sessionFileCache.set(key, hit);
+    return hit;
+  };
+  const suffixLow = `-${key}.jsonl`;
+  if (startedAt && startedAt.length >= 10) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(startedAt);
+    if (m) {
+      const baseMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      for (const delta of [0, -1, 1]) {
+        const d = new Date(baseMs + delta * 86400000);
+        const y = String(d.getUTCFullYear()).padStart(4, '0');
+        const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const dy = String(d.getUTCDate()).padStart(2, '0');
+        const hit = matchRolloutInDir(path.join(sessReal, y, mo, dy), suffixLow, sessReal);
+        if (hit) return cacheSet(hit);
+      }
+    }
+  }
+  let hit = matchRolloutInDir(sessReal, suffixLow, sessReal);
+  if (hit) return cacheSet(hit);
+  let years;
+  try { years = fs.readdirSync(sessReal).sort().reverse(); } catch (_) { return ''; }
+  for (const yr of years) {
+    const yp = path.join(sessReal, yr);
+    if (!isDir(yp) || isSymlink(yp)) continue;
+    let months;
+    try { months = fs.readdirSync(yp).sort().reverse(); } catch (_) { continue; }
+    for (const mo of months) {
+      const mp = path.join(yp, mo);
+      if (!isDir(mp) || isSymlink(mp)) continue;
+      let days;
+      try { days = fs.readdirSync(mp).sort().reverse(); } catch (_) { continue; }
+      for (const dy of days) {
+        hit = matchRolloutInDir(path.join(mp, dy), suffixLow, sessReal);
+        if (hit) return cacheSet(hit);
+      }
+    }
+  }
+  return '';
+}
+
+function truncText(val, limit = TRACE_TEXT_MAX) {
+  const s = val === null || val === undefined ? '' : String(val);
+  if (s.length > limit) return [s.slice(0, limit), true];
+  return [s, false];
+}
+
+function flattenText(val) {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val)) {
+    const parts = [];
+    for (const item of val) {
+      if (typeof item === 'string') { if (item) parts.push(item); }
+      else if (item && typeof item === 'object') {
+        const txt = typeof item.text === 'string' ? item.text : (typeof item.summary_text === 'string' ? item.summary_text : '');
+        if (txt) parts.push(txt);
+      }
+    }
+    return parts.join('\n');
+  }
+  if (typeof val === 'object') {
+    if (typeof val.text === 'string') return val.text;
+    try { return JSON.stringify(val); } catch (_) { return String(val); }
+  }
+  return String(val);
+}
+
+function optInt(val) {
+  if (typeof val === 'boolean' || val === null || val === undefined) return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.trunc(n) : null;
+}
+
+function extractUsage(obj, ctxWin) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const u = {
+    input: optInt(obj.input_tokens),
+    cached_input: optInt(obj.cached_input_tokens),
+    output: optInt(obj.output_tokens),
+    reasoning_output: optInt(obj.reasoning_output_tokens),
+    total: optInt(obj.total_tokens),
+    ctx_window: optInt(ctxWin),
+  };
+  return Object.values(u).every((v) => v === null) ? null : u;
+}
+
+function getTurnId(p) {
+  if (typeof p.turn_id === 'string' && p.turn_id) return p.turn_id;
+  const m = p.internal_chat_message_metadata_passthrough;
+  return (m && typeof m === 'object' && typeof m.turn_id === 'string') ? m.turn_id : '';
+}
+
+function isUserBoilerplate(text) {
+  const low = text.trimStart().toLowerCase();
+  return USER_BOILERPLATE_PREFIXES.some((pref) => low.startsWith(pref));
+}
+
+function slimTraceLine(rawBuf, isFirst) {
+  if (!rawBuf || rawBuf.length === 0) return [null, null];
+  const head = rawBuf.subarray(0, Math.min(rawBuf.length, 240)).toString('utf8');
+  if (SKIP_LINE_RE.test(head)) return [null, null];
+  let text = rawBuf.toString('utf8');
+  if (isFirst && text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+  text = text.trim();
+  if (!text) return [null, null];
+  let obj;
+  try { obj = JSON.parse(text); } catch (_) { return [null, null]; }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return [null, null];
+  const otype = obj.type;
+  const ts = String(obj.timestamp || '');
+  const p = obj.payload;
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return [null, null];
+
+  if (otype === 'turn_context') {
+    let effort = String(p.effort || '');
+    if (!effort && p.collaboration_mode && p.collaboration_mode.settings) {
+      effort = String(p.collaboration_mode.settings.reasoning_effort || '');
+    }
+    return [{ k: 'turn_ctx', ts, tid: getTurnId(p), model: String(p.model || ''), effort, cwd: String(p.cwd || '') }, null];
+  }
+  if (otype === 'token_usage_record') {
+    const uSrc = (p.thread_token_usage && typeof p.thread_token_usage === 'object') ? p.thread_token_usage : p.usage;
+    const u = extractUsage(uSrc, null);
+    if (u && p.turn_token_usage && typeof p.turn_token_usage === 'object') u.turn_total = optInt(p.turn_token_usage.total_tokens);
+    return [null, u];
+  }
+  if (otype === 'event_msg') {
+    const pt = p.type;
+    const tid = getTurnId(p);
+    if (pt === 'task_started') return [{ k: 'turn_start', ts, tid, ctx_window: optInt(p.model_context_window) }, null];
+    if (pt === 'task_complete') return [{ k: 'turn_end', ts, tid, dur_ms: optInt(p.duration_ms) }, null];
+    if (pt === 'turn_aborted') return [{ k: 'turn_abort', ts, tid, reason: String(p.reason || '') }, null];
+    if (pt === 'agent_reasoning') {
+      const [rt, tr] = truncText(String(p.text || '').trim());
+      if (rt) return [{ k: 'reasoning', ts, tid, text: rt, enc: false, trunc: tr }, null];
+    }
+    if (pt === 'token_count' && p.info && typeof p.info === 'object') {
+      const uSrc = (p.info.total_token_usage && typeof p.info.total_token_usage === 'object') ? p.info.total_token_usage : p.info.last_token_usage;
+      return [null, extractUsage(uSrc, p.info.model_context_window)];
+    }
+    return [null, null];
+  }
+  if (otype === 'response_item') {
+    const pt = p.type;
+    const tid = getTurnId(p);
+    if (pt === 'reasoning') {
+      let rtxt = flattenText(p.summary).trim();
+      if (!rtxt) rtxt = flattenText(p.content).trim();
+      const hasEnc = Boolean(p.encrypted_content);
+      if (rtxt || hasEnc) {
+        const [rt, tr] = truncText(rtxt);
+        return [{ k: 'reasoning', ts, tid, text: rt, enc: !rt && hasEnc, trunc: tr }, null];
+      }
+      return [null, null];
+    }
+    if (pt === 'message') {
+      const role = String(p.role || '');
+      if (role !== 'assistant' && role !== 'user') return [null, null];
+      const mtxt = flattenText(p.content).trim();
+      if (!mtxt) return [null, null];
+      if (role === 'user' && isUserBoilerplate(mtxt)) return [null, null];
+      const [mt, tr] = truncText(mtxt);
+      return [{ k: 'msg', ts, tid, role, phase: String(p.phase || ''), text: mt, trunc: tr }, null];
+    }
+    if (pt === 'function_call' || pt === 'custom_tool_call') {
+      const rawIn = pt === 'function_call' ? p.arguments : p.input;
+      const inStr = typeof rawIn === 'string' ? rawIn : (rawIn === null || rawIn === undefined ? '' : JSON.stringify(rawIn));
+      const [it, tr] = truncText(inStr);
+      const cid = String(p.call_id || p.id || '');
+      return [{ k: 'tool_call', ts, tid, cid, id: String(p.id || ''), name: String(p.name || 'tool'), input: it, trunc: tr }, null];
+    }
+    if (pt === 'local_shell_call') {
+      const act = (p.action && typeof p.action === 'object') ? p.action : {};
+      const cmdStr = Array.isArray(act.command) ? act.command.map(String).join(' ') : String(act.command || '');
+      const [it, tr] = truncText(cmdStr);
+      const cid = String(p.call_id || p.id || '');
+      return [{ k: 'tool_call', ts, tid, cid, id: String(p.id || ''), name: 'shell', input: it, trunc: tr }, null];
+    }
+    if (pt === 'web_search_call') {
+      const act = (p.action && typeof p.action === 'object') ? p.action : {};
+      let q = act.query || p.query || '';
+      if (!q && Array.isArray(act.queries)) q = act.queries.map(String).join(', ');
+      const [it, tr] = truncText(String(q));
+      const cid = String(p.call_id || p.id || '');
+      return [{ k: 'tool_call', ts, tid, cid, id: String(p.id || ''), name: 'web_search', input: it, trunc: tr }, null];
+    }
+    if (pt === 'function_call_output' || pt === 'custom_tool_call_output') {
+      const [ot, tr] = truncText(flattenText(p.output));
+      const cid = String(p.call_id || p.id || '');
+      return [{ k: 'tool_out', ts, tid, cid, id: String(p.id || ''), name: String(p.name || ''), output: ot, trunc: tr }, null];
+    }
+  }
+  return [null, null];
+}
+
+function readTraceChunk(filePath, startOffset, isActive) {
+  const size = fs.statSync(filePath).size;
+  let offset = startOffset < 0 ? 0 : startOffset;
+  let reset = false;
+  if (offset > size) { offset = 0; reset = true; }
+  if (offset === size) return { offset: size, size, reset, unchanged: true, has_more: false, events: [], usage: null };
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const want = Math.min(TRACE_CHUNK_MAX, size - offset);
+    const raw = Buffer.allocUnsafe(want);
+    let got = 0;
+    while (got < want) {
+      const n = fs.readSync(fd, raw, got, want - got, offset + got);
+      if (n <= 0) break;
+      got += n;
+    }
+    const buf = got < want ? raw.subarray(0, got) : raw;
+    const nlLast = buf.lastIndexOf(0x0A);
+    let chunk;
+    if (nlLast < 0) {
+      if (offset + buf.length < size) {
+        let skipped = buf.length;
+        const scan = Buffer.allocUnsafe(262144);
+        while (skipped < TRACE_LINE_SKIP_MAX) {
+          const n = fs.readSync(fd, scan, 0, scan.length, offset + skipped);
+          if (n <= 0) break;
+          const pos = scan.subarray(0, n).indexOf(0x0A);
+          if (pos >= 0) {
+            const nextOff = offset + skipped + pos + 1;
+            return { offset: nextOff, size, reset, unchanged: false, has_more: nextOff < size, events: [], usage: null };
+          }
+          skipped += n;
+        }
+        const nextOff = Math.min(size, offset + skipped);
+        return { offset: nextOff, size, reset, unchanged: false, has_more: nextOff < size, events: [], usage: null };
+      }
+      if (isActive) return { offset, size, reset, unchanged: true, has_more: false, events: [], usage: null };
+      chunk = buf;
+    } else {
+      chunk = buf.subarray(0, nlLast + 1);
+    }
+    const events = [];
+    let latestUsage = null;
+    let curOff = offset;
+    let pos = 0;
+    while (pos < chunk.length) {
+      const nl = chunk.indexOf(0x0A, pos);
+      const rawLine = nl < 0 ? chunk.subarray(pos) : chunk.subarray(pos, nl);
+      const lineEnd = nl < 0 ? chunk.length : nl + 1;
+      const [ev, usage] = slimTraceLine(rawLine, curOff === 0);
+      curOff = offset + lineEnd;
+      pos = lineEnd;
+      if (usage) {
+        if (!latestUsage) latestUsage = usage;
+        else {
+          for (const k of Object.keys(usage)) {
+            if (usage[k] !== null && usage[k] !== undefined) latestUsage[k] = usage[k];
+          }
+        }
+      }
+      if (ev) {
+        events.push(ev);
+        if (events.length >= TRACE_MAX_EVENTS) break;
+      }
+    }
+    return { offset: curOff, size, reset, unchanged: false, has_more: curOff < size, events, usage: latestUsage };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function send(res, code, ctype, body, headOnly, csp) {
   const buf = body || Buffer.alloc(0);
   const headers = {
@@ -1065,6 +2302,8 @@ function handleRequest(req, res) {
       ledger_file: auditFile,
       exists,
       ledger_bytes: exists ? fs.statSync(auditFile).size : 0,
+      sessions_enabled: sessionsEnabled,
+      active_supported: true,
       server: 'audit_codex.sh',
       runtime: 'node',
       api_version: 1,
@@ -1072,24 +2311,126 @@ function handleRequest(req, res) {
   } else if (p === '/api/ledger') {
     const body = isFile(auditFile) ? readBytes(auditFile, 0, false).buf : Buffer.alloc(0);
     send(res, 200, 'application/x-ndjson; charset=utf-8', body, headOnly);
+  } else if (p === '/api/active') {
+    const info = listActiveRuns();
+    sendJson(res, 200, {
+      runs: info.runs,
+      stale_count: info.stale,
+      server_time: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    }, headOnly);
   } else if (p === '/api/run') {
     const runId = parsed.searchParams.get('id') || '';
-    if (!/^[A-Za-z0-9._-]{1,128}$/.test(runId)) {
+    if (!validRunId(runId)) {
       sendJson(res, 400, { error: 'invalid run id' }, headOnly);
       return;
     }
     const rec = findRecord(runId);
-    if (!rec) {
+    if (rec) {
+      sendJson(res, 200, {
+        run_id: runId,
+        active: false,
+        alive: false,
+        max_bytes: SNAPSHOT_MAX,
+        record: rec,
+        prompt: readSnapshot(String(rec.prompt_file || ''), SNAPSHOT_MAX, false),
+        output: readSnapshot(String(rec.out_file || ''), SNAPSHOT_MAX, false),
+        log: readSnapshot(String(rec.log_file || ''), LOG_TAIL_MAX, true),
+      }, headOnly);
+      return;
+    }
+    const arec = findActiveRecord(runId);
+    if (!arec) {
       sendJson(res, 404, { error: `no audit record matched run_id '${runId}'` }, headOnly);
       return;
     }
     sendJson(res, 200, {
       run_id: runId,
+      active: true,
+      alive: recordAlive(arec),
       max_bytes: SNAPSHOT_MAX,
-      prompt: readSnapshot(String(rec.prompt_file || ''), SNAPSHOT_MAX, false),
-      output: readSnapshot(String(rec.out_file || ''), SNAPSHOT_MAX, false),
-      log: readSnapshot(String(rec.log_file || ''), LOG_TAIL_MAX, true),
+      meta: peekLogHeader(arec),
+      prompt: readSnapshot(String(arec.prompt_file || ''), SNAPSHOT_MAX, false),
+      output: { text: '', truncated: false, exists: false },
+      log: readActiveLog(arec),
     }, headOnly);
+  } else if (p === '/api/trace') {
+    const runId = parsed.searchParams.get('id') || '';
+    if (!validRunId(runId)) {
+      sendJson(res, 400, { error: 'invalid run id' }, headOnly);
+      return;
+    }
+    const offRaw = parsed.searchParams.get('offset') || '0';
+    if (!/^[0-9]{1,15}$/.test(offRaw)) {
+      sendJson(res, 400, { error: 'invalid offset' }, headOnly);
+      return;
+    }
+    const offset = Number(offRaw);
+    let rec = findRecord(runId);
+    let isActive = false;
+    let alive = false;
+    let liveMeta = null;
+    let sid = '';
+    if (!rec) {
+      rec = findActiveRecord(runId);
+      if (!rec) {
+        sendJson(res, 404, { error: `no audit record matched run_id '${runId}'` }, headOnly);
+        return;
+      }
+      isActive = true;
+      alive = recordAlive(rec);
+      liveMeta = peekLogHeader(rec);
+      sid = liveMeta.session_id;
+    } else {
+      sid = String(rec.session_id || rec.resumed_session_id || '');
+    }
+    const statusStr = isActive ? 'running' : String(rec.status || '');
+    if (!sessionsEnabled) {
+      sendJson(res, 200, {
+        run_id: runId, active: isActive, alive, status: statusStr,
+        enabled: false, found: false, reason: 'disabled',
+        session_id: validUuid(sid) ? sid : '', meta: liveMeta,
+        offset: 0, size: 0, reset: false, unchanged: false, has_more: false,
+        events: [], usage: null,
+      }, headOnly);
+      return;
+    }
+    if (!validUuid(sid)) {
+      sendJson(res, 200, {
+        run_id: runId, active: isActive, alive, status: statusStr,
+        enabled: true, found: false, reason: isActive ? 'pending_session' : 'no_session',
+        session_id: '', meta: liveMeta,
+        offset: 0, size: 0, reset: false, unchanged: false, has_more: false,
+        events: [], usage: null,
+      }, headOnly);
+      return;
+    }
+    const rollout = findSessionRollout(sid, String(rec.started_at || ''));
+    if (!rollout) {
+      sendJson(res, 200, {
+        run_id: runId, active: isActive, alive, status: statusStr,
+        enabled: true, found: false, reason: 'not_found',
+        session_id: sid, meta: liveMeta,
+        offset: 0, size: 0, reset: false, unchanged: false, has_more: false,
+        events: [], usage: null,
+      }, headOnly);
+      return;
+    }
+    let chunk;
+    try { chunk = readTraceChunk(rollout, offset, isActive); } catch (_) {
+      sendJson(res, 200, {
+        run_id: runId, active: isActive, alive, status: statusStr,
+        enabled: true, found: false, reason: 'read_error',
+        session_id: sid, meta: liveMeta,
+        offset, size: 0, reset: false, unchanged: true, has_more: false,
+        events: [], usage: null,
+      }, headOnly);
+      return;
+    }
+    sendJson(res, 200, Object.assign({
+      run_id: runId, active: isActive, alive, status: statusStr,
+      enabled: true, found: true, reason: '',
+      session_id: sid, meta: liveMeta,
+    }, chunk), headOnly);
   } else if (p === '/favicon.ico') {
     send(res, 204, '', null, headOnly);
   } else {
@@ -1134,7 +2475,7 @@ function probeExisting(port) {
         if (!res.complete) { finish(false); return; }
         try {
           const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-          finish(Boolean(data && typeof data === 'object' && data.api_version === 1 && sameAuditDir(data.audit_dir)));
+          finish(Boolean(data && typeof data === 'object' && data.api_version === 1 && sameAuditDir(data.audit_dir) && Boolean(data.sessions_enabled) === sessionsEnabled));
         } catch (_) { finish(false); }
       });
     });

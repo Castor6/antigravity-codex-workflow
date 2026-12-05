@@ -279,16 +279,17 @@ Prefer a browser? Start the local dashboard (replace the prefix with `skills/cod
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\skills\codex-worker\scripts\audit_codex.ps1" --serve
 ```
 
-It opens `http://127.0.0.1:47815/` (when the default port range is already in use by a dashboard for the same audit directory, it reuses that instance; use `--port <N>` to pin a port, `--no-open` to skip launching the browser) with:
+It opens `http://127.0.0.1:47815/` (when the default port range is already in use by a dashboard with the same audit directory and `--no-sessions` setting, it reuses that instance; use `--port <N>` to pin a port, `--no-open` to skip launching the browser, `--no-sessions` to restrict reads strictly to the audit directory and disable session traces) with:
 
+- **Running tasks band**: tracks in-progress `run_codex.sh` / `run_codex.ps1` invocations (`~/.codex-worker/active/`, verified by live PID and excluded from completed KPIs) with a local ticking elapsed timer. Only the single open running task refreshes incrementally (every 2.5s while foregrounded); unopened runs are never read.
 - **KPI cards**: run count, success rate, session-deduplicated tokens, total/average duration, Codex sessions & resumes, Frontier L3 count, and Antigravity vs. manual callers.
 - **Activity chart**: runs per day stacked by status, or deduplicated tokens per day.
 - **Breakdowns by scene / model / repo**: click any bar to filter.
 - **Filterable, sortable run table**: filter by time range, repo, scene, model, status, or caller, plus full-text search over run_id, prompt preview, session, conversation, and branch.
-- **Run detail drawer**: full metadata, a copyable `conversation://` link, rendered `output.md`, `prompt.txt`, and the `raw.log` tail for failed runs. Use `j`/`k` to step through runs and `Esc` to close.
+- **Run detail drawer**: full metadata, a copyable `conversation://` link, rendered `output.md`, `Trace` (slimmed, incrementally-loaded intermediate steps from the run's linked Codex rollout under `$CODEX_HOME/sessions` — reasoning summaries, collapsible tool calls & outputs, commentary updates, per-turn toggle for resumed sessions, and token breakdown; falls back to live `raw.log` while awaiting `session_id`), `prompt.txt`, and the `raw.log` tail for active/failed runs. Use `j`/`k` to step through runs and `Esc` to close.
 - Light/dark themes, English/Chinese UI, and optional 15s auto-refresh.
 
-The dashboard is **read-only and bound to `127.0.0.1` only**. It rejects foreign `Host` headers (DNS-rebinding guard), only serves snapshot files inside the audit directory, and sends no CORS headers. The page itself is a single self-contained file (`scripts/audit_viewer.html`, no CDN or build step). You can also open it directly and drop in an `audit.jsonl` for offline viewing.
+The dashboard is **read-only and bound to `127.0.0.1` only**. It rejects foreign `Host` headers (DNS-rebinding guard), never sends CORS headers, only serves snapshot files inside the audit directory, and (unless `--no-sessions` is passed) only reads `rollout-*-<session_id>.jsonl` files inside `$CODEX_HOME/sessions` (`~/.codex/sessions`) whose UUID belongs to a recorded or active `run_codex` run (rejecting symlinks/path traversal and stripping bulky `encrypted_content`/`world_state` fields). The page itself is a single self-contained file (`scripts/audit_viewer.html`, no CDN or build step). You can also open it directly and drop in an `audit.jsonl` for offline viewing.
 
 ---
 

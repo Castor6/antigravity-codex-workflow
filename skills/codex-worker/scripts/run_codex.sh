@@ -43,6 +43,11 @@ AUDIT_RAW_LOG="on-error"
 AUDIT_RETENTION_DAYS="0"
 AUDIT_DIR=""
 AUDIT_LOCK_HELD=""
+ACTIVE_BASE=""
+ACTIVE_RECORD_FILE=""
+ACTIVE_TMP_FILE=""
+ACTIVE_PROMPT_FILE=""
+ACTIVE_LOG_FILE=""
 
 RUN_ID=""
 STARTED_AT=""
@@ -67,9 +72,215 @@ cleanup() {
     rmdir -- "$AUDIT_LOCK_HELD" 2>/dev/null || true
     AUDIT_LOCK_HELD=""
   fi
+  clear_active_run
+  if [[ "$FINALIZED" -eq 0 && -n "$ACTIVE_LOG_FILE" ]]; then
+    rm -f -- "$ACTIVE_LOG_FILE" 2>/dev/null || true
+    ACTIVE_LOG_FILE=""
+  fi
   if [[ ${#CLEANUP_FILES[@]} -gt 0 ]]; then
     rm -f -- "${CLEANUP_FILES[@]}"
   fi
+}
+
+clear_active_run() {
+  if [[ -n "$ACTIVE_TMP_FILE" ]]; then
+    rm -f -- "$ACTIVE_TMP_FILE" 2>/dev/null || true
+    ACTIVE_TMP_FILE=""
+  fi
+  if [[ -n "$ACTIVE_RECORD_FILE" ]]; then
+    rm -f -- "$ACTIVE_RECORD_FILE" 2>/dev/null || true
+    ACTIVE_RECORD_FILE=""
+  fi
+  if [[ -n "$ACTIVE_PROMPT_FILE" ]]; then
+    rm -f -- "$ACTIVE_PROMPT_FILE" 2>/dev/null || true
+    ACTIVE_PROMPT_FILE=""
+  fi
+}
+
+prepare_active_files() {
+  # Fail-open: never block or abort Codex execution if the audit directory is unavailable.
+  if [[ "$AUDIT_MODE" == "off" || -z "$AUDIT_DIR" ]]; then
+    return 0
+  fi
+  local old_umask audit_existed=0 active_base active_prompt active_log
+  old_umask="$(umask)"
+  umask 077
+  [[ -d "$AUDIT_DIR" ]] && audit_existed=1
+  if mkdir -p -- "$AUDIT_DIR" 2>/dev/null; then
+    [[ "$audit_existed" -eq 0 ]] && chmod 700 -- "$AUDIT_DIR" 2>/dev/null || true
+    active_base="${AUDIT_DIR%/}/active"
+    if [[ ! -L "$active_base" ]] && mkdir -p -- "$active_base" 2>/dev/null; then
+      chmod 700 -- "$active_base" 2>/dev/null || true
+      ACTIVE_BASE="$active_base"
+      if [[ "$AUDIT_MODE" == "full" ]]; then
+        if [[ "${HAS_PROMPT:-0}" -eq 1 && -f "${PROMPT_FILE:-}" && -s "${PROMPT_FILE:-}" ]]; then
+          active_prompt="${active_base}/${RUN_ID}.prompt.txt"
+          if cp -- "$PROMPT_FILE" "$active_prompt" 2>/dev/null; then
+            chmod 600 -- "$active_prompt" 2>/dev/null || true
+            ACTIVE_PROMPT_FILE="$active_prompt"
+          fi
+        fi
+        if [[ "$LOG_USER_SET" -eq 0 ]]; then
+          active_log="${active_base}/${RUN_ID}.log"
+          if : >"$active_log" 2>/dev/null; then
+            chmod 600 -- "$active_log" 2>/dev/null || true
+            rm -f -- "$LOG_FILE" 2>/dev/null || true
+            LOG_FILE="$active_log"
+            ACTIVE_LOG_FILE="$active_log"
+          fi
+        fi
+      fi
+    fi
+  fi
+  umask "$old_umask"
+  return 0
+}
+
+write_active_record() {
+  if [[ -z "$ACTIVE_BASE" || -L "$ACTIVE_BASE" || "$FINALIZED" -eq 1 || "$TERMINATING" -eq 1 ]]; then
+    return 0
+  fi
+  local old_umask caller="manual" caller_cwd="$CWD" repo_root="" git_branch="" git_head=""
+  local review_flag_str="" record_session="" resumed_session="" prompt_chars=0 prompt_preview=""
+  local sandbox_val="$SANDBOX" worktree_bool="false" active_log_ref="" json_line=""
+  local tmp_file="${ACTIVE_BASE}/.${RUN_ID}.json.tmp"
+  local dest_file="${ACTIVE_BASE}/${RUN_ID}.json"
+
+  old_umask="$(umask)"
+  umask 077
+
+  if [[ "${ANTIGRAVITY_AGENT:-}" == "1" || -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]]; then
+    caller="antigravity"
+  fi
+  if [[ "$MODE" == "resume" && "$CWD_SET" -eq 0 ]]; then
+    caller_cwd=""
+  fi
+  if [[ -n "$caller_cwd" && -d "$caller_cwd" ]] && command -v git >/dev/null 2>&1; then
+    repo_root="$(git -C "$caller_cwd" rev-parse --show-toplevel 2>/dev/null || true)"
+    if [[ -n "$repo_root" && -d "$repo_root" ]]; then
+      repo_root="$(resolve_existing_dir "$repo_root" 2>/dev/null || printf '%s' "$repo_root")"
+    fi
+    git_branch="$(git -C "$caller_cwd" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    git_head="$(git -C "$caller_cwd" rev-parse --short HEAD 2>/dev/null || true)"
+  fi
+  if [[ ${#REVIEW_SELECTOR[@]} -gt 0 ]]; then
+    review_flag_str="${REVIEW_SELECTOR[*]}"
+  fi
+  if [[ "$MODE" == "resume" ]]; then
+    record_session="$SESSION_ID"
+    resumed_session="$SESSION_ID"
+    [[ "$SANDBOX_SET" -eq 0 ]] && sandbox_val=""
+  elif [[ "$MODE" == "review" ]]; then
+    sandbox_val="read-only"
+  fi
+  [[ "$WORKTREE" -eq 1 ]] && worktree_bool="true"
+  if [[ "${HAS_PROMPT:-0}" -eq 1 && -f "${PROMPT_FILE:-}" ]]; then
+    prompt_chars="$(count_file_chars "$PROMPT_FILE")"
+    prompt_preview="$(make_prompt_preview "$PROMPT_FILE")"
+  fi
+  if [[ -n "$ACTIVE_LOG_FILE" ]]; then
+    active_log_ref="$ACTIVE_LOG_FILE"
+  elif [[ "$LOG_USER_SET" -eq 1 && -n "$LOG_FILE" ]]; then
+    active_log_ref="$LOG_FILE"
+  fi
+
+  json_line="$(
+    LC_ALL=C \
+    A_RUN_ID="$RUN_ID" \
+    A_STARTED_AT="$STARTED_AT" \
+    A_WRAPPER_PID="$$" \
+    A_CHILD_PID="${CHILD_PID:-0}" \
+    A_CALLER="$caller" \
+    A_AGY_CONV="${ANTIGRAVITY_CONVERSATION_ID:-}" \
+    A_AGY_TRAJ="${ANTIGRAVITY_TRAJECTORY_ID:-}" \
+    A_AGY_PROJ="${ANTIGRAVITY_PROJECT_ID:-}" \
+    A_MODE="$MODE" \
+    A_SCENE="$SCENE" \
+    A_REQ_MODEL="$MODEL" \
+    A_REQ_EFFORT="$EFFORT" \
+    A_SANDBOX="$sandbox_val" \
+    A_WORKTREE="$worktree_bool" \
+    A_REVIEW_FLAG="$review_flag_str" \
+    A_REPO_ROOT="$repo_root" \
+    A_CWD="$caller_cwd" \
+    A_GIT_BRANCH="$git_branch" \
+    A_GIT_HEAD="$git_head" \
+    A_SESSION_ID="$record_session" \
+    A_RESUMED_SESSION_ID="$resumed_session" \
+    A_PROMPT_CHARS="$prompt_chars" \
+    A_PROMPT_PREVIEW="$prompt_preview" \
+    A_PROMPT_FILE="$ACTIVE_PROMPT_FILE" \
+    A_LOG_FILE="$active_log_ref" \
+    awk '
+      function jstr(s,    i, n, c, out) {
+        out = "\""
+        n = length(s)
+        for (i = 1; i <= n; i++) {
+          c = substr(s, i, 1)
+          if (c == "\\") out = out "\\\\"
+          else if (c == "\"") out = out "\\\""
+          else if (c in ctrl) out = out ctrl[c]
+          else out = out c
+        }
+        return out "\""
+      }
+      BEGIN {
+        for (i = 0; i < 32; i++) ctrl[sprintf("%c", i)] = sprintf("\\u%04x", i)
+        ctrl["\b"] = "\\b"; ctrl["\f"] = "\\f"; ctrl["\n"] = "\\n"; ctrl["\r"] = "\\r"; ctrl["\t"] = "\\t"
+        wpid = (ENVIRON["A_WRAPPER_PID"] ~ /^[0-9]+$/) ? ENVIRON["A_WRAPPER_PID"] : "0"
+        cpid = (ENVIRON["A_CHILD_PID"] ~ /^[0-9]+$/) ? ENVIRON["A_CHILD_PID"] : "0"
+        printf "{\"schema_version\":1"
+        printf ",\"run_id\":%s", jstr(ENVIRON["A_RUN_ID"])
+        printf ",\"status\":\"running\""
+        printf ",\"started_at\":%s", jstr(ENVIRON["A_STARTED_AT"])
+        printf ",\"wrapper_pid\":%s", wpid
+        printf ",\"child_pid\":%s", cpid
+        printf ",\"caller\":%s", jstr(ENVIRON["A_CALLER"])
+        printf ",\"antigravity_conversation_id\":%s", jstr(ENVIRON["A_AGY_CONV"])
+        printf ",\"antigravity_trajectory_id\":%s", jstr(ENVIRON["A_AGY_TRAJ"])
+        printf ",\"antigravity_project_id\":%s", jstr(ENVIRON["A_AGY_PROJ"])
+        printf ",\"mode\":%s", jstr(ENVIRON["A_MODE"])
+        printf ",\"scene\":%s", jstr(ENVIRON["A_SCENE"])
+        printf ",\"requested_model\":%s", jstr(ENVIRON["A_REQ_MODEL"])
+        printf ",\"effective_model\":%s", jstr(ENVIRON["A_REQ_MODEL"])
+        printf ",\"requested_effort\":%s", jstr(ENVIRON["A_REQ_EFFORT"])
+        printf ",\"effective_effort\":%s", jstr(ENVIRON["A_REQ_EFFORT"])
+        printf ",\"sandbox\":%s", jstr(ENVIRON["A_SANDBOX"])
+        printf ",\"worktree\":%s", ENVIRON["A_WORKTREE"]
+        printf ",\"review_flag\":%s", jstr(ENVIRON["A_REVIEW_FLAG"])
+        printf ",\"repo_root\":%s", jstr(ENVIRON["A_REPO_ROOT"])
+        printf ",\"cwd\":%s", jstr(ENVIRON["A_CWD"])
+        printf ",\"effective_cwd\":%s", jstr(ENVIRON["A_CWD"])
+        printf ",\"git_branch\":%s", jstr(ENVIRON["A_GIT_BRANCH"])
+        printf ",\"git_head\":%s", jstr(ENVIRON["A_GIT_HEAD"])
+        printf ",\"session_id\":%s", jstr(ENVIRON["A_SESSION_ID"])
+        printf ",\"resumed_session_id\":%s", jstr(ENVIRON["A_RESUMED_SESSION_ID"])
+        printf ",\"prompt_chars\":%s", ENVIRON["A_PROMPT_CHARS"]
+        printf ",\"prompt_preview\":%s", jstr(ENVIRON["A_PROMPT_PREVIEW"])
+        printf ",\"prompt_file\":%s", jstr(ENVIRON["A_PROMPT_FILE"])
+        printf ",\"log_file\":%s", jstr(ENVIRON["A_LOG_FILE"])
+        printf ",\"err_file\":\"\""
+        printf "}\n"
+      }
+    ' 2>/dev/null || true)"
+
+  if [[ -n "$json_line" && "$FINALIZED" -eq 0 && "$TERMINATING" -eq 0 ]]; then
+    ACTIVE_TMP_FILE="$tmp_file"
+    if printf '%s\n' "$json_line" >"$tmp_file" 2>/dev/null; then
+      chmod 600 -- "$tmp_file" 2>/dev/null || true
+      if mv -f -- "$tmp_file" "$dest_file" 2>/dev/null; then
+        ACTIVE_TMP_FILE=""
+        ACTIVE_RECORD_FILE="$dest_file"
+      else
+        rm -f -- "$tmp_file" 2>/dev/null || true
+        ACTIVE_TMP_FILE=""
+      fi
+    else
+      ACTIVE_TMP_FILE=""
+    fi
+  fi
+  umask "$old_umask"
+  return 0
 }
 
 now_ms() {
@@ -671,6 +882,8 @@ finalize_run() {
   fi
   extract_log_metadata
   record_audit "$norm_status" "$exit_code"
+  # Remove active marker only after audit.jsonl has been appended to avoid a flicker gap in the UI.
+  clear_active_run
   emit_report "$status_label" "$exit_code"
 }
 
@@ -1359,6 +1572,7 @@ CHILD_STDIN=/dev/null
 STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 STARTED_MS="$(now_ms)"
 RUN_ID="$(generate_run_id "$STARTED_AT")"
+prepare_active_files
 # With job control off, the launch subshell inherits our PGID. It can become a session
 # leader in place, so setsid does not fork and $! identifies both the child and its PGID.
 set +m
@@ -1370,6 +1584,7 @@ LAUNCHING=1
 CHILD_PID=$!
 LAUNCHING=0
 [[ -z "$PENDING_SIGNAL" ]] || terminate_child "$PENDING_SIGNAL"
+write_active_record
 if wait "$CHILD_PID"; then
   EXIT_CODE=0
 else

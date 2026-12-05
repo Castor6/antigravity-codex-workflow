@@ -50,6 +50,12 @@ $script:AuditMode = 'full'
 $script:AuditRawLog = 'on-error'
 $script:AuditRetentionDays = 0
 $script:AuditDir = ''
+$script:ActiveBase = ''
+$script:ActiveRecordFile = ''
+$script:ActiveTmpFile = ''
+$script:ActivePromptFile = ''
+$script:ActiveLogFile = ''
+$script:ActiveErrFile = ''
 
 $script:RunId = ''
 $script:StartedAt = ''
@@ -105,7 +111,19 @@ Options:
 '@
 }
 
+function Clear-ActiveRun {
+  foreach ($af in @($script:ActiveTmpFile, $script:ActiveRecordFile, $script:ActivePromptFile)) {
+    if ($af -and (Test-Path -LiteralPath $af -PathType Leaf)) {
+      try { Remove-Item -LiteralPath $af -Force -ErrorAction SilentlyContinue } catch {}
+    }
+  }
+  $script:ActiveTmpFile = ''
+  $script:ActiveRecordFile = ''
+  $script:ActivePromptFile = ''
+}
+
 function Invoke-Cleanup {
+  Clear-ActiveRun
   foreach ($f in $script:CleanupFiles) {
     if ($f -and (Test-Path -LiteralPath $f -PathType Leaf)) {
       try { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } catch {}
@@ -577,6 +595,139 @@ function Append-AuditLine {
   return $false
 }
 
+function Initialize-ActiveFiles {
+  # Fail-open: never block or abort Codex execution if the audit directory is unavailable.
+  if ($script:AuditMode -eq 'off' -or -not $script:AuditDir) {
+    return
+  }
+  try {
+    if (-not (Test-Path -LiteralPath $script:AuditDir -PathType Container)) {
+      [void](New-Item -ItemType Directory -Path $script:AuditDir -Force)
+    }
+    $activeBase = Join-Path $script:AuditDir 'active'
+    if (Test-IsReparsePoint $activeBase) {
+      return
+    }
+    if (-not (Test-Path -LiteralPath $activeBase -PathType Container)) {
+      [void](New-Item -ItemType Directory -Path $activeBase -Force)
+    }
+    $script:ActiveBase = $activeBase
+    if ($script:AuditMode -eq 'full') {
+      if ($script:HasPrompt -and $script:PromptFile -and (Test-Path -LiteralPath $script:PromptFile -PathType Leaf) -and ((Get-Item -LiteralPath $script:PromptFile).Length -gt 0)) {
+        $activePrompt = Join-Path $activeBase ($script:RunId + '.prompt.txt')
+        Copy-Item -LiteralPath $script:PromptFile -Destination $activePrompt -Force
+        $script:ActivePromptFile = $activePrompt
+      }
+      if (-not $script:LogUserSet) {
+        $oldLog = $script:LogFile
+        $activeLog = Join-Path $activeBase ($script:RunId + '.log')
+        [System.IO.File]::WriteAllBytes($activeLog, [byte[]]@())
+        $script:LogFile = $activeLog
+        $script:ActiveLogFile = $activeLog
+        if ($oldLog -and (Test-Path -LiteralPath $oldLog -PathType Leaf)) {
+          try { Remove-Item -LiteralPath $oldLog -Force -ErrorAction SilentlyContinue } catch {}
+        }
+      }
+      $activeErr = Join-Path $activeBase ($script:RunId + '.err.log')
+      [System.IO.File]::WriteAllBytes($activeErr, [byte[]]@())
+      $script:ActiveErrFile = $activeErr
+    }
+  } catch {
+    # Fail-open silently; Record-Audit emits a single warning on finalization if AuditDir remains unusable.
+  }
+}
+
+function Write-ActiveRecord {
+  param([int]$ChildPid)
+  if (-not $script:ActiveBase -or (Test-IsReparsePoint $script:ActiveBase) -or $script:Finalized) {
+    return
+  }
+  try {
+    $agyAgent = Get-EnvString 'ANTIGRAVITY_AGENT'
+    $agyConv = Get-EnvString 'ANTIGRAVITY_CONVERSATION_ID'
+    $agyTraj = Get-EnvString 'ANTIGRAVITY_TRAJECTORY_ID'
+    $agyProj = Get-EnvString 'ANTIGRAVITY_PROJECT_ID'
+    $caller = if ($agyAgent -eq '1' -or $agyConv) { 'antigravity' } else { 'manual' }
+    $callerCwd = if ($script:Mode -eq 'resume' -and -not $script:CwdSet) { '' } else { $script:Cwd }
+    $repoRoot = ''
+    $gitBranch = ''
+    $gitHead = ''
+    if ($callerCwd -and (Test-Path -LiteralPath $callerCwd -PathType Container)) {
+      $rawRoot = Invoke-GitQuery $callerCwd @('rev-parse', '--show-toplevel')
+      if ($rawRoot) {
+        $resolvedRoot = Resolve-ExistingDir $rawRoot
+        $repoRoot = if ($resolvedRoot) { $resolvedRoot } else { $rawRoot }
+      }
+      $gitBranch = Invoke-GitQuery $callerCwd @('rev-parse', '--abbrev-ref', 'HEAD')
+      $gitHead = Invoke-GitQuery $callerCwd @('rev-parse', '--short', 'HEAD')
+    }
+    $reviewFlagStr = if ($script:ReviewSelector.Count -gt 0) { ($script:ReviewSelector -join ' ') } else { '' }
+    $recordSession = ''
+    $resumedSession = ''
+    $sandboxVal = $script:Sandbox
+    if ($script:Mode -eq 'resume') {
+      $recordSession = $script:SessionId
+      $resumedSession = $script:SessionId
+      if (-not $script:SandboxSet) { $sandboxVal = '' }
+    } elseif ($script:Mode -eq 'review') {
+      $sandboxVal = 'read-only'
+    }
+    $promptChars = 0
+    $promptPreview = ''
+    if ($script:HasPrompt -and $script:PromptFile -and (Test-Path -LiteralPath $script:PromptFile -PathType Leaf)) {
+      $promptChars = ([System.IO.File]::ReadAllText($script:PromptFile, $utf8NoBom)).Length
+      $promptPreview = Get-PromptPreview $script:PromptFile
+    }
+    $logRef = if ($script:ActiveLogFile) { $script:ActiveLogFile } elseif ($script:LogUserSet) { $script:LogFile } else { '' }
+    $activeRec = [ordered]@{
+      schema_version              = 1
+      run_id                      = $script:RunId
+      status                      = 'running'
+      started_at                  = $script:StartedAt
+      wrapper_pid                 = [int]$PID
+      child_pid                   = [int]$ChildPid
+      caller                      = $caller
+      antigravity_conversation_id = $agyConv
+      antigravity_trajectory_id   = $agyTraj
+      antigravity_project_id      = $agyProj
+      mode                        = $script:Mode
+      scene                       = $script:Scene
+      requested_model             = $script:Model
+      effective_model             = $script:Model
+      requested_effort            = $script:Effort
+      effective_effort            = $script:Effort
+      sandbox                     = $sandboxVal
+      worktree                    = [bool]$script:Worktree
+      review_flag                 = $reviewFlagStr
+      repo_root                   = $repoRoot
+      cwd                         = $callerCwd
+      effective_cwd               = $callerCwd
+      git_branch                  = $gitBranch
+      git_head                    = $gitHead
+      session_id                  = $recordSession
+      resumed_session_id          = $resumedSession
+      prompt_chars                = $promptChars
+      prompt_preview              = $promptPreview
+      prompt_file                 = $script:ActivePromptFile
+      log_file                    = $logRef
+      err_file                    = $script:ActiveErrFile
+    }
+    $jsonLine = $activeRec | ConvertTo-Json -Depth 4 -Compress
+    $tmpFile = Join-Path $script:ActiveBase ('.' + $script:RunId + '.json.tmp')
+    $destFile = Join-Path $script:ActiveBase ($script:RunId + '.json')
+    $script:ActiveTmpFile = $tmpFile
+    [System.IO.File]::WriteAllText($tmpFile, $jsonLine + "`n", $utf8NoBom)
+    Move-Item -LiteralPath $tmpFile -Destination $destFile -Force
+    $script:ActiveTmpFile = ''
+    $script:ActiveRecordFile = $destFile
+  } catch {
+    if ($script:ActiveTmpFile -and (Test-Path -LiteralPath $script:ActiveTmpFile -PathType Leaf)) {
+      try { Remove-Item -LiteralPath $script:ActiveTmpFile -Force -ErrorAction SilentlyContinue } catch {}
+    }
+    $script:ActiveTmpFile = ''
+  }
+}
+
 function Record-Audit {
   param([string]$NormStatus, [int]$ExitCode)
 
@@ -811,6 +962,8 @@ function Finalize-Run {
   }
   Extract-LogMetadata
   Record-Audit $NormStatus $ExitCode
+  # Remove active marker only after audit.jsonl has been appended to avoid a flicker gap in the UI.
+  Clear-ActiveRun
   Emit-Report $StatusLabel $ExitCode
 }
 
@@ -1322,6 +1475,14 @@ $startUtc = [DateTime]::UtcNow
 $script:StartedAt = $startUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
 $script:RunId = $startUtc.ToString('yyyyMMddTHHmmssZ') + '_' + [System.Guid]::NewGuid().ToString('N').Substring(0, 8)
 $script:Stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+Initialize-ActiveFiles
+if ($script:ActiveErrFile) {
+  if ($errTempFile -and (Test-Path -LiteralPath $errTempFile -PathType Leaf)) {
+    try { Remove-Item -LiteralPath $errTempFile -Force -ErrorAction SilentlyContinue } catch {}
+  }
+  $errTempFile = $script:ActiveErrFile
+  $script:CleanupFiles.Add($errTempFile)
+}
 
 try {
   $outStream = New-Object System.IO.FileStream(
@@ -1352,6 +1513,9 @@ try {
   }
   # Close BaseStream directly so StreamWriter never flushes a UTF-8 BOM preamble into stdin.
   $stdinBase.Close()
+
+  # Register active run after async pipe draining starts and stdin closes so git queries never stall the child.
+  Write-ActiveRecord -ChildPid $proc.Id
 
   # Poll WaitForExit in short slices so Ctrl+C / pipeline stop interrupts promptly in PowerShell.
   while (-not $proc.WaitForExit(100)) {

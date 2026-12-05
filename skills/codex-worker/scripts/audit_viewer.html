@@ -13,14 +13,14 @@
 :root {
   --bg: #f5f6f8; --panel: #ffffff; --panel2: #f0f2f5; --border: #e2e5ea; --text: #1b1f24;
   --muted: #667085; --accent: #4f6bed; --accent-soft: rgba(79, 107, 237, .12);
-  --ok: #16a34a; --fail: #dc2626; --int: #d97706; --tok: #8b5cf6;
+  --ok: #16a34a; --fail: #dc2626; --int: #d97706; --run: #2563eb; --tok: #8b5cf6;
   --shadow: 0 1px 2px rgba(16, 24, 40, .05), 0 1px 3px rgba(16, 24, 40, .08);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 [data-theme="dark"] {
   --bg: #0d1117; --panel: #161b22; --panel2: #1c222b; --border: #2a313c; --text: #e6edf3;
   --muted: #8b949e; --accent: #7c93ff; --accent-soft: rgba(124, 147, 255, .16);
-  --ok: #3fb950; --fail: #f85149; --int: #d29922; --tok: #a78bfa; --shadow: none;
+  --ok: #3fb950; --fail: #f85149; --int: #d29922; --run: #58a6ff; --tok: #a78bfa; --shadow: none;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
@@ -90,22 +90,22 @@ main { padding: 18px 24px 48px; max-width: 1480px; margin: 0 auto; }
 .empty-mini { color: var(--muted); font-size: 13px; padding: 8px 0; }
 
 .table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-thead th {
+.table-wrap table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.table-wrap thead th {
   text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 10px 12px;
   border-bottom: 1px solid var(--border); white-space: nowrap; cursor: pointer; user-select: none; position: sticky; top: 0; background: var(--panel);
 }
-thead th.num, td.num { text-align: right; }
-thead th .arrow { opacity: .8; margin-left: 4px; }
-tbody td { padding: 8px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; font-variant-numeric: tabular-nums; }
-tbody tr { cursor: pointer; }
-tbody tr:hover { background: var(--panel2); }
-tbody tr.sel { background: var(--accent-soft); }
-td.preview { max-width: 1px; width: 100%; min-width: 120px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
-td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+.table-wrap thead th.num, .table-wrap td.num { text-align: right; }
+.table-wrap thead th .arrow { opacity: .8; margin-left: 4px; }
+.table-wrap tbody td { padding: 8px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.table-wrap tbody tr { cursor: pointer; }
+.table-wrap tbody tr:hover { background: var(--panel2); }
+.table-wrap tbody tr.sel { background: var(--accent-soft); }
+.table-wrap td.preview { max-width: 1px; width: 100%; min-width: 120px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.table-wrap td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1180px) {
   .col-caller { display: none; }
-  thead th, tbody td { padding-left: 8px; padding-right: 8px; }
+  .table-wrap thead th, .table-wrap tbody td { padding-left: 8px; padding-right: 8px; }
   #updated { display: none; }
   #auditDir { max-width: 22vw; }
 }
@@ -114,6 +114,75 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 .pill.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
 .pill.failed { color: var(--fail); background: color-mix(in srgb, var(--fail) 14%, transparent); }
 .pill.interrupted { color: var(--int); background: color-mix(in srgb, var(--int) 14%, transparent); }
+.pill.running { color: var(--run); background: color-mix(in srgb, var(--run) 14%, transparent); }
+.pill.running::before { animation: acwPulse 1.4s ease-in-out infinite; }
+@keyframes acwPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.82); } }
+@media (prefers-reduced-motion: reduce) { .pill.running::before { animation: none; } }
+
+.live-band { margin-bottom: 16px; border-color: color-mix(in srgb, var(--run) 38%, var(--border)); }
+.live-list { padding: 8px 14px 12px; display: flex; flex-direction: column; gap: 8px; }
+.live-item {
+  display: grid; grid-template-columns: auto auto minmax(90px, 180px) auto auto 1fr; gap: 10px; align-items: center;
+  padding: 9px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel2); cursor: pointer; font-size: 13px;
+}
+.live-item:hover { border-color: var(--run); }
+.live-item.sel { border-color: var(--accent); background: var(--accent-soft); }
+.live-elapsed { font-family: var(--mono); font-size: 12.5px; color: var(--run); font-weight: 600; min-width: 60px; font-variant-numeric: tabular-nums; }
+.live-repo { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.live-prev { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+@media (max-width: 960px) { .live-item { grid-template-columns: auto auto 1fr; } .live-item .live-hide { display: none; } }
+
+.trace-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px;
+  padding: 7px 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; color: var(--muted);
+}
+.trace-bar .usage { display: inline-flex; flex-wrap: wrap; gap: 8px; font-variant-numeric: tabular-nums; }
+.trace-bar .usage b { color: var(--text); font-weight: 600; }
+.trace-new {
+  border: 1px solid var(--run); background: color-mix(in srgb, var(--run) 14%, var(--panel)); color: var(--run);
+  border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.trace-list { display: flex; flex-direction: column; gap: 8px; }
+.tr-step { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px 11px; font-size: 13px; min-width: 0; }
+.tr-step.msg-commentary { border-left: 3px solid var(--accent); }
+.tr-step.msg-final { border-left: 3px solid var(--ok); }
+.tr-step.msg-user { border-left: 3px solid var(--muted); }
+.tr-step.reason { background: color-mix(in srgb, var(--tok) 6%, var(--panel)); border-color: color-mix(in srgb, var(--tok) 24%, var(--border)); }
+.tr-step.abort { border-left: 3px solid var(--int); }
+.tr-head { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+.tr-head .tr-badge { font-weight: 600; color: var(--text); }
+.tr-head .tr-ts { margin-left: auto; font-family: var(--mono); font-size: 11px; }
+.tr-enc {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+  font-size: 11.5px; color: var(--muted); background: var(--panel); border: 1px dashed var(--border); align-self: flex-start;
+}
+.tr-turn {
+  display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); margin: 4px 0 2px;
+}
+.tr-turn::before, .tr-turn::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+details.tr-tool { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+details.tr-tool[open] { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+details.tr-tool > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; font-size: 12.5px; user-select: none;
+}
+details.tr-tool > summary::-webkit-details-marker { display: none; }
+details.tr-tool > summary::before { content: "▸"; color: var(--muted); font-size: 11px; transition: transform .12s; flex-shrink: 0; }
+details.tr-tool[open] > summary::before { transform: rotate(90deg); }
+details.tr-tool > summary .tr-tname {
+  font-family: var(--mono); font-size: 11.5px; font-weight: 600; padding: 0 6px; border-radius: 4px;
+  background: var(--panel2); border: 1px solid var(--border); flex-shrink: 0;
+}
+details.tr-tool > summary .tr-tsum {
+  font-family: var(--mono); font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;
+}
+details.tr-tool > summary .tr-tstat { font-size: 11px; flex-shrink: 0; color: var(--muted); }
+details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; }
+.tr-tool-body { border-top: 1px solid var(--border); padding: 8px 10px; background: var(--panel2); display: flex; flex-direction: column; gap: 8px; }
+.tr-sub-lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 3px; }
+.tr-tool-body pre.raw { max-height: 360px; overflow: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; font-size: 12px; }
+.stale-warn { padding: 8px 10px; border-radius: 8px; margin-bottom: 10px; font-size: 12.5px; color: var(--int); background: color-mix(in srgb, var(--int) 12%, transparent); border: 1px solid color-mix(in srgb, var(--int) 35%, transparent); }
+.tabs .live-follow { margin-left: auto; font-size: 12px; margin-bottom: 2px; }
 .tag { display: inline-block; padding: 0 6px; border-radius: 5px; font-size: 11.5px; background: var(--panel2); color: var(--muted); border: 1px solid var(--border); }
 .tag.l3 { color: var(--fail); border-color: color-mix(in srgb, var(--fail) 40%, transparent); }
 .tag.ag { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
@@ -142,20 +211,35 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 .tabs button { border: 0; background: transparent; padding: 7px 12px; cursor: pointer; border-bottom: 2px solid transparent; color: var(--muted); }
 .tabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .tabs .seg { margin-bottom: 4px; }
-.content { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; min-height: 120px; }
+.content { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; min-height: 120px; min-width: 0; overflow-wrap: break-word; }
 .content pre.raw { margin: 0; white-space: pre-wrap; word-break: break-word; }
 .notice { color: var(--muted); font-size: 13px; }
 .trunc { color: var(--int); font-size: 12px; margin-top: 8px; }
+.md { min-width: 0; overflow-wrap: break-word; }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 14px 0 6px; line-height: 1.3; }
 .md h1 { font-size: 18px; } .md h2 { font-size: 16px; } .md h3 { font-size: 15px; } .md h4, .md h5, .md h6 { font-size: 14px; }
 .md p { margin: 6px 0; } .md ul, .md ol { margin: 6px 0; padding-left: 22px; }
-.md pre { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow-x: auto; }
-.md code { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
-.md pre code { border: 0; padding: 0; background: transparent; }
+.md pre { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow-x: auto; max-width: 100%; }
+.md code { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px; font-size: 12px; overflow-wrap: anywhere; word-break: break-word; }
+.md pre code { border: 0; padding: 0; background: transparent; overflow-wrap: normal; word-break: normal; }
+.md table code, .tr-step .md code { background: var(--panel2); }
+.tr-step .md pre { background: var(--panel2); }
+.tr-step .md pre code { background: transparent; }
 .md blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--border); color: var(--muted); }
 .md hr { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
-.md table { border-collapse: collapse; margin: 6px 0; }
-.md td, .md th { border: 1px solid var(--border); padding: 3px 8px; }
+.md-table-wrap { max-width: 100%; overflow-x: auto; margin: 10px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.md table { width: 100%; border-collapse: collapse; margin: 0; font-size: 12.5px; line-height: 1.5; }
+.md th, .md td {
+  border: 0; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
+  padding: 7px 10px; text-align: left; vertical-align: top;
+  white-space: normal; overflow-wrap: break-word;
+}
+.md td { word-break: break-word; }
+.md th:last-child, .md td:last-child { border-right: 0; }
+.md tbody tr:last-child td { border-bottom: 0; }
+.md thead th { background: var(--panel2); color: var(--text); font-weight: 600; font-size: 12px; position: static; cursor: default; user-select: text; word-break: keep-all; }
+.md tbody tr { cursor: default; }
+.md tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--panel2) 42%, var(--panel)); }
 
 #tooltip {
   position: fixed; pointer-events: none; z-index: 60; background: var(--text); color: var(--bg); padding: 6px 9px;
@@ -219,7 +303,13 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
       search: 'Search run_id, prompt preview, session, conversation, branch…', reset: 'Reset',
       k_runs: 'Runs', k_success: 'Success rate', k_tokens: 'Tokens (deduped)', k_duration: 'Total duration',
       k_sessions: 'Codex sessions', k_l3: 'Frontier L3 runs', k_callers: 'Callers',
-      ok: 'ok', failed: 'failed', interrupted: 'interrupted', raw_sum: 'raw sum', avg: 'avg', resumed: 'resumed',
+      ok: 'ok', failed: 'failed', interrupted: 'interrupted', running: 'running', raw_sum: 'raw sum', avg: 'avg', resumed: 'resumed',
+      live_title: 'Running', live_hint: 'Click a run to follow its trace (only the open run refreshes; KPIs below count completed runs)',
+      live_only_note: 'No completed audit records yet. Finished runs will appear below once Codex exits.',
+      live_follow: 'Live follow',
+      live_output_wait: 'Codex is still running — output.md is written when the run completes.',
+      live_jump_trace: 'View live trace',
+      live_stale_warn: 'Process is no longer running (stale active marker; finalization may have been killed).',
       conversations: 'conversations', manual: 'manual',
       activity: 'Activity', activity_hint: 'Runs per day, stacked by status', activity_hint_tok: 'Deduped tokens per day',
       metric_runs: 'Runs', metric_tokens: 'Tokens',
@@ -241,9 +331,29 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
       d_sandbox: 'Sandbox', d_review: 'Review flag', d_repo: 'Repository', d_cwd: 'Working dir', d_session: 'Session',
       d_resumed: 'Resumed from', d_tokens: 'Tokens', d_exit: 'Exit code', d_rundir: 'Run dir', d_chars: 'Prompt / output chars',
       req: 'requested', cumulative: 'cumulative', delta: 'this run', worktree: 'worktree',
-      t_output: 'Output', t_prompt: 'Prompt', t_log: 'Raw log', rendered: 'Rendered', raw: 'Raw',
+      t_output: 'Output', t_trace: 'Trace', t_prompt: 'Prompt', t_log: 'Raw log', rendered: 'Rendered', raw: 'Raw',
+      tr_this_run: 'This run', tr_all_turns: 'All turns ({n})', tr_new_steps: 'New steps ↓',
+      tr_load_more: 'Load more trace…', tr_empty: 'No trace steps emitted yet.',
+      tr_disabled: 'Session trace viewing is disabled (--no-sessions). Restart without --no-sessions to inspect intermediate steps.',
+      tr_pending: 'Waiting for Codex to report a session id… showing live raw log below if available.',
+      tr_no_session: 'This run has no recorded session_id, so no rollout trace is linked.',
+      tr_not_found: 'No Codex rollout file found for session {sid} under $CODEX_HOME/sessions.',
+      tr_read_err: 'Temporarily unable to read rollout file; will retry if live.',
+      tr_offline: 'Offline file mode: session traces are only available via --serve.',
+      tr_steps: '{c} tool call(s) · {m} message(s)',
+      tr_thinking: 'Reasoning', tr_thinking_enc: 'Reasoning ×{n} (encrypted)',
+      tr_commentary: 'Update', tr_final: 'Final answer', tr_user: 'Prompt',
+      tr_turn_label: 'Turn {n}', tr_aborted: 'Turn aborted',
+      tr_input: 'Input', tr_output: 'Output', tr_running_tool: 'running…', tr_done_tool: 'done',
+      tr_pending_out: '(waiting for tool output…)',
+      tr_tok_in: 'in', tr_tok_cached: 'cached', tr_tok_out: 'out', tr_tok_reason: 'reasoning', tr_tok_ctx: 'ctx',
+      tr_fallback_log: 'Raw log fallback:',
       loading: 'Loading…', not_saved: '(not saved or empty)', truncated: 'Content truncated at {n}.',
       log_tail: 'Showing the last lines of raw.log.', preview_only: 'Prompt preview (full snapshot needs --serve):',
+      log_empty_ok: 'Raw terminal output (raw.log) is not saved for successful runs under the default raw_log = "on-error" policy (only kept while running or on failure/interruption to save disk space). Use the Trace tab for intermediate steps, or set [audit].raw_log = "always" in ~/.codex-worker/config.toml.',
+      log_empty_err: 'No raw.log snapshot found (raw_log may be "never", audit.mode may be "index", or snapshots were pruned).',
+      log_empty_live: 'Waiting for raw terminal output… (Logs passed via --log outside the audit directory are not read.)',
+      jump_trace: 'View trace',
       cli_hint: 'CLI'
     },
     zh: {
@@ -254,7 +364,13 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
       search: '搜索 run_id、Prompt 摘要、session、会话 ID、分支…', reset: '重置',
       k_runs: '调用次数', k_success: '成功率', k_tokens: 'Token（去重）', k_duration: '总耗时',
       k_sessions: 'Codex 会话', k_l3: '旗舰 L3 次数', k_callers: '调用方',
-      ok: '成功', failed: '失败', interrupted: '中断', raw_sum: '原始累计', avg: '平均', resumed: '续跑',
+      ok: '成功', failed: '失败', interrupted: '中断', running: '进行中', raw_sum: '原始累计', avg: '平均', resumed: '续跑',
+      live_title: '进行中', live_hint: '点击查看实时过程（仅刷新当前点开的会话；下方统计仅含已完成记录）',
+      live_only_note: '还没有已完成的审计记录，任务结束后会显示在下方。',
+      live_follow: '实时跟随',
+      live_output_wait: 'Codex 仍在运行中，最终 output.md 会在结束后写入。',
+      live_jump_trace: '查看实时过程',
+      live_stale_warn: '对应进程已退出（活跃标记可能因强杀残留），已停止自动刷新。',
       conversations: '个会话', manual: '手动',
       activity: '调用趋势', activity_hint: '每日调用次数（按状态堆叠）', activity_hint_tok: '每日去重 Token',
       metric_runs: '次数', metric_tokens: 'Token',
@@ -276,9 +392,29 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
       d_sandbox: '沙箱', d_review: '审查参数', d_repo: '仓库', d_cwd: '工作目录', d_session: 'Session',
       d_resumed: '续跑自', d_tokens: 'Token', d_exit: '退出码', d_rundir: '快照目录', d_chars: 'Prompt / 输出字符数',
       req: '请求', cumulative: '累计', delta: '本次', worktree: 'worktree',
-      t_output: '输出', t_prompt: 'Prompt', t_log: '原始日志', rendered: '渲染', raw: '原文',
+      t_output: '输出', t_trace: '过程', t_prompt: 'Prompt', t_log: '原始日志', rendered: '渲染', raw: '原文',
+      tr_this_run: '仅本轮', tr_all_turns: '全部轮次 ({n})', tr_new_steps: '有新步骤 ↓',
+      tr_load_more: '加载更多过程…', tr_empty: '暂未产生过程步骤。',
+      tr_disabled: '已通过 --no-sessions 关闭过程轨迹读取；去掉该参数重启即可查看中间过程。',
+      tr_pending: '正在等待 Codex 输出 session_id… 若有原始日志将先在下方展示。',
+      tr_no_session: '该记录没有 session_id，无法关联 rollout 过程文件。',
+      tr_not_found: '在 $CODEX_HOME/sessions 下未找到会话 {sid} 对应的 rollout 文件。',
+      tr_read_err: '暂时无法读取 rollout 文件；进行中任务将在下次轮询重试。',
+      tr_offline: '离线文件模式：中间过程仅在 --serve 模式下可查看。',
+      tr_steps: '{c} 次工具调用 · {m} 条消息',
+      tr_thinking: '思考摘要', tr_thinking_enc: '思考 ×{n}（原始思维链已加密）',
+      tr_commentary: '阶段说明', tr_final: '最终回复', tr_user: '用户输入',
+      tr_turn_label: '第 {n} 轮', tr_aborted: '轮次中止',
+      tr_input: '输入', tr_output: '输出', tr_running_tool: '执行中…', tr_done_tool: '完成',
+      tr_pending_out: '（等待工具返回输出…）',
+      tr_tok_in: '输入', tr_tok_cached: '缓存', tr_tok_out: '输出', tr_tok_reason: '推理', tr_tok_ctx: '窗口',
+      tr_fallback_log: '原始日志兜底：',
       loading: '加载中…', not_saved: '（未保存或为空）', truncated: '内容过长，已截断至 {n}。',
       log_tail: '仅显示 raw.log 末尾部分。', preview_only: 'Prompt 摘要（完整快照需 --serve 模式）：',
+      log_empty_ok: '默认策略 raw_log = "on-error" 不会保留成功任务的原始终端日志（仅进行中、失败或中断时保留，以节省磁盘空间）。查看思考与命令步骤请切换到「过程」页；如需永久保留，可在 ~/.codex-worker/config.toml 中设置 [audit].raw_log = "always"。',
+      log_empty_err: '未找到 raw.log 快照（可能配置了 raw_log = "never"、audit.mode = "index"，或快照已被 --prune 清理）。',
+      log_empty_live: '正在等待 Codex 输出原始终端日志…（若通过 --log 指定到审计目录外，面板不会越界读取。）',
+      jump_trace: '查看过程',
       cli_hint: 'CLI'
     }
   };
@@ -293,7 +429,8 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
   var state = {
     mode: 'server',          // 'server' | 'file'
     meta: null,              // { audit_dir, ledger_file, exists }
-    records: [],             // parsed + enriched ledger rows in ledger order
+    records: [],             // parsed + enriched completed ledger rows in ledger order
+    activeRuns: [],          // currently running rows from /api/active
     loadError: '',
     lastLoaded: null,
     lang: lsGet('lang', (navigator.language || '').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en'),
@@ -302,12 +439,18 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
     filters: { range: lsGet('range', '30'), repo: '', scene: '', model: '', status: '', caller: '', q: '' },
     sort: { key: 'time', dir: -1 },
     shown: 100,
-    view: [],                // filtered + sorted rows
+    view: [],                // filtered + sorted completed rows
     selected: null,          // run_id
+    selectedWasActive: false,
     detailTab: 'output',
+    lastCompletedTab: 'output',
     detailRaw: false,
+    liveFollow: true,
     detailCache: {},
-    timer: null
+    traceCache: {},
+    timer: null,
+    liveTimer: null,
+    tickTimer: null
   };
 
   function t(key, vars) {
@@ -356,9 +499,16 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
     var i = p.lastIndexOf('/');
     return i >= 0 ? p.slice(i + 1) : p;
   }
-  function statusClass(s) { return s === 'ok' ? 'ok' : (s === 'interrupted' ? 'interrupted' : 'failed'); }
-  function statusLabel(s) { return s === 'ok' || s === 'failed' || s === 'interrupted' ? t(s) : (s || '-'); }
+  function statusClass(s) { return s === 'ok' ? 'ok' : (s === 'running' ? 'running' : (s === 'interrupted' ? 'interrupted' : 'failed')); }
+  function statusLabel(s) { return s === 'ok' || s === 'failed' || s === 'interrupted' || s === 'running' ? t(s) : (s || '-'); }
   function pill(s) { return '<span class="pill ' + statusClass(s) + '">' + esc(statusLabel(s)) + '</span>'; }
+  function fmtElapsed(ts) { return ts === null ? '-' : fmtDur(Math.max(0, Date.now() - ts)); }
+  function fmtShortTime(iso) {
+    if (!iso) return '';
+    var d = new Date(Date.parse(str(iso)));
+    if (isNaN(d.getTime())) return '';
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
   function toast(msg) {
     var el = $('toast'); el.textContent = msg; el.style.opacity = '1';
     clearTimeout(toast._t); toast._t = setTimeout(function () { el.style.opacity = '0'; }, 1200);
@@ -415,6 +565,47 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
     return out;
   }
 
+  function parseActiveList(payload, doneIds) {
+    var list = (payload && Array.isArray(payload.runs)) ? payload.runs : [];
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i];
+      if (!r || typeof r !== 'object' || !r.run_id) continue;
+      var id = str(r.run_id);
+      if (doneIds[id]) continue;
+      var ts = Date.parse(str(r.started_at));
+      out.push({
+        r: r, idx: i, id: id, isActive: true, alive: true,
+        sid: str(r.session_id) || str(r.resumed_session_id),
+        tok: null, delta: 0,
+        ts: isNaN(ts) ? null : ts,
+        repo: baseName(str(r.repo_root) || str(r.effective_cwd) || str(r.cwd)),
+        scene: str(r.scene), sceneOrMode: str(r.scene) || str(r.mode) || '-',
+        model: str(r.effective_model) || str(r.requested_model),
+        effort: str(r.effective_effort) || str(r.requested_effort),
+        status: 'running', caller: str(r.caller) || 'manual', dur: 0, hay: ''
+      });
+    }
+    return out;
+  }
+
+  function ensureTickTimer() {
+    if (state.activeRuns.length > 0 && state.mode === 'server') {
+      if (!state.tickTimer) {
+        state.tickTimer = setInterval(function () {
+          if (document.hidden) return;
+          Array.prototype.forEach.call(document.querySelectorAll('[data-live-ts]'), function (el) {
+            var ts = Number(el.getAttribute('data-live-ts'));
+            if (!isNaN(ts) && ts > 0) el.textContent = fmtElapsed(ts);
+          });
+        }, 1000);
+      }
+    } else if (state.tickTimer) {
+      clearInterval(state.tickTimer);
+      state.tickTimer = null;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Data loading
   // ---------------------------------------------------------------------------
@@ -427,16 +618,47 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
         return asJson ? res.json() : res.text();
       });
     };
-    Promise.all([getOk('api/meta', true), getOk('api/ledger', false)])
-      .then(function (pair) {
-        var data = pair[0];
+    var getActive = fetch('api/active', { cache: 'no-store' })
+      .then(function (res) { return res.ok ? res.json() : { runs: [] }; })
+      .catch(function () { return { runs: [] }; });
+    return Promise.all([getOk('api/meta', true), getOk('api/ledger', false), getActive])
+      .then(function (triple) {
+        var data = triple[0];
         state.meta = data;
-        state.records = parseLedger(pair[1] || '');
+        state.records = parseLedger(triple[1] || '');
+        var doneIds = Object.create(null);
+        state.records.forEach(function (x) { doneIds[x.id] = 1; });
+        var prevActive = Object.create(null);
+        state.activeRuns.forEach(function (a) { prevActive[a.id] = a; });
+        state.activeRuns = parseActiveList(triple[2], doneIds);
+        // Preserve live-extracted header fields for an active run already inspected in the drawer.
+        state.activeRuns.forEach(function (a) {
+          var prev = prevActive[a.id];
+          if (prev && prev.r) {
+            ['session_id', 'effective_model', 'effective_effort', 'effective_cwd', 'sandbox'].forEach(function (k) {
+              if (!a.r[k] && prev.r[k]) a.r[k] = prev.r[k];
+            });
+            a.sid = str(a.r.session_id) || str(a.r.resumed_session_id);
+            a.model = str(a.r.effective_model) || str(a.r.requested_model);
+            a.effort = str(a.r.effective_effort) || str(a.r.requested_effort);
+          }
+        });
         state.loadError = '';
         state.lastLoaded = new Date();
         $('auditDir').textContent = data.audit_dir || '';
         $('auditDir').title = data.ledger_file || '';
         render();
+        ensureTickTimer();
+        if (state.selected) {
+          var cur = findRow(state.selected);
+          if (cur && state.selectedWasActive && !cur.isActive) {
+            state.selectedWasActive = false;
+            stopLivePoll();
+            delete state.detailCache[cur.id];
+            renderDetail(cur);
+            fetchRunDetail(cur.id);
+          }
+        }
         openFromHash();
       })
       .catch(function (err) {
@@ -452,8 +674,11 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
   }
 
   function loadFileText(name, text) {
-    state.meta = { audit_dir: name, ledger_file: name, exists: true };
+    state.meta = { audit_dir: name, ledger_file: name, exists: true, sessions_enabled: false };
     state.records = parseLedger(text);
+    state.activeRuns = [];
+    ensureTickTimer();
+    stopLivePoll();
     state.lastLoaded = new Date();
     state.loadError = '';
     $('auditDir').textContent = name;
@@ -575,18 +800,27 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
       return;
     }
     if (!state.lastLoaded) { app.innerHTML = '<div class="state">' + esc(t('loading')) + '</div>'; return; }
-    if (state.records.length === 0) {
+    if (state.records.length === 0 && state.activeRuns.length === 0) {
       var file = (state.meta && state.meta.ledger_file) || '~/.codex-worker/audit.jsonl';
       app.innerHTML = '<div class="card state"><h3>' + esc(t('empty_title')) + '</h3><p>' +
         esc(t('empty_body', { file: '\u0000' })).replace('\u0000', '<code>' + esc(file) + '</code>') + '</p></div>';
       return;
     }
 
-    var rows = applyFilters();
-    var agg = aggregate(rows);
     var html = '';
     if (state.loadError) html += '<div class="card state err" style="padding:12px;margin-bottom:12px">' + esc(t('load_error', { e: state.loadError })) + '</div>';
     if (state.mode === 'file') html += '<div class="notice" style="margin-bottom:10px">' + esc(t('file_note')) + '</div>';
+    if (state.mode === 'server' && state.activeRuns.length > 0) html += renderLiveBand();
+    if (state.records.length === 0) {
+      html += '<div class="card state" style="padding:32px"><p>' + esc(t('live_only_note')) + '</p></div>';
+      app.innerHTML = html;
+      bindLiveItems();
+      if (state.selected) highlightSelected();
+      return;
+    }
+
+    var rows = applyFilters();
+    var agg = aggregate(rows);
     html += renderFilters();
     html += renderKpis(agg);
     html += '<div class="card"><div class="section-title"><h2>' + esc(t('activity')) + '</h2><span class="hint">' +
@@ -604,6 +838,31 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
     drawActivity(rows);
     bindMain();
     if (state.selected) highlightSelected();
+  }
+
+  function renderLiveBand() {
+    var h = '<div class="card live-band"><div class="section-title"><h2>' + esc(t('live_title')) + ' (' + state.activeRuns.length + ')</h2>' +
+      '<span class="hint">' + esc(t('live_hint')) + '</span></div><div class="live-list">';
+    state.activeRuns.forEach(function (x) {
+      var r = x.r;
+      var repoTitle = (str(r.repo_root) || str(r.cwd)) + (r.git_branch ? ' @ ' + str(r.git_branch) : '');
+      h += '<div class="live-item' + (state.selected === x.id ? ' sel' : '') + '" data-active-id="' + esc(x.id) + '">' +
+        pill('running') +
+        '<span class="live-elapsed" data-live-ts="' + (x.ts || 0) + '" title="' + esc(str(r.started_at)) + '">' + esc(fmtElapsed(x.ts)) + '</span>' +
+        '<span class="live-repo" title="' + esc(repoTitle) + '">' + esc(x.repo) + (r.git_branch ? ' <span class="muted">@' + esc(str(r.git_branch)) + '</span>' : '') + '</span>' +
+        '<span class="live-hide">' + (x.scene === 'review.l3' ? '<span class="tag l3">' + esc(x.sceneOrMode) + '</span>' : '<span class="tag">' + esc(x.sceneOrMode) + '</span>') +
+          (r.mode === 'resume' ? ' <span class="tag">resume</span>' : '') + '</span>' +
+        '<span class="live-hide muted">' + esc(x.model || '-') + (x.effort ? ' ' + esc(x.effort) : '') + ' ' +
+          (x.caller === 'antigravity' ? '<span class="tag ag">AG</span>' : '<span class="tag">' + esc(t('manual')) + '</span>') + '</span>' +
+        '<span class="live-prev" title="' + esc(str(r.prompt_preview)) + '">' + esc(str(r.prompt_preview) || x.id) + '</span></div>';
+    });
+    return h + '</div></div>';
+  }
+
+  function bindLiveItems() {
+    Array.prototype.forEach.call(document.querySelectorAll('.live-item[data-active-id]'), function (el) {
+      el.addEventListener('click', function () { openDetail(el.getAttribute('data-active-id')); });
+    });
   }
 
   function renderDrop(app) {
@@ -839,6 +1098,7 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
         render();
       });
     });
+    bindLiveItems();
     Array.prototype.forEach.call(document.querySelectorAll('tbody tr[data-id]'), function (tr) {
       tr.addEventListener('click', function () { openDetail(tr.getAttribute('data-id')); });
     });
@@ -850,34 +1110,680 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
     Array.prototype.forEach.call(document.querySelectorAll('tbody tr[data-id]'), function (tr) {
       tr.classList.toggle('sel', tr.getAttribute('data-id') === state.selected);
     });
+    Array.prototype.forEach.call(document.querySelectorAll('.live-item[data-active-id]'), function (el) {
+      el.classList.toggle('sel', el.getAttribute('data-active-id') === state.selected);
+    });
   }
 
   // ---------------------------------------------------------------------------
-  // Detail drawer
+  // Detail drawer & incremental trace timeline
   // ---------------------------------------------------------------------------
   function findRow(id) {
     for (var i = state.records.length - 1; i >= 0; i--) { if (state.records[i].id === id) return state.records[i]; }
+    for (var j = 0; j < state.activeRuns.length; j++) { if (state.activeRuns[j].id === id) return state.activeRuns[j]; }
     return null;
+  }
+
+  function stopLivePoll() {
+    clearTimeout(state.liveTimer);
+    state.liveTimer = null;
+  }
+
+  function scheduleLivePoll() {
+    stopLivePoll();
+    if (state.mode !== 'server' || !state.selected || !state.liveFollow || document.hidden) return;
+    var x = findRow(state.selected);
+    if (!x || !x.isActive || !x.alive) return;
+    if (state.detailTab !== 'trace' && state.detailTab !== 'log') return;
+    var targetId = x.id;
+    state.liveTimer = setTimeout(function () {
+      state.liveTimer = null;
+      if (state.selected !== targetId || !state.liveFollow || document.hidden) return;
+      var cur = findRow(targetId);
+      if (!cur || !cur.isActive || !cur.alive) return;
+      if (state.detailTab === 'trace') {
+        pollActiveTrace(targetId);
+      } else if (state.detailTab === 'log') {
+        fetchRunDetail(targetId, true).then(function () { scheduleLivePoll(); });
+      }
+    }, 2500);
+  }
+
+  function applyLiveMeta(id, meta, alive) {
+    var x = null;
+    for (var i = 0; i < state.activeRuns.length; i++) {
+      if (state.activeRuns[i].id === id) { x = state.activeRuns[i]; break; }
+    }
+    if (!x) return;
+    if (alive === false) x.alive = false;
+    if (meta && typeof meta === 'object') {
+      if (meta.session_id) { x.r.session_id = meta.session_id; x.sid = meta.session_id; }
+      if (meta.effective_model) { x.r.effective_model = meta.effective_model; x.model = meta.effective_model; }
+      if (meta.effective_effort) { x.r.effective_effort = meta.effective_effort; x.effort = meta.effective_effort; }
+      if (meta.effective_cwd) { x.r.effective_cwd = meta.effective_cwd; }
+      if (meta.sandbox) { x.r.sandbox = meta.sandbox; }
+    }
+    if (state.selected !== id) return;
+    var setMeta = function (key, htmlVal) {
+      var dd = document.querySelector('#drBody dd[data-meta="' + key + '"]');
+      if (dd && htmlVal !== undefined) dd.innerHTML = htmlVal;
+    };
+    setMeta('model', reqNote(str(x.r.effective_model), str(x.r.requested_model)));
+    setMeta('effort', reqNote(str(x.r.effective_effort), str(x.r.requested_effort)));
+    setMeta('sandbox', esc(str(x.r.sandbox) || '-') + (x.r.worktree === true || x.r.worktree === 'true' ? ' <span class="tag">' + esc(t('worktree')) + '</span>' : ''));
+    setMeta('cwd', '<span class="mono">' + esc(str(x.r.effective_cwd) || str(x.r.cwd) || '-') + '</span>');
+    if (x.r.session_id) {
+      var sdd = document.querySelector('#drBody dd[data-meta="session"]');
+      if (sdd && !sdd.getAttribute('data-filled')) {
+        sdd.setAttribute('data-filled', '1');
+        sdd.innerHTML = withCopy(str(x.r.session_id));
+        Array.prototype.forEach.call(sdd.querySelectorAll('[data-copy]'), function (b) {
+          b.addEventListener('click', function () { copyText(b.getAttribute('data-copy')); });
+        });
+      }
+    }
+    var warn = $('staleWarn');
+    if (warn) warn.style.display = x.alive === false ? '' : 'none';
+  }
+
+  function handleRunFinished(id) {
+    stopLivePoll();
+    delete state.detailCache[id];
+    var p = load(true);
+    if (p && p.then) {
+      p.then(function () {
+        var cur = findRow(id);
+        if (cur && state.selected === id) {
+          state.selectedWasActive = !!cur.isActive;
+          renderDetail(cur);
+          fetchRunDetail(id, false);
+        }
+      });
+    }
+  }
+
+  function fetchRunDetail(id, isLivePoll) {
+    return fetch('api/run?id=' + encodeURIComponent(id), { cache: 'no-store' })
+      .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || ('HTTP ' + res.status)); return j; }); })
+      .then(function (j) {
+        var prev = state.detailCache[id];
+        state.detailCache[id] = j;
+        if (j.active === true) {
+          applyLiveMeta(id, j.meta, j.alive);
+          if (state.selected === id) {
+            if (isLivePoll && state.detailTab === 'log') {
+              patchLiveLog(j);
+            } else if (isLivePoll && state.detailTab === 'trace') {
+              patchTraceFallbackLog(id);
+            } else if (!isLivePoll && state.detailTab !== 'trace') {
+              var cur = findRow(id);
+              if (cur) renderDetail(cur);
+            } else if (!isLivePoll && state.detailTab === 'trace') {
+              patchTraceFallbackLog(id);
+            }
+          }
+          if (j.alive === false) stopLivePoll();
+        } else if (prev && prev.active === true) {
+          handleRunFinished(id);
+        } else if (state.selected === id && state.detailTab !== 'trace') {
+          var curDone = findRow(id);
+          if (curDone) renderDetail(curDone);
+        }
+      })
+      .catch(function (e) {
+        if (!isLivePoll) {
+          state.detailCache[id] = { error: String(e.message || e) };
+          if (state.selected === id && state.detailTab !== 'trace') {
+            var cur = findRow(id);
+            if (cur) renderDetail(cur);
+          }
+        }
+      });
+  }
+
+  function patchLiveLog(d) {
+    var pre = $('liveLogPre');
+    var txt = (d && d.log && typeof d.log.text === 'string') ? d.log.text : '';
+    if (!pre) {
+      if (txt && state.selected) {
+        var cur = findRow(state.selected);
+        if (cur) renderDetail(cur);
+      }
+      return;
+    }
+    if (pre.textContent === txt) return;
+    var drBody = $('drBody');
+    var atBottom = drBody ? (drBody.scrollHeight - drBody.scrollTop - drBody.clientHeight) < 72 : false;
+    pre.textContent = txt;
+    if (atBottom && drBody) drBody.scrollTop = drBody.scrollHeight;
+  }
+
+  function patchTraceFallbackLog(id) {
+    var box = $('traceFallbackBox');
+    if (!box || state.selected !== id) return;
+    var d = state.detailCache[id];
+    var txt = (d && d.log && typeof d.log.text === 'string') ? d.log.text : '';
+    if (!txt) { box.style.display = 'none'; return; }
+    box.style.display = '';
+    var pre = $('traceFallbackPre');
+    if (pre && pre.textContent !== txt) {
+      var drBody = $('drBody');
+      var atBottom = drBody ? (drBody.scrollHeight - drBody.scrollTop - drBody.clientHeight) < 72 : false;
+      pre.textContent = txt;
+      if (atBottom && drBody) drBody.scrollTop = drBody.scrollHeight;
+    }
+  }
+
+  function ensureTraceState(id, isActive) {
+    if (!state.traceCache[id]) {
+      state.traceCache[id] = {
+        offset: 0, size: 0, events: [], usage: null,
+        enabled: true, found: false, reason: '', sessionId: '',
+        hasMore: false, loaded: false, inFlight: false, error: '',
+        active: !!isActive, alive: true, allTurns: false,
+        renderedCount: 0, domTurnCount: 0, domTurnMode: 'one',
+        toolNodes: Object.create(null), pendingByName: Object.create(null),
+        lastEncEl: null, lastEncCount: 0, hasNewBelow: false,
+        toolCount: 0, msgCount: 0, curTurnIdx: -1, curTurnId: ''
+      };
+    }
+    return state.traceCache[id];
+  }
+
+  function fetchTraceChunk(id, maxChain, isLivePoll) {
+    var x = findRow(id);
+    if (!x || state.mode !== 'server') return Promise.resolve();
+    var tc = ensureTraceState(id, x.isActive);
+    if (tc.inFlight) return Promise.resolve();
+    tc.inFlight = true;
+    var url = 'api/trace?id=' + encodeURIComponent(id) + '&offset=' + encodeURIComponent(String(tc.offset || 0));
+    return fetch(url, { cache: 'no-store' })
+      .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || ('HTTP ' + res.status)); return j; }); })
+      .then(function (j) {
+        tc.inFlight = false;
+        tc.loaded = true;
+        tc.error = '';
+        var wasActive = tc.active;
+        tc.active = j.active === true;
+        tc.alive = j.alive !== false;
+        tc.enabled = j.enabled !== false;
+        var prevFound = tc.found;
+        tc.found = j.found === true;
+        tc.reason = str(j.reason);
+        tc.sessionId = str(j.session_id);
+        if (j.meta) applyLiveMeta(id, j.meta, j.alive);
+        if (j.reset) {
+          tc.events = [];
+          tc.usage = null;
+          tc.renderedCount = 0;
+        }
+        tc.offset = Number(j.offset) || 0;
+        tc.size = Number(j.size) || 0;
+        tc.hasMore = j.has_more === true;
+        if (j.usage && typeof j.usage === 'object') {
+          if (!tc.usage) tc.usage = {};
+          Object.keys(j.usage).forEach(function (k) {
+            if (j.usage[k] !== null && j.usage[k] !== undefined) tc.usage[k] = j.usage[k];
+          });
+        }
+        var incoming = Array.isArray(j.events) ? j.events : [];
+        if (incoming.length > 0) {
+          for (var i = 0; i < incoming.length; i++) tc.events.push(incoming[i]);
+        }
+        if (state.selected === id && state.detailTab === 'trace') {
+          if (!tc.found || !prevFound || j.reset || !$('traceList')) {
+            renderTraceContainer(x);
+          } else if (incoming.length > 0 || j.usage) {
+            appendTraceToDom(x, tc, isLivePoll);
+          } else {
+            updateTraceMoreBtn(tc);
+          }
+        }
+        if (tc.found && tc.hasMore && maxChain > 1 && state.selected === id) {
+          return fetchTraceChunk(id, maxChain - 1, isLivePoll).then(function () {
+            if (wasActive && !tc.active) handleRunFinished(id);
+          });
+        }
+        if (wasActive && !tc.active) {
+          handleRunFinished(id);
+        } else if (tc.active && tc.alive === false) {
+          applyLiveMeta(id, j.meta, false);
+          stopLivePoll();
+        }
+      })
+      .catch(function (e) {
+        tc.inFlight = false;
+        tc.loaded = true;
+        if (!isLivePoll) {
+          tc.error = String(e.message || e);
+          if (state.selected === id && state.detailTab === 'trace') {
+            var cur = findRow(id);
+            if (cur) renderTraceContainer(cur);
+          }
+        }
+      });
+  }
+
+  function pollActiveTrace(id) {
+    var tc = state.traceCache[id];
+    var needFallbackLog = tc && !tc.found && (tc.reason === 'pending_session' || tc.reason === 'not_found' || tc.reason === 'disabled');
+    var p = fetchTraceChunk(id, 2, true);
+    if (needFallbackLog) {
+      p = p.then(function () {
+        var curTc = state.traceCache[id];
+        if (curTc && !curTc.found && curTc.active) return fetchRunDetail(id, true);
+      });
+    }
+    return p.then(function () { scheduleLivePoll(); });
+  }
+
+  function computeTurns(events) {
+    var turns = [];
+    var cur = null;
+    var startTurn = function (ts, tid, idx) {
+      cur = { idx: turns.length, tid: tid || '', ts: Date.parse(str(ts)), iso: str(ts), model: '', effort: '', start: idx, end: idx };
+      if (isNaN(cur.ts)) cur.ts = null;
+      turns.push(cur);
+    };
+    for (var i = 0; i < events.length; i++) {
+      var ev = events[i];
+      if (ev.k === 'turn_start') {
+        startTurn(ev.ts, ev.tid, i);
+      } else if (ev.k === 'turn_ctx') {
+        if (!cur || (ev.tid && cur.tid && ev.tid !== cur.tid)) {
+          startTurn(ev.ts, ev.tid, i);
+        } else if (ev.tid && !cur.tid) {
+          cur.tid = ev.tid;
+        }
+        if (ev.model) cur.model = ev.model;
+        if (ev.effort) cur.effort = ev.effort;
+        cur.end = i;
+      } else {
+        if (!cur) startTurn(ev.ts, ev.tid, i);
+        cur.end = i;
+      }
+    }
+    return turns;
+  }
+
+  function pickTurnIndex(x, turns) {
+    if (turns.length <= 1) return 0;
+    if (x.ts === null) return turns.length - 1;
+    var finTs = Date.parse(str(x.r.finished_at));
+    var hasFin = !isNaN(finTs);
+    var best = -1, bestDiff = Infinity;
+    for (var i = 0; i < turns.length; i++) {
+      var tt = turns[i].ts;
+      if (tt === null) continue;
+      if (tt >= x.ts - 15000 && (!hasFin || tt <= finTs + 15000)) {
+        return i;
+      }
+      var diff = Math.abs(tt - x.ts);
+      if (diff < bestDiff) { bestDiff = diff; best = i; }
+    }
+    return best >= 0 ? best : (turns.length - 1);
+  }
+
+  function summarizeToolInput(name, input) {
+    var s = str(input).trim();
+    if (!s) return '';
+    if (name === 'apply_patch' || s.indexOf('*** Begin Patch') === 0) {
+      var files = [];
+      s.split(/\r?\n/).forEach(function (ln) {
+        var m = ln.match(/^\*\*\* (?:Update|Add|Delete) File:\s*(.+)$/);
+        if (m) files.push(m[1].trim());
+      });
+      if (files.length) return files.slice(0, 4).join(', ') + (files.length > 4 ? ' +' + (files.length - 4) : '');
+    }
+    if (s.charAt(0) === '{') {
+      try {
+        var o = JSON.parse(s);
+        if (o && typeof o === 'object' && !Array.isArray(o)) {
+          var v = o.cmd || o.command || o.path || o.file_path || o.query || o.pattern || o.url || o.patch;
+          if (Array.isArray(v)) v = v.join(' ');
+          if (typeof v === 'string' && v.trim()) s = v.trim();
+        }
+      } catch (e) { /* keep raw */ }
+    }
+    var first = s.split(/\r?\n/).map(function (ln) { return ln.trim(); }).filter(Boolean)[0] || '';
+    return first.length > 120 ? first.slice(0, 117) + '…' : first;
+  }
+
+  function formatToolInputPretty(input) {
+    var s = str(input);
+    if (s.trim().charAt(0) === '{') {
+      try { return JSON.stringify(JSON.parse(s), null, 2); } catch (e) { /* keep raw */ }
+    }
+    return s;
+  }
+
+  function renderUsageHtml(u) {
+    if (!u) return '';
+    var parts = [];
+    if (u.input !== null && u.input !== undefined) parts.push(esc(t('tr_tok_in')) + ' <b>' + esc(fmtCompact(u.input)) + '</b>');
+    if (u.cached_input !== null && u.cached_input !== undefined) parts.push(esc(t('tr_tok_cached')) + ' <b>' + esc(fmtCompact(u.cached_input)) + '</b>');
+    if (u.output !== null && u.output !== undefined) parts.push(esc(t('tr_tok_out')) + ' <b>' + esc(fmtCompact(u.output)) + '</b>');
+    if (u.reasoning_output !== null && u.reasoning_output !== undefined && u.reasoning_output > 0) {
+      parts.push(esc(t('tr_tok_reason')) + ' <b>' + esc(fmtCompact(u.reasoning_output)) + '</b>');
+    }
+    if (u.ctx_window !== null && u.ctx_window !== undefined && u.ctx_window > 0) {
+      parts.push(esc(t('tr_tok_ctx')) + ' ' + esc(fmtCompact(u.ctx_window)));
+    }
+    return parts.length ? '<span class="usage">' + parts.join(' · ') + '</span>' : '';
+  }
+
+  function buildEventNode(ev, tc, isActiveRun, turnIdxForLabel, turnObj) {
+    if (ev.k === 'turn_start') {
+      if (!tc.allTurns) return null;
+      var div = document.createElement('div');
+      div.className = 'tr-turn';
+      var lbl = t('tr_turn_label', { n: turnIdxForLabel + 1 });
+      var tsStr = fmtShortTime(ev.ts);
+      var extra = turnObj && turnObj.model ? (' · ' + turnObj.model + (turnObj.effort ? ' ' + turnObj.effort : '')) : '';
+      div.textContent = lbl + (tsStr ? ' · ' + tsStr : '') + extra;
+      tc.lastEncEl = null; tc.lastEncCount = 0;
+      return div;
+    }
+    if (ev.k === 'turn_ctx' || ev.k === 'turn_end') {
+      return null;
+    }
+    if (ev.k === 'turn_abort') {
+      tc.lastEncEl = null; tc.lastEncCount = 0;
+      var ab = document.createElement('div');
+      ab.className = 'tr-step abort';
+      ab.innerHTML = '<div class="tr-head"><span class="tr-badge">' + esc(t('tr_aborted')) + '</span><span class="tr-ts">' + esc(fmtShortTime(ev.ts)) + '</span></div>' +
+        (ev.reason ? '<div class="notice">' + esc(ev.reason) + '</div>' : '');
+      return ab;
+    }
+    if (ev.k === 'reasoning') {
+      if (ev.enc && !ev.text) {
+        if (tc.lastEncEl) {
+          tc.lastEncCount++;
+          tc.lastEncEl.textContent = t('tr_thinking_enc', { n: tc.lastEncCount });
+          return null;
+        }
+        var chip = document.createElement('div');
+        chip.className = 'tr-enc';
+        tc.lastEncCount = 1;
+        tc.lastEncEl = chip;
+        chip.textContent = t('tr_thinking_enc', { n: 1 });
+        return chip;
+      }
+      tc.lastEncEl = null; tc.lastEncCount = 0;
+      var rs = document.createElement('div');
+      rs.className = 'tr-step reason';
+      rs.innerHTML = '<div class="tr-head"><span class="tr-badge">' + esc(t('tr_thinking')) + '</span><span class="tr-ts">' + esc(fmtShortTime(ev.ts)) + '</span></div>' +
+        '<div class="md">' + renderMarkdown(ev.text) + '</div>' +
+        (ev.trunc ? '<div class="trunc">' + esc(t('truncated', { n: '16k' })) + '</div>' : '');
+      return rs;
+    }
+    if (ev.k === 'msg') {
+      if (ev.role === 'user' && !tc.allTurns) return null;
+      tc.lastEncEl = null; tc.lastEncCount = 0;
+      tc.msgCount++;
+      var cls = ev.role === 'user' ? 'msg-user' : (ev.phase === 'final_answer' ? 'msg-final' : 'msg-commentary');
+      var badge = ev.role === 'user' ? t('tr_user') : (ev.phase === 'final_answer' ? t('tr_final') : t('tr_commentary'));
+      var ms = document.createElement('div');
+      ms.className = 'tr-step ' + cls;
+      ms.innerHTML = '<div class="tr-head"><span class="tr-badge">' + esc(badge) + '</span><span class="tr-ts">' + esc(fmtShortTime(ev.ts)) + '</span></div>' +
+        '<div class="md">' + renderMarkdown(ev.text) + '</div>' +
+        (ev.trunc ? '<div class="trunc">' + esc(t('truncated', { n: '16k' })) + '</div>' : '');
+      return ms;
+    }
+    if (ev.k === 'tool_call') {
+      tc.lastEncEl = null; tc.lastEncCount = 0;
+      tc.toolCount++;
+      var det = document.createElement('details');
+      det.className = 'tr-tool';
+      var sum = document.createElement('summary');
+      var nameStr = str(ev.name || 'tool');
+      var preview = summarizeToolInput(nameStr, ev.input);
+      var statEl = document.createElement('span');
+      statEl.className = 'tr-tstat' + (isActiveRun ? ' wait' : '');
+      statEl.textContent = isActiveRun ? t('tr_running_tool') : '';
+      sum.innerHTML = '<span class="tr-tname">' + esc(nameStr) + '</span>' +
+        '<span class="tr-tsum" title="' + esc(preview) + '">' + esc(preview) + '</span>';
+      sum.appendChild(statEl);
+      var tsSp = document.createElement('span');
+      tsSp.className = 'tr-ts';
+      tsSp.style.fontFamily = 'var(--mono)'; tsSp.style.fontSize = '11px'; tsSp.style.color = 'var(--muted)';
+      tsSp.textContent = fmtShortTime(ev.ts);
+      sum.appendChild(tsSp);
+      det.appendChild(sum);
+      var body = document.createElement('div');
+      body.className = 'tr-tool-body';
+      if (ev.input) {
+        var inWrap = document.createElement('div');
+        inWrap.innerHTML = '<div class="tr-sub-lbl">' + esc(t('tr_input')) + '</div><pre class="raw">' + esc(formatToolInputPretty(ev.input)) + '</pre>' +
+          (ev.trunc ? '<div class="trunc">' + esc(t('truncated', { n: '16k' })) + '</div>' : '');
+        body.appendChild(inWrap);
+      }
+      var outWrap = document.createElement('div');
+      outWrap.innerHTML = '<div class="tr-sub-lbl">' + esc(t('tr_output')) + '</div><div class="notice">' + esc(isActiveRun ? t('tr_pending_out') : t('not_saved')) + '</div>';
+      body.appendChild(outWrap);
+      det.appendChild(body);
+      var entry = { el: det, outWrap: outWrap, statEl: statEl, pending: true };
+      if (ev.cid) tc.toolNodes[ev.cid] = entry;
+      if (ev.id && ev.id !== ev.cid) tc.toolNodes[ev.id] = entry;
+      if (!tc.pendingByName[nameStr]) tc.pendingByName[nameStr] = [];
+      tc.pendingByName[nameStr].push(entry);
+      return det;
+    }
+    if (ev.k === 'tool_out') {
+      var target = (ev.cid && tc.toolNodes[ev.cid]) || (ev.id && tc.toolNodes[ev.id]) || null;
+      if (!target && ev.name && tc.pendingByName[ev.name]) {
+        var q = tc.pendingByName[ev.name];
+        while (q.length && !q[0].pending) q.shift();
+        if (q.length) target = q.shift();
+      }
+      var outHtml = '<div class="tr-sub-lbl">' + esc(t('tr_output')) + '</div>' +
+        (ev.output ? '<pre class="raw">' + esc(ev.output) + '</pre>' : '<div class="notice">(empty)</div>') +
+        (ev.trunc ? '<div class="trunc">' + esc(t('truncated', { n: '16k' })) + '</div>' : '');
+      if (target) {
+        target.pending = false;
+        target.outWrap.innerHTML = outHtml;
+        target.statEl.className = 'tr-tstat';
+        target.statEl.textContent = t('tr_done_tool');
+        return null;
+      }
+      // Orphan tool output fallback.
+      tc.lastEncEl = null; tc.lastEncCount = 0;
+      var odet = document.createElement('details');
+      odet.className = 'tr-tool';
+      odet.innerHTML = '<summary><span class="tr-tname">' + esc(ev.name || 'output') + '</span><span class="tr-tsum">' + esc(summarizeToolInput('output', ev.output)) + '</span><span class="tr-tstat">' + esc(t('tr_done_tool')) + '</span></summary>' +
+        '<div class="tr-tool-body"><div>' + outHtml + '</div></div>';
+      return odet;
+    }
+    return null;
+  }
+
+  function updateTraceMoreBtn(tc) {
+    var btn = $('traceMoreBtn');
+    if (btn) btn.style.display = tc.hasMore ? '' : 'none';
+  }
+
+  function updateTraceStats(tc, turns) {
+    var st = $('traceStats');
+    if (st) st.textContent = t('tr_steps', { c: tc.toolCount, m: tc.msgCount });
+    var us = $('traceUsage');
+    if (us) us.innerHTML = renderUsageHtml(tc.usage);
+    var seg = $('traceTurnSeg');
+    if (seg) {
+      if (turns.length > 1) {
+        seg.style.display = '';
+        var allBtn = seg.querySelector('[data-all="1"]');
+        if (allBtn) allBtn.textContent = t('tr_all_turns', { n: turns.length });
+      } else {
+        seg.style.display = 'none';
+      }
+    }
+    updateTraceMoreBtn(tc);
+  }
+
+  function appendTraceToDom(x, tc, isLivePoll) {
+    var listEl = $('traceList');
+    if (!listEl) return;
+    var turns = computeTurns(tc.events);
+    var targetTurn = pickTurnIndex(x, turns);
+    // If multi-turn slice boundaries changed cleanly on initial chunk, rebuild once.
+    if (!tc.allTurns && tc.domTurnCount > 1 && turns.length !== tc.domTurnCount && tc.domTargetTurn !== targetTurn) {
+      renderTraceContainer(x);
+      return;
+    }
+    var drBody = $('drBody');
+    var atBottom = drBody ? (drBody.scrollHeight - drBody.scrollTop - drBody.clientHeight) < 72 : false;
+    var frag = document.createDocumentFragment();
+    var addedVisible = 0;
+    var rangeEnd = tc.events.length;
+    var startIdx = tc.renderedCount;
+    var turnOf = function (idx) {
+      for (var ti = turns.length - 1; ti >= 0; ti--) {
+        if (idx >= turns[ti].start) return ti;
+      }
+      return 0;
+    };
+    for (var i = startIdx; i < rangeEnd; i++) {
+      var ti = turnOf(i);
+      if (!tc.allTurns && turns.length > 1 && ti !== targetTurn) continue;
+      var node = buildEventNode(tc.events[i], tc, x.isActive, ti, turns[ti]);
+      if (node) { frag.appendChild(node); addedVisible++; }
+    }
+    tc.renderedCount = rangeEnd;
+    tc.domTurnCount = turns.length;
+    tc.domTargetTurn = targetTurn;
+    if (addedVisible > 0) {
+      var emptyEl = $('traceEmpty');
+      if (emptyEl) emptyEl.remove();
+      listEl.appendChild(frag);
+    }
+    updateTraceStats(tc, turns);
+    if (addedVisible > 0 && isLivePoll && drBody) {
+      if (atBottom) {
+        drBody.scrollTop = drBody.scrollHeight;
+      } else {
+        var nb = $('traceNewBtn');
+        if (nb) nb.style.display = '';
+      }
+    }
+  }
+
+  function renderTraceContainer(x) {
+    var box = $('drContent');
+    if (!box) return;
+    if (state.mode === 'file') {
+      box.innerHTML = '<div class="notice">' + esc(t('tr_offline')) + '</div>';
+      return;
+    }
+    var tc = ensureTraceState(x.id, x.isActive);
+    if (!tc.loaded) {
+      box.innerHTML = '<div class="notice">' + esc(t('loading')) + '</div>';
+      return;
+    }
+    if (tc.error) {
+      box.innerHTML = '<div class="err">' + esc(tc.error) + '</div>';
+      return;
+    }
+    if (!tc.found) {
+      var msg = tc.reason === 'disabled' ? t('tr_disabled')
+        : (tc.reason === 'pending_session' ? t('tr_pending')
+          : (tc.reason === 'no_session' ? t('tr_no_session')
+            : (tc.reason === 'read_err' || tc.reason === 'read_error' ? t('tr_read_err')
+              : t('tr_not_found', { sid: tc.sessionId || '-' }))));
+      box.innerHTML = '<div class="notice">' + esc(msg) + '</div>' +
+        '<div id="traceFallbackBox" style="display:none;margin-top:10px">' +
+        '<div class="notice" style="margin-bottom:6px">' + esc(t('tr_fallback_log')) + '</div>' +
+        '<pre class="raw" id="traceFallbackPre"></pre></div>';
+      patchTraceFallbackLog(x.id);
+      return;
+    }
+    // Reset incremental DOM trackers for a clean build (open drawer / switch tab / switch turn mode).
+    tc.renderedCount = 0;
+    tc.toolNodes = Object.create(null);
+    tc.pendingByName = Object.create(null);
+    tc.lastEncEl = null;
+    tc.lastEncCount = 0;
+    tc.toolCount = 0;
+    tc.msgCount = 0;
+    var turns = computeTurns(tc.events);
+    box.innerHTML = '<div class="trace-bar">' +
+      '<span id="traceStats"></span>' +
+      '<span id="traceUsage"></span>' +
+      '<button class="trace-new" id="traceNewBtn" style="display:none">' + esc(t('tr_new_steps')) + '</button>' +
+      '<div class="seg" id="traceTurnSeg" style="' + (turns.length > 1 ? '' : 'display:none') + '">' +
+        '<button data-all="0" class="' + (!tc.allTurns ? 'on' : '') + '">' + esc(t('tr_this_run')) + '</button>' +
+        '<button data-all="1" class="' + (tc.allTurns ? 'on' : '') + '">' + esc(t('tr_all_turns', { n: turns.length })) + '</button>' +
+      '</div></div>' +
+      '<div class="trace-list" id="traceList"></div>' +
+      '<p style="margin:10px 0 0;text-align:center"><button class="hbtn" id="traceMoreBtn" style="display:none">' + esc(t('tr_load_more')) + '</button></p>';
+    appendTraceToDom(x, tc, false);
+    if ($('traceList') && $('traceList').children.length === 0) {
+      var empty = document.createElement('div');
+      empty.id = 'traceEmpty';
+      empty.className = 'notice';
+      empty.textContent = t('tr_empty');
+      $('traceList').appendChild(empty);
+    }
+    var seg = $('traceTurnSeg');
+    if (seg) {
+      Array.prototype.forEach.call(seg.querySelectorAll('button'), function (b) {
+        b.addEventListener('click', function () {
+          tc.allTurns = b.getAttribute('data-all') === '1';
+          renderTraceContainer(x);
+        });
+      });
+    }
+    var nb = $('traceNewBtn');
+    if (nb) {
+      nb.addEventListener('click', function () {
+        var drBody = $('drBody');
+        if (drBody) drBody.scrollTop = drBody.scrollHeight;
+        nb.style.display = 'none';
+      });
+    }
+    var mb = $('traceMoreBtn');
+    if (mb) {
+      mb.addEventListener('click', function () { fetchTraceChunk(x.id, 4, false); });
+    }
   }
 
   function openDetail(id) {
     var x = findRow(id);
     if (!x) return;
+    stopLivePoll();
     state.selected = id;
+    if (x.isActive) {
+      if (!state.selectedWasActive) state.detailTab = 'trace';
+      state.selectedWasActive = true;
+      state.liveFollow = true;
+    } else {
+      if (state.selectedWasActive) state.detailTab = state.lastCompletedTab || 'output';
+      state.selectedWasActive = false;
+    }
     if (location.hash !== '#run=' + encodeURIComponent(id)) history.replaceState(null, '', '#run=' + encodeURIComponent(id));
     $('drawer').classList.add('open'); $('drawer').setAttribute('aria-hidden', 'false'); $('scrim').classList.add('open');
     highlightSelected();
     renderDetail(x);
-    if (state.mode === 'server' && !state.detailCache[id]) {
-      fetch('api/run?id=' + encodeURIComponent(id), { cache: 'no-store' })
-        .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || ('HTTP ' + res.status)); return j; }); })
-        .then(function (j) { state.detailCache[id] = j; if (state.selected === id) renderDetail(x); })
-        .catch(function (e) { state.detailCache[id] = { error: String(e.message || e) }; if (state.selected === id) renderDetail(x); });
+    if (state.mode === 'server') {
+      if (!state.detailCache[id] || x.isActive) {
+        fetchRunDetail(id, false);
+      }
+      if (state.detailTab === 'trace') {
+        var tc = state.traceCache[id];
+        if (!tc || !tc.loaded || x.isActive) {
+          fetchTraceChunk(id, 4, false).then(function () { scheduleLivePoll(); });
+        } else {
+          scheduleLivePoll();
+        }
+      } else {
+        scheduleLivePoll();
+      }
     }
   }
 
   function closeDetail() {
+    stopLivePoll();
     state.selected = null;
+    state.selectedWasActive = false;
     $('drawer').classList.remove('open'); $('drawer').setAttribute('aria-hidden', 'true'); $('scrim').classList.remove('open');
     if (location.hash) history.replaceState(null, '', location.pathname + location.search);
     highlightSelected();
@@ -885,18 +1791,22 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 
   function stepDetail(dir) {
     if (!state.selected) return;
-    var ids = state.view.map(function (x) { return x.id; });
+    var ids = state.activeRuns.map(function (x) { return x.id; }).concat(state.view.map(function (x) { return x.id; }));
     var i = ids.indexOf(state.selected);
     if (i < 0) return;
     var j = i + dir;
     if (j >= 0 && j < ids.length) {
-      if (j >= state.shown) { state.shown = j + 1; render(); }
+      var viewIdx = j - state.activeRuns.length;
+      if (viewIdx >= state.shown) { state.shown = viewIdx + 1; render(); }
       openDetail(ids[j]);
-      var tr = document.querySelector('tbody tr.sel'); if (tr) tr.scrollIntoView({ block: 'nearest' });
+      var selEl = document.querySelector('tbody tr.sel, .live-item.sel');
+      if (selEl) selEl.scrollIntoView({ block: 'nearest' });
     }
   }
 
-  function metaRow(label, valueHtml) { return valueHtml ? '<dt>' + esc(label) + '</dt><dd>' + valueHtml + '</dd>' : ''; }
+  function metaRow(label, valueHtml, key) {
+    return valueHtml ? '<dt>' + esc(label) + '</dt><dd' + (key ? ' data-meta="' + esc(key) + '"' : '') + '>' + valueHtml + '</dd>' : '';
+  }
   function withCopy(text) { return text ? '<span class="mono">' + esc(text) + '</span> <button class="copy" data-copy="' + esc(text) + '">' + esc(t('copy')) + '</button>' : ''; }
   function reqNote(eff, req) { return esc(eff || '-') + (req && req !== eff ? ' <span class="muted">(' + esc(t('req')) + ': ' + esc(req) + ')</span>' : ''); }
 
@@ -904,60 +1814,129 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
     var r = x.r;
     $('drStatus').innerHTML = pill(x.status);
     $('drTitle').textContent = x.id;
-    var h = '<dl class="meta">';
+    var h = '';
+    if (x.isActive) {
+      h += '<div class="stale-warn" id="staleWarn" style="' + (x.alive === false ? '' : 'display:none') + '">' + esc(t('live_stale_warn')) + '</div>';
+    }
+    h += '<dl class="meta">';
     h += metaRow(t('d_started'), esc(fmtTime(x.ts, true)) + ' <span class="muted mono">' + esc(str(r.started_at)) + '</span>');
-    h += metaRow(t('d_finished'), esc(str(r.finished_at)));
-    h += metaRow(t('d_duration'), esc(fmtDur(x.dur)));
+    if (x.isActive) {
+      h += metaRow(t('d_duration'), '<span class="mono" data-live-ts="' + (x.ts || 0) + '">' + esc(fmtElapsed(x.ts)) + '</span>');
+    } else {
+      h += metaRow(t('d_finished'), esc(str(r.finished_at)));
+      h += metaRow(t('d_duration'), esc(fmtDur(x.dur)));
+    }
     h += metaRow(t('d_caller'), x.caller === 'antigravity' ? '<span class="tag ag">Antigravity</span>' : '<span class="tag">' + esc(t('manual')) + '</span>');
     if (r.antigravity_conversation_id) h += metaRow(t('d_conv'), withCopy('conversation://' + r.antigravity_conversation_id));
     if (r.antigravity_trajectory_id) h += metaRow(t('d_trajectory'), esc(str(r.antigravity_trajectory_id)));
     if (r.antigravity_project_id) h += metaRow(t('d_project'), esc(str(r.antigravity_project_id)));
     h += metaRow(t('d_mode'), esc(str(r.mode) || '-') + ' / ' + (x.scene === 'review.l3' ? '<span class="tag l3">review.l3</span>' : esc(x.scene || '-')));
-    h += metaRow(t('d_model'), reqNote(str(r.effective_model), str(r.requested_model)));
-    h += metaRow(t('d_effort'), reqNote(str(r.effective_effort), str(r.requested_effort)));
-    h += metaRow(t('d_sandbox'), esc(str(r.sandbox) || '-') + (r.worktree === true || r.worktree === 'true' ? ' <span class="tag">' + esc(t('worktree')) + '</span>' : ''));
+    h += metaRow(t('d_model'), reqNote(str(r.effective_model), str(r.requested_model)), 'model');
+    h += metaRow(t('d_effort'), reqNote(str(r.effective_effort), str(r.requested_effort)), 'effort');
+    h += metaRow(t('d_sandbox'), esc(str(r.sandbox) || '-') + (r.worktree === true || r.worktree === 'true' ? ' <span class="tag">' + esc(t('worktree')) + '</span>' : ''), 'sandbox');
     if (r.review_flag) h += metaRow(t('d_review'), esc(str(r.review_flag)));
     if (r.repo_root) h += metaRow(t('d_repo'), '<span class="mono">' + esc(str(r.repo_root)) + '</span> <span class="muted">' + esc((str(r.git_branch) || '-') + '@' + (str(r.git_head) || '-')) + '</span>');
-    h += metaRow(t('d_cwd'), '<span class="mono">' + esc(str(r.effective_cwd) || str(r.cwd) || '-') + '</span>');
-    if (r.session_id) h += metaRow(t('d_session'), withCopy(str(r.session_id)));
+    h += metaRow(t('d_cwd'), '<span class="mono">' + esc(str(r.effective_cwd) || str(r.cwd) || '-') + '</span>', 'cwd');
+    if (r.session_id) {
+      h += '<dt>' + esc(t('d_session')) + '</dt><dd data-meta="session" data-filled="1">' + withCopy(str(r.session_id)) + '</dd>';
+    } else if (x.isActive) {
+      h += '<dt>' + esc(t('d_session')) + '</dt><dd data-meta="session"><span class="muted">-</span></dd>';
+    }
     if (r.resumed_session_id) h += metaRow(t('d_resumed'), withCopy(str(r.resumed_session_id)));
-    h += metaRow(t('d_tokens'), x.tok === null ? '-' : esc(fmtInt(x.delta)) + ' <span class="muted">(' + esc(t('delta')) + ') · ' + esc(fmtInt(x.tok)) + ' ' + esc(t('cumulative')) + '</span>');
-    h += metaRow(t('d_exit'), esc(str(r.exit_code)));
-    if (r.prompt_chars !== undefined || r.output_chars !== undefined) h += metaRow(t('d_chars'), esc(fmtInt(r.prompt_chars)) + ' / ' + esc(fmtInt(r.output_chars)));
+    if (!x.isActive) {
+      h += metaRow(t('d_tokens'), x.tok === null ? '-' : esc(fmtInt(x.delta)) + ' <span class="muted">(' + esc(t('delta')) + ') · ' + esc(fmtInt(x.tok)) + ' ' + esc(t('cumulative')) + '</span>');
+      h += metaRow(t('d_exit'), esc(str(r.exit_code)));
+    }
+    if (r.prompt_chars !== undefined || r.output_chars !== undefined) {
+      h += metaRow(t('d_chars'), x.isActive ? esc(fmtInt(r.prompt_chars)) + ' / -' : esc(fmtInt(r.prompt_chars)) + ' / ' + esc(fmtInt(r.output_chars)));
+    }
     if (r.run_dir) h += metaRow(t('d_rundir'), withCopy(str(r.run_dir)));
     h += '</dl>';
-    var isPs = state.mode === 'file' ? /win/i.test(navigator.userAgent || '') : (state.meta && state.meta.server === 'audit_codex.ps1');
-    var dirArg = '';
-    if (state.mode === 'server' && state.meta && state.meta.audit_dir && !/[\\/]\.codex-worker[\\/]?$/i.test(state.meta.audit_dir)) {
-      var dStr = String(state.meta.audit_dir);
-      dirArg = isPs ? " --dir '" + dStr.replace(/'/g, "''") + "'" : " --dir '" + dStr.replace(/'/g, "'\\''") + "'";
+    if (!x.isActive) {
+      var isPs = state.mode === 'file' ? /win/i.test(navigator.userAgent || '') : (state.meta && state.meta.server === 'audit_codex.ps1');
+      var dirArg = '';
+      if (state.mode === 'server' && state.meta && state.meta.audit_dir && !/[\\/]\.codex-worker[\\/]?$/i.test(state.meta.audit_dir)) {
+        var dStr = String(state.meta.audit_dir);
+        dirArg = isPs ? " --dir '" + dStr.replace(/'/g, "''") + "'" : " --dir '" + dStr.replace(/'/g, "'\\''") + "'";
+      }
+      var cli = isPs
+        ? 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\\.gemini\\config\\skills\\codex-worker\\scripts\\audit_codex.ps1"' + dirArg + ' --show ' + x.id
+        : '~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh' + dirArg + ' --show ' + x.id;
+      h += '<div class="cli"><span class="muted">' + esc(t('cli_hint')) + '</span><code>' + esc(cli) + '</code><button class="copy" data-copy="' + esc(cli) + '">' + esc(t('copy')) + '</button></div>';
     }
-    var cli = isPs
-      ? 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\\.gemini\\config\\skills\\codex-worker\\scripts\\audit_codex.ps1"' + dirArg + ' --show ' + x.id
-      : '~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh' + dirArg + ' --show ' + x.id;
-    h += '<div class="cli"><span class="muted">' + esc(t('cli_hint')) + '</span><code>' + esc(cli) + '</code><button class="copy" data-copy="' + esc(cli) + '">' + esc(t('copy')) + '</button></div>';
 
     var tab = state.detailTab;
-    h += '<div class="tabs">' + ['output', 'prompt', 'log'].map(function (k) {
+    h += '<div class="tabs">' + ['output', 'trace', 'prompt', 'log'].map(function (k) {
       return '<button data-tab="' + k + '" class="' + (tab === k ? 'on' : '') + '">' + esc(t('t_' + k)) + '</button>';
-    }).join('') + (tab === 'output'
-      ? '<div class="seg" style="margin-left:auto"><button data-raw="0" class="' + (!state.detailRaw ? 'on' : '') + '">' + esc(t('rendered')) + '</button><button data-raw="1" class="' + (state.detailRaw ? 'on' : '') + '">' + esc(t('raw')) + '</button></div>'
-      : '') + '</div>';
-    h += '<div class="content">' + renderDetailContent(x, tab) + '</div>';
+    }).join('');
+    if (tab === 'output' && !x.isActive) {
+      h += '<div class="seg" style="margin-left:auto"><button data-raw="0" class="' + (!state.detailRaw ? 'on' : '') + '">' + esc(t('rendered')) + '</button><button data-raw="1" class="' + (state.detailRaw ? 'on' : '') + '">' + esc(t('raw')) + '</button></div>';
+    } else if (x.isActive && (tab === 'trace' || tab === 'log')) {
+      h += '<label class="toggle live-follow"><input type="checkbox" id="liveFollowCb"' + (state.liveFollow ? ' checked' : '') + '> <span>' + esc(t('live_follow')) + '</span></label>';
+    }
+    h += '</div>';
+    h += '<div class="content" id="drContent">' + (tab === 'trace' ? '' : renderDetailContent(x, tab)) + '</div>';
     $('drBody').innerHTML = h;
 
     Array.prototype.forEach.call($('drBody').querySelectorAll('[data-copy]'), function (b) {
       b.addEventListener('click', function () { copyText(b.getAttribute('data-copy')); });
     });
     Array.prototype.forEach.call($('drBody').querySelectorAll('[data-tab]'), function (b) {
-      b.addEventListener('click', function () { state.detailTab = b.getAttribute('data-tab'); renderDetail(x); });
+      b.addEventListener('click', function () {
+        state.detailTab = b.getAttribute('data-tab');
+        if (!x.isActive) state.lastCompletedTab = state.detailTab;
+        renderDetail(x);
+        if (state.mode === 'server') {
+          if (state.detailTab === 'trace') {
+            var tc = state.traceCache[x.id];
+            if (!tc || !tc.loaded || x.isActive) {
+              fetchTraceChunk(x.id, 4, false).then(function () { scheduleLivePoll(); });
+            } else {
+              scheduleLivePoll();
+            }
+          } else if (state.detailTab === 'log' && x.isActive) {
+            fetchRunDetail(x.id, false).then(function () { scheduleLivePoll(); });
+          } else {
+            stopLivePoll();
+          }
+        }
+      });
     });
     Array.prototype.forEach.call($('drBody').querySelectorAll('[data-raw]'), function (b) {
       b.addEventListener('click', function () { state.detailRaw = b.getAttribute('data-raw') === '1'; renderDetail(x); });
     });
+    var jump = $('jumpTraceBtn');
+    if (jump) {
+      jump.addEventListener('click', function () {
+        state.detailTab = 'trace';
+        if (!x.isActive) state.lastCompletedTab = 'trace';
+        renderDetail(x);
+        if (state.mode === 'server') {
+          var tc = state.traceCache[x.id];
+          if (!tc || !tc.loaded || x.isActive) {
+            fetchTraceChunk(x.id, 4, false).then(function () { scheduleLivePoll(); });
+          } else {
+            scheduleLivePoll();
+          }
+        }
+      });
+    }
+    var lcb = $('liveFollowCb');
+    if (lcb) {
+      lcb.addEventListener('change', function () {
+        state.liveFollow = lcb.checked;
+        if (state.liveFollow) scheduleLivePoll();
+        else stopLivePoll();
+      });
+    }
+    if (tab === 'trace') renderTraceContainer(x);
   }
 
   function renderDetailContent(x, tab) {
+    if (x.isActive && tab === 'output') {
+      return '<div class="notice">' + esc(t('live_output_wait')) + '</div>' +
+        '<p style="margin-top:10px"><button class="hbtn primary" id="jumpTraceBtn">' + esc(t('live_jump_trace')) + '</button></p>';
+    }
     if (state.mode === 'file') {
       if (tab === 'prompt' && x.r.prompt_preview) return '<div class="notice">' + esc(t('preview_only')) + '</div><pre class="raw">' + esc(str(x.r.prompt_preview)) + '</pre>';
       return '<div class="notice">' + esc(t('file_note')) + '</div>';
@@ -968,9 +1947,21 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
     var item = d[tab];
     if (!item || typeof item.text !== 'string' || item.text === '') {
       if (tab === 'prompt' && x.r.prompt_preview) return '<div class="notice">' + esc(t('not_saved')) + '</div><pre class="raw">' + esc(str(x.r.prompt_preview)) + '</pre>';
+      if (tab === 'log') {
+        if (x.isActive) return '<div class="notice">' + esc(t('log_empty_live')) + '</div>';
+        if (!item || !item.exists) {
+          if (x.status === 'ok') {
+            return '<div class="notice">' + esc(t('log_empty_ok')) + '</div>' +
+              '<p style="margin-top:10px"><button class="hbtn" id="jumpTraceBtn">' + esc(t('jump_trace')) + '</button></p>';
+          }
+          return '<div class="notice">' + esc(t('log_empty_err')) + '</div>';
+        }
+      }
       return '<div class="notice">' + esc(t('not_saved')) + '</div>';
     }
-    var body = (tab === 'output' && !state.detailRaw) ? '<div class="md">' + renderMarkdown(item.text) + '</div>' : '<pre class="raw">' + esc(item.text) + '</pre>';
+    var body = (tab === 'output' && !state.detailRaw)
+      ? '<div class="md">' + renderMarkdown(item.text) + '</div>'
+      : '<pre class="raw"' + (tab === 'log' ? ' id="liveLogPre"' : '') + '>' + esc(item.text) + '</pre>';
     if (tab === 'log') body = '<div class="notice" style="margin-bottom:6px">' + esc(t('log_tail')) + '</div>' + body;
     if (item.truncated) body += '<div class="trunc">' + esc(t('truncated', { n: fmtCompact(d.max_bytes || 0) + 'B' })) + '</div>';
     return body;
@@ -988,6 +1979,31 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
       return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + txt + '</a>';
     });
     return s.replace(/\u0001(\d+)\u0001/g, function (_, i) { return '<code>' + esc(codes[Number(i)]) + '</code>'; });
+  }
+  function splitTableRow(row) {
+    var s = String(row).trim();
+    if (s.charAt(0) === '|') s = s.slice(1);
+    if (s.length > 0 && s.charAt(s.length - 1) === '|' && (s.length < 2 || s.charAt(s.length - 2) !== '\\')) s = s.slice(0, -1);
+    var out = [], cur = '', inCode = false;
+    for (var idx = 0; idx < s.length; idx++) {
+      var ch = s.charAt(idx);
+      if (ch === '\\' && !inCode && idx + 1 < s.length && s.charAt(idx + 1) === '|') {
+        cur += '|'; idx++; continue;
+      }
+      if (ch === '`') { inCode = !inCode; cur += ch; continue; }
+      if (ch === '|' && !inCode) { out.push(cur.trim()); cur = ''; continue; }
+      cur += ch;
+    }
+    out.push(cur.trim());
+    return out;
+  }
+  function isTableSep(row, expectedCols) {
+    var trimmed = String(row).trim();
+    if (!trimmed || trimmed.indexOf('-') < 0 || !/^[\s:|-]+$/.test(trimmed)) return false;
+    var parts = splitTableRow(trimmed);
+    if (parts.length !== expectedCols) return false;
+    if (expectedCols === 1 && trimmed.indexOf('|') < 0) return false;
+    return parts.every(function (p) { return /^:?-{1,}:?$/.test(p); });
   }
   function renderMarkdown(src) {
     var lines = String(src).replace(/\r\n?/g, '\n').split('\n'), out = [], i = 0, para = [], list = null;
@@ -1007,13 +2023,26 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
       if ((m = ln.match(/^(#{1,6})\s+(.*)$/))) { flushPara(); flushList(); out.push('<h' + m[1].length + '>' + inlineMd(m[2]) + '</h' + m[1].length + '>'); i++; continue; }
       if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(ln)) { flushPara(); flushList(); out.push('<hr>'); i++; continue; }
       if ((m = ln.match(/^\s*>\s?(.*)$/))) { flushPara(); flushList(); out.push('<blockquote>' + inlineMd(m[1]) + '</blockquote>'); i++; continue; }
-      if (/^\s*\|.*\|\s*$/.test(ln) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+      if (ln.indexOf('|') >= 0 && i + 1 < lines.length && isTableSep(lines[i + 1], splitTableRow(ln).length)) {
         flushPara(); flushList();
-        var cells = function (row) { return row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(function (c) { return c.trim(); }); };
-        var head = cells(ln), tb = '<table><thead><tr>' + head.map(function (c) { return '<th>' + inlineMd(c) + '</th>'; }).join('') + '</tr></thead><tbody>';
+        var head = splitTableRow(ln);
+        var aligns = splitTableRow(lines[i + 1]).map(function (sep) {
+          var l = sep.charAt(0) === ':', r = sep.charAt(sep.length - 1) === ':';
+          return (l && r) ? ' style="text-align:center"' : (r ? ' style="text-align:right"' : '');
+        });
+        var tb = '<div class="md-table-wrap"><table><thead><tr>' + head.map(function (c, ci) {
+          return '<th' + (aligns[ci] || '') + '>' + inlineMd(c) + '</th>';
+        }).join('') + '</tr></thead><tbody>';
         i += 2;
-        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { tb += '<tr>' + cells(lines[i]).map(function (c) { return '<td>' + inlineMd(c) + '</td>'; }).join('') + '</tr>'; i++; }
-        out.push(tb + '</tbody></table>'); continue;
+        while (i < lines.length && lines[i].trim() !== '' && lines[i].indexOf('|') >= 0 && !/^\s*(```|~~~|#{1,6}\s)/.test(lines[i])) {
+          var rcells = splitTableRow(lines[i]);
+          while (rcells.length < head.length) rcells.push('');
+          tb += '<tr>' + head.map(function (_, ci) {
+            return '<td' + (aligns[ci] || '') + '>' + inlineMd(rcells[ci] || '') + '</td>';
+          }).join('') + '</tr>';
+          i++;
+        }
+        out.push(tb + '</tbody></table></div>'); continue;
       }
       if ((m = ln.match(/^\s*([-*+]|\d+[.)])\s+(.*)$/))) {
         flushPara();
@@ -1036,7 +2065,25 @@ td.repo { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
     if (m) { var id = decodeURIComponent(m[1]); if (id !== state.selected && findRow(id)) openDetail(id); }
   }
 
-  $('refreshBtn').addEventListener('click', function () { state.detailCache = {}; load(false); });
+  $('refreshBtn').addEventListener('click', function () {
+    state.detailCache = {};
+    state.traceCache = {};
+    load(false);
+    if (state.selected && state.mode === 'server') {
+      fetchRunDetail(state.selected, false);
+      if (state.detailTab === 'trace') fetchTraceChunk(state.selected, 4, false).then(function () { scheduleLivePoll(); });
+    }
+  });
+  $('drBody').addEventListener('scroll', function () {
+    var nb = $('traceNewBtn');
+    if (!nb || nb.style.display === 'none') return;
+    var el = $('drBody');
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 72) nb.style.display = 'none';
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) stopLivePoll();
+    else scheduleLivePoll();
+  });
   $('langBtn').addEventListener('click', function () {
     state.lang = state.lang === 'zh' ? 'en' : 'zh'; lsSet('lang', state.lang); render();
     if (state.selected) { var x = findRow(state.selected); if (x) renderDetail(x); }

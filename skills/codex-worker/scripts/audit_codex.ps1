@@ -33,6 +33,7 @@ $script:AuditDirCli = ''
 $script:ServePort = 47815
 $script:ServePortExplicit = $false
 $script:NoOpen = $false
+$script:NoSessions = $false
 
 function Show-Usage {
   @'
@@ -55,6 +56,8 @@ Serve options:
   --port <N>                Port for --serve (default: 47815; reuses an existing instance for
                             the same audit dir or auto-advances when --port is not given)
   --no-open                 Do not open the dashboard in the default browser
+  --no-sessions             Do not read Codex session rollouts under $CODEX_HOME/sessions
+                            (disables the Trace timeline tab; reads only the audit directory)
 
 Filters (combine with --recent or --stats):
   --repo [path]             Filter by repository or directory (default: current directory)
@@ -397,6 +400,10 @@ while ($i -lt $argCount) {
       $script:NoOpen = $true
       $i += 1
     }
+    '--no-sessions' {
+      $script:NoSessions = $true
+      $i += 1
+    }
     '--repo' {
       $i += 1
       if ($i -lt $argCount -and -not ([string]$args[$i]).StartsWith('-')) {
@@ -523,6 +530,32 @@ if ($script:Action -eq 'serve') {
   }
   $script:SnapshotMaxBytes = 2097152
   $script:LogTailMaxBytes = 262144
+  $script:ActiveJsonMaxBytes = 262144
+  $script:LogHeadMaxBytes = 8192
+  $script:TraceChunkMaxBytes = 8388608
+  $script:TraceLineSkipMaxBytes = 33554432
+  $script:TraceTextMaxChars = 16384
+  $script:TraceMaxEvents = 1500
+  $script:ActiveDir = Join-Path $auditDir 'active'
+  $script:SessionsDir = ''
+  if (-not $script:NoSessions) {
+    $codexHomeEnv = Get-EnvString 'CODEX_HOME'
+    $rawSess = if ($codexHomeEnv) {
+      Join-Path (Expand-UserHomePath $codexHomeEnv $userHome) 'sessions'
+    } elseif ($userHome) {
+      Join-Path (Join-Path $userHome '.codex') 'sessions'
+    } else { '' }
+    if ($rawSess) {
+      try { $script:SessionsDir = Resolve-FullDirPath $rawSess } catch { $script:SessionsDir = $rawSess }
+    }
+  }
+  $script:SessionsEnabled = (-not $script:NoSessions) -and [bool]$script:SessionsDir
+  $script:SessionFileCache = @{}
+  $script:SkipTraceLineRe = New-Object System.Text.RegularExpressions.Regex('^\s*\{.{0,180}"type"\s*:\s*"(world_state|session_meta)"', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+  $script:UserBoilerplatePrefixes = @(
+    '<environment_context>', '<permissions', '<collaboration_mode>',
+    '<user_instructions>', '<skill>', '<agents', '# agents.md instructions'
+  )
   $script:DirSep = [string][System.IO.Path]::DirectorySeparatorChar
 
   function Read-SharedBytes {
@@ -576,6 +609,7 @@ if ($script:Action -eq 'serve') {
   $script:AuditUncRoot = Get-UncShareRoot $auditDir
   $script:AuditDirNorm = Normalize-PathForCompare $auditDir
   $script:AuditDirPrefixExact = if ($script:AuditDirNorm.EndsWith('\')) { $script:AuditDirNorm } else { $script:AuditDirNorm + '\' }
+  $script:SessionsUncRoot = if ($script:SessionsDir) { Get-UncShareRoot $script:SessionsDir } else { '' }
 
   function Test-ForeignUnc {
     param([string]$PathValue)
@@ -693,6 +727,601 @@ if ($script:Action -eq 'serve') {
     }
   }
 
+  function Test-ValidRunId {
+    param([string]$Value)
+    return ([bool]$Value -and ($Value -cmatch '^[A-Za-z0-9._-]{1,128}$'))
+  }
+
+  function Test-ValidUuid {
+    param([string]$Value)
+    if (-not $Value) { return $false }
+    return ($Value.Trim() -match '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+  }
+
+  function Test-PidAlive {
+    param($PidRaw)
+    if ($null -eq $PidRaw -or $PidRaw -is [bool]) { return $false }
+    $pidNum = 0
+    if (-not [int]::TryParse([string]$PidRaw, [ref]$pidNum) -or $pidNum -le 0) { return $false }
+    try {
+      $proc = [System.Diagnostics.Process]::GetProcessById($pidNum)
+      try {
+        return (-not $proc.HasExited)
+      } catch [System.ComponentModel.Win32Exception] {
+        return $true
+      } finally {
+        $proc.Dispose()
+      }
+    } catch [System.ArgumentException] {
+      return $false
+    } catch [System.ComponentModel.Win32Exception] {
+      return $true
+    } catch {
+      return $false
+    }
+  }
+
+  function Test-RecordAlive {
+    param($Rec)
+    if ($null -eq $Rec) { return $false }
+    $wp = if ($null -ne $Rec.PSObject.Properties['wrapper_pid']) { $Rec.wrapper_pid } else { $null }
+    $cp = if ($null -ne $Rec.PSObject.Properties['child_pid']) { $Rec.child_pid } else { $null }
+    return ((Test-PidAlive $wp) -or (Test-PidAlive $cp))
+  }
+
+  function Test-PathContainedInRoot {
+    param([string]$FullPath, [string]$RootNorm, [string]$RootPrefix)
+    if (-not $FullPath -or (Test-IsReparsePoint $FullPath)) { return $false }
+    $exactUnder = $FullPath.StartsWith($RootPrefix, [System.StringComparison]::Ordinal)
+    $parent = Split-Path -Path $FullPath -Parent
+    while ($parent) {
+      $parentNorm = Normalize-PathForCompare $parent
+      if ($parentNorm.Equals($RootNorm, [System.StringComparison]::Ordinal)) { return $true }
+      if ((-not $exactUnder) -and (Test-SameWin32Dir $parentNorm $RootNorm)) { return $true }
+      if (Test-IsReparsePoint $parent) { return $false }
+      $nextParent = Split-Path -Path $parent -Parent
+      if (-not $nextParent -or $nextParent.Equals($parent, [System.StringComparison]::Ordinal)) { break }
+      $parent = $nextParent
+    }
+    return $false
+  }
+
+  function Get-LedgerRunIdSet {
+    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    if (-not (Test-Path -LiteralPath $auditFile -PathType Leaf)) { return $set }
+    try {
+      $ledgerText = $utf8NoBom.GetString((Read-SharedBytes $auditFile 0 $false).Bytes)
+      if ($ledgerText.Length -gt 0 -and $ledgerText[0] -eq [char]0xFEFF) { $ledgerText = $ledgerText.Substring(1) }
+      foreach ($ln in ($ledgerText -split "`n")) {
+        if ($ln.IndexOf('"run_id"', [System.StringComparison]::Ordinal) -lt 0) { continue }
+        try { $rec = $ln | ConvertFrom-Json } catch { continue }
+        if (Test-ValidRecordObject $rec) {
+          $rid = Get-PropString $rec 'run_id'
+          if ($rid) { [void]$set.Add($rid) }
+        }
+      }
+    } catch {}
+    return $set
+  }
+
+  function Find-LedgerRecord {
+    param([string]$RunId)
+    $found = $null
+    if (-not (Test-Path -LiteralPath $auditFile -PathType Leaf)) { return $null }
+    $ledgerText = $utf8NoBom.GetString((Read-SharedBytes $auditFile 0 $false).Bytes)
+    if ($ledgerText.Length -gt 0 -and $ledgerText[0] -eq [char]0xFEFF) { $ledgerText = $ledgerText.Substring(1) }
+    foreach ($ln in ($ledgerText -split "`n")) {
+      if ($ln.IndexOf($RunId, [System.StringComparison]::Ordinal) -lt 0) { continue }
+      try { $rec = $ln | ConvertFrom-Json } catch { continue }
+      if ((Test-ValidRecordObject $rec) -and ((Get-PropString $rec 'run_id') -ceq $RunId)) { $found = $rec }
+    }
+    return $found
+  }
+
+  function Read-ActiveManifest {
+    param([string]$FilePath, [string]$ExpectedId = '')
+    if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $null }
+    try { $full = [System.IO.Path]::GetFullPath($FilePath) } catch { return $null }
+    if (-not (Test-PathContainedInRoot $full $script:AuditDirNorm $script:AuditDirPrefixExact)) { return $null }
+    try {
+      if ((Get-Item -LiteralPath $full).Length -gt $script:ActiveJsonMaxBytes) { return $null }
+      $txt = $utf8NoBom.GetString((Read-SharedBytes $full $script:ActiveJsonMaxBytes $false).Bytes)
+      if ($txt.Length -gt 0 -and $txt[0] -eq [char]0xFEFF) { $txt = $txt.Substring(1) }
+      $rec = $txt | ConvertFrom-Json
+    } catch { return $null }
+    if (-not (Test-ValidRecordObject $rec)) { return $null }
+    $rid = Get-PropString $rec 'run_id'
+    if (-not (Test-ValidRunId $rid)) { return $null }
+    if ($ExpectedId -and ($rid -cne $ExpectedId)) { return $null }
+    if ($null -eq $rec.PSObject.Properties['status']) {
+      $rec | Add-Member -NotePropertyName 'status' -NotePropertyValue 'running'
+    } else {
+      $rec.status = 'running'
+    }
+    return $rec
+  }
+
+  function Get-ActiveRuns {
+    # Intentionally reads only tiny active/*.json manifests (never raw.log or session rollouts).
+    $runs = New-Object System.Collections.Generic.List[object]
+    $stale = 0
+    if (-not (Test-Path -LiteralPath $script:ActiveDir -PathType Container) -or (Test-IsReparsePoint $script:ActiveDir)) {
+      return [PSCustomObject]@{ Runs = @(); Stale = 0 }
+    }
+    $doneIds = Get-LedgerRunIdSet
+    $items = @()
+    try { $items = @(Get-ChildItem -LiteralPath $script:ActiveDir -File -ErrorAction SilentlyContinue) } catch { $items = @() }
+    foreach ($it in $items) {
+      if ($it.Name.StartsWith('.') -or (-not $it.Name.EndsWith('.json', [System.StringComparison]::OrdinalIgnoreCase))) { continue }
+      $stem = $it.Name.Substring(0, $it.Name.Length - 5)
+      if (-not (Test-ValidRunId $stem) -or $doneIds.Contains($stem)) { continue }
+      $rec = Read-ActiveManifest $it.FullName $stem
+      if ($null -eq $rec) { continue }
+      if (-not (Test-RecordAlive $rec)) { $stale++; continue }
+      $runs.Add($rec)
+    }
+    $sorted = @($runs | Sort-Object -Property @{ Expression = { Get-PropString $_ 'started_at' }; Descending = $true }, @{ Expression = { Get-PropString $_ 'run_id' }; Descending = $true })
+    return [PSCustomObject]@{ Runs = $sorted; Stale = $stale }
+  }
+
+  function Find-ActiveRecord {
+    param([string]$RunId)
+    if (-not (Test-ValidRunId $RunId)) { return $null }
+    if (-not (Test-Path -LiteralPath $script:ActiveDir -PathType Container) -or (Test-IsReparsePoint $script:ActiveDir)) { return $null }
+    return (Read-ActiveManifest (Join-Path $script:ActiveDir ($RunId + '.json')) $RunId)
+  }
+
+  function Get-LiveLogHeader {
+    param($Rec)
+    $sidInit = Get-PropString $Rec 'session_id'
+    if (-not $sidInit) { $sidInit = Get-PropString $Rec 'resumed_session_id' }
+    $effMod = Get-PropString $Rec 'effective_model'
+    if (-not $effMod) { $effMod = Get-PropString $Rec 'requested_model' }
+    $effEff = Get-PropString $Rec 'effective_effort'
+    if (-not $effEff) { $effEff = Get-PropString $Rec 'requested_effort' }
+    $effCwd = Get-PropString $Rec 'effective_cwd'
+    if (-not $effCwd) { $effCwd = Get-PropString $Rec 'cwd' }
+    $meta = [ordered]@{
+      session_id       = $sidInit
+      effective_model  = $effMod
+      effective_effort = $effEff
+      effective_cwd    = $effCwd
+      sandbox          = (Get-PropString $Rec 'sandbox')
+    }
+    $seen = @{}
+    foreach ($field in @('err_file', 'log_file')) {
+      $p = Get-PropString $Rec $field
+      if (-not $p) { continue }
+      $snap = Read-SnapshotText $p $script:LogHeadMaxBytes $false
+      if (-not $snap.exists -or -not $snap.text) { continue }
+      foreach ($rawLine in ($snap.text -split "\r?\n")) {
+        $ci = $rawLine.IndexOf(':')
+        if ($ci -lt 0) { continue }
+        $low = $rawLine.Substring(0, $ci).ToLowerInvariant()
+        $v = $rawLine.Substring($ci + 1).Trim()
+        if (-not $seen.ContainsKey('session_id') -and $low -eq 'session id' -and (Test-ValidUuid $v)) { $meta.session_id = $v; $seen['session_id'] = $true }
+        elseif (-not $seen.ContainsKey('effective_cwd') -and $low -eq 'workdir' -and $v) { $meta.effective_cwd = $v; $seen['effective_cwd'] = $true }
+        elseif (-not $seen.ContainsKey('effective_model') -and $low -eq 'model' -and $v) { $meta.effective_model = $v; $seen['effective_model'] = $true }
+        elseif (-not $seen.ContainsKey('effective_effort') -and $low -eq 'reasoning effort' -and $v) { $meta.effective_effort = $v; $seen['effective_effort'] = $true }
+        elseif (-not $seen.ContainsKey('sandbox') -and $low -eq 'sandbox' -and $v) { $meta.sandbox = $v; $seen['sandbox'] = $true }
+      }
+    }
+    return $meta
+  }
+
+  function Read-ActiveLogText {
+    param($Rec)
+    $logSnap = Read-SnapshotText (Get-PropString $Rec 'log_file') $script:LogTailMaxBytes $true
+    $errPath = Get-PropString $Rec 'err_file'
+    if (-not $errPath) { return $logSnap }
+    $errSnap = Read-SnapshotText $errPath $script:LogTailMaxBytes $true
+    if (-not $errSnap.exists -or -not $errSnap.text) { return $logSnap }
+    if (-not $logSnap.exists -or -not $logSnap.text) { return $errSnap }
+    $sep = if ($errSnap.text.EndsWith("`n")) { '' } else { "`n" }
+    $combined = $errSnap.text + $sep + $logSnap.text
+    $trunc = [bool]($errSnap.truncated -or $logSnap.truncated)
+    $bytes = $utf8NoBom.GetBytes($combined)
+    if ($bytes.Length -gt $script:LogTailMaxBytes) {
+      $combined = $utf8NoBom.GetString($bytes, $bytes.Length - $script:LogTailMaxBytes, $script:LogTailMaxBytes)
+      $nl = $combined.IndexOf("`n")
+      if ($nl -ge 0) { $combined = $combined.Substring($nl + 1) }
+      $trunc = $true
+    }
+    return [ordered]@{ text = $combined; truncated = $trunc; exists = $true }
+  }
+
+  function Resolve-SafeSessionFile {
+    param([string]$Candidate, [string]$SessNorm, [string]$SessPrefix)
+    if (-not $Candidate) { return '' }
+    $share = Get-UncShareRoot $Candidate
+    if ($share -and ($share -cne $script:SessionsUncRoot)) { return '' }
+    try { $full = [System.IO.Path]::GetFullPath($Candidate) } catch { return '' }
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { return '' }
+    if (-not (Test-PathContainedInRoot $full $SessNorm $SessPrefix)) { return '' }
+    return $full
+  }
+
+  function Find-RolloutInDir {
+    param([string]$DirPath, [string]$SuffixLow, [string]$SessNorm, [string]$SessPrefix)
+    if (-not (Test-Path -LiteralPath $DirPath -PathType Container) -or (Test-IsReparsePoint $DirPath)) { return '' }
+    try {
+      $files = @(Get-ChildItem -LiteralPath $DirPath -File -ErrorAction SilentlyContinue | Sort-Object -Property Name -Descending)
+    } catch { return '' }
+    foreach ($f in $files) {
+      $low = $f.Name.ToLowerInvariant()
+      if ($low.StartsWith('rollout-') -and $low.EndsWith($SuffixLow)) {
+        $ok = Resolve-SafeSessionFile $f.FullName $SessNorm $SessPrefix
+        if ($ok) { return $ok }
+      }
+    }
+    return ''
+  }
+
+  function Find-SessionRollout {
+    param([string]$SessionId, [string]$StartedAt = '')
+    if (-not $script:SessionsEnabled -or -not $script:SessionsDir -or -not (Test-ValidUuid $SessionId)) { return '' }
+    if ((Test-IsReparsePoint $script:SessionsDir) -or -not (Test-Path -LiteralPath $script:SessionsDir -PathType Container)) { return '' }
+    try { $sessReal = Resolve-FullDirPath $script:SessionsDir } catch { return '' }
+    $sessNorm = Normalize-PathForCompare $sessReal
+    $sessPrefix = if ($sessNorm.EndsWith('\')) { $sessNorm } else { $sessNorm + '\' }
+    $key = $SessionId.Trim().ToLowerInvariant()
+    if ($script:SessionFileCache.ContainsKey($key)) {
+      $ok = Resolve-SafeSessionFile ([string]$script:SessionFileCache[$key]) $sessNorm $sessPrefix
+      if ($ok) { return $ok }
+      $script:SessionFileCache.Remove($key)
+    }
+    $suffixLow = '-' + $key + '.jsonl'
+    if ($StartedAt -and $StartedAt.Length -ge 10 -and $StartedAt.Substring(0, 10) -match '^(\d{4})-(\d{2})-(\d{2})$') {
+      try {
+        $baseDay = New-Object DateTime([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], 0, 0, 0, [DateTimeKind]::Utc)
+        foreach ($delta in @(0, -1, 1)) {
+          $d = $baseDay.AddDays($delta)
+          $candDir = Join-Path (Join-Path (Join-Path $sessReal $d.ToString('yyyy')) $d.ToString('MM')) $d.ToString('dd')
+          $hit = Find-RolloutInDir $candDir $suffixLow $sessNorm $sessPrefix
+          if ($hit) {
+            if ($script:SessionFileCache.Count -ge 512) { $script:SessionFileCache.Clear() }
+            $script:SessionFileCache[$key] = $hit
+            return $hit
+          }
+        }
+      } catch {}
+    }
+    $hit = Find-RolloutInDir $sessReal $suffixLow $sessNorm $sessPrefix
+    if ($hit) { $script:SessionFileCache[$key] = $hit; return $hit }
+    $years = @()
+    try { $years = @(Get-ChildItem -LiteralPath $sessReal -Directory -ErrorAction SilentlyContinue | Sort-Object -Property Name -Descending) } catch {}
+    foreach ($yr in $years) {
+      if (Test-IsReparsePoint $yr.FullName) { continue }
+      $months = @()
+      try { $months = @(Get-ChildItem -LiteralPath $yr.FullName -Directory -ErrorAction SilentlyContinue | Sort-Object -Property Name -Descending) } catch {}
+      foreach ($mo in $months) {
+        if (Test-IsReparsePoint $mo.FullName) { continue }
+        $days = @()
+        try { $days = @(Get-ChildItem -LiteralPath $mo.FullName -Directory -ErrorAction SilentlyContinue | Sort-Object -Property Name -Descending) } catch {}
+        foreach ($dy in $days) {
+          $hit = Find-RolloutInDir $dy.FullName $suffixLow $sessNorm $sessPrefix
+          if ($hit) {
+            if ($script:SessionFileCache.Count -ge 512) { $script:SessionFileCache.Clear() }
+            $script:SessionFileCache[$key] = $hit
+            return $hit
+          }
+        }
+      }
+    }
+    return ''
+  }
+
+  function Limit-TraceText {
+    param([string]$Text)
+    if ($null -eq $Text) { return [PSCustomObject]@{ Text = ''; Trunc = $false } }
+    if ($Text.Length -gt $script:TraceTextMaxChars) {
+      return [PSCustomObject]@{ Text = $Text.Substring(0, $script:TraceTextMaxChars); Trunc = $true }
+    }
+    return [PSCustomObject]@{ Text = $Text; Trunc = $false }
+  }
+
+  function Flatten-TraceText {
+    param($Val)
+    if ($null -eq $Val) { return '' }
+    if ($Val -is [string]) { return $Val }
+    if ($Val -is [System.Collections.IEnumerable]) {
+      $parts = New-Object System.Collections.Generic.List[string]
+      foreach ($item in $Val) {
+        if ($item -is [string]) {
+          if ($item) { $parts.Add($item) }
+        } elseif ($null -ne $item -and $item -is [System.Management.Automation.PSCustomObject]) {
+          $txt = Get-PropString $item 'text'
+          if (-not $txt) { $txt = Get-PropString $item 'summary_text' }
+          if ($txt) { $parts.Add($txt) }
+        }
+      }
+      return ($parts -join "`n")
+    }
+    if ($Val -is [System.Management.Automation.PSCustomObject]) {
+      $txt = Get-PropString $Val 'text'
+      if ($txt) { return $txt }
+      try { return ($Val | ConvertTo-Json -Depth 5 -Compress) } catch { return [string]$Val }
+    }
+    return [string]$Val
+  }
+
+  function Get-OptLong {
+    param($Obj, [string]$Name)
+    if ($null -eq $Obj -or $null -eq $Obj.PSObject.Properties[$Name]) { return $null }
+    $v = $Obj.PSObject.Properties[$Name].Value
+    if ($null -eq $v -or $v -is [bool]) { return $null }
+    $out = [long]0
+    if ([long]::TryParse([string]$v, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$out)) { return $out }
+    return $null
+  }
+
+  function Extract-UsageObj {
+    param($Obj, $CtxWin = $null)
+    if ($null -eq $Obj -or $Obj -isnot [System.Management.Automation.PSCustomObject]) { return $null }
+    $cw = $null
+    if ($null -ne $CtxWin -and $CtxWin -isnot [bool]) {
+      $tmpCw = [long]0
+      if ([long]::TryParse([string]$CtxWin, [ref]$tmpCw)) { $cw = $tmpCw }
+    }
+    $u = [ordered]@{
+      input            = (Get-OptLong $Obj 'input_tokens')
+      cached_input     = (Get-OptLong $Obj 'cached_input_tokens')
+      output           = (Get-OptLong $Obj 'output_tokens')
+      reasoning_output = (Get-OptLong $Obj 'reasoning_output_tokens')
+      total            = (Get-OptLong $Obj 'total_tokens')
+      ctx_window       = $cw
+    }
+    if ($null -eq $u.input -and $null -eq $u.cached_input -and $null -eq $u.output -and $null -eq $u.reasoning_output -and $null -eq $u.total -and $null -eq $u.ctx_window) {
+      return $null
+    }
+    return $u
+  }
+
+  function Get-TraceTurnId {
+    param($Payload)
+    $tid = Get-PropString $Payload 'turn_id'
+    if ($tid) { return $tid }
+    if ($null -ne $Payload.PSObject.Properties['internal_chat_message_metadata_passthrough']) {
+      $meta = $Payload.internal_chat_message_metadata_passthrough
+      if ($meta -is [System.Management.Automation.PSCustomObject]) { return (Get-PropString $meta 'turn_id') }
+    }
+    return ''
+  }
+
+  function Test-UserBoilerplate {
+    param([string]$Text)
+    $low = $Text.TrimStart().ToLowerInvariant()
+    foreach ($pref in $script:UserBoilerplatePrefixes) {
+      if ($low.StartsWith($pref, [System.StringComparison]::Ordinal)) { return $true }
+    }
+    return $false
+  }
+
+  function Convert-TraceLine {
+    param([byte[]]$Buf, [int]$Start, [int]$Len, [bool]$IsFirst)
+    if ($Len -le 0) { return $null }
+    $headLen = [Math]::Min($Len, 240)
+    $head = $utf8NoBom.GetString($Buf, $Start, $headLen)
+    if ($script:SkipTraceLineRe.IsMatch($head)) { return $null }
+    $text = $utf8NoBom.GetString($Buf, $Start, $Len)
+    if ($IsFirst -and $text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
+    $text = $text.Trim()
+    if (-not $text) { return $null }
+    try { $obj = $text | ConvertFrom-Json } catch { return $null }
+    if ($null -eq $obj -or $obj -isnot [System.Management.Automation.PSCustomObject]) { return $null }
+    $otype = Get-PropString $obj 'type'
+    $ts = Get-PropString $obj 'timestamp'
+    if ($null -eq $obj.PSObject.Properties['payload']) { return $null }
+    $p = $obj.payload
+    if ($null -eq $p -or $p -isnot [System.Management.Automation.PSCustomObject]) { return $null }
+
+    if ($otype -ceq 'turn_context') {
+      $eff = Get-PropString $p 'effort'
+      if (-not $eff -and $null -ne $p.PSObject.Properties['collaboration_mode'] -and $p.collaboration_mode -is [System.Management.Automation.PSCustomObject]) {
+        $cm = $p.collaboration_mode
+        if ($null -ne $cm.PSObject.Properties['settings'] -and $cm.settings -is [System.Management.Automation.PSCustomObject]) {
+          $eff = Get-PropString $cm.settings 'reasoning_effort'
+        }
+      }
+      return [PSCustomObject]@{
+        Ev    = [ordered]@{ k = 'turn_ctx'; ts = $ts; tid = (Get-TraceTurnId $p); model = (Get-PropString $p 'model'); effort = $eff; cwd = (Get-PropString $p 'cwd') }
+        Usage = $null
+      }
+    }
+    if ($otype -ceq 'token_usage_record') {
+      $uSrc = if ($null -ne $p.PSObject.Properties['thread_token_usage'] -and $p.thread_token_usage -is [System.Management.Automation.PSCustomObject]) { $p.thread_token_usage } elseif ($null -ne $p.PSObject.Properties['usage']) { $p.usage } else { $null }
+      $u = Extract-UsageObj $uSrc $null
+      if ($null -ne $u -and $null -ne $p.PSObject.Properties['turn_token_usage'] -and $p.turn_token_usage -is [System.Management.Automation.PSCustomObject]) {
+        $u['turn_total'] = Get-OptLong $p.turn_token_usage 'total_tokens'
+      }
+      return [PSCustomObject]@{ Ev = $null; Usage = $u }
+    }
+    if ($otype -ceq 'event_msg') {
+      $pt = Get-PropString $p 'type'
+      $tid = Get-TraceTurnId $p
+      switch -CaseSensitive ($pt) {
+        'task_started' {
+          return [PSCustomObject]@{ Ev = [ordered]@{ k = 'turn_start'; ts = $ts; tid = $tid; ctx_window = (Get-OptLong $p 'model_context_window') }; Usage = $null }
+        }
+        'task_complete' {
+          return [PSCustomObject]@{ Ev = [ordered]@{ k = 'turn_end'; ts = $ts; tid = $tid; dur_ms = (Get-OptLong $p 'duration_ms') }; Usage = $null }
+        }
+        'turn_aborted' {
+          return [PSCustomObject]@{ Ev = [ordered]@{ k = 'turn_abort'; ts = $ts; tid = $tid; reason = (Get-PropString $p 'reason') }; Usage = $null }
+        }
+        'agent_reasoning' {
+          $rt = Limit-TraceText ((Get-PropString $p 'text').Trim())
+          if ($rt.Text) {
+            return [PSCustomObject]@{ Ev = [ordered]@{ k = 'reasoning'; ts = $ts; tid = $tid; text = $rt.Text; enc = $false; trunc = $rt.Trunc }; Usage = $null }
+          }
+        }
+        'token_count' {
+          if ($null -ne $p.PSObject.Properties['info'] -and $p.info -is [System.Management.Automation.PSCustomObject]) {
+            $info = $p.info
+            $uSrc = if ($null -ne $info.PSObject.Properties['total_token_usage'] -and $info.total_token_usage -is [System.Management.Automation.PSCustomObject]) { $info.total_token_usage } elseif ($null -ne $info.PSObject.Properties['last_token_usage']) { $info.last_token_usage } else { $null }
+            $cw = if ($null -ne $info.PSObject.Properties['model_context_window']) { $info.model_context_window } else { $null }
+            return [PSCustomObject]@{ Ev = $null; Usage = (Extract-UsageObj $uSrc $cw) }
+          }
+        }
+      }
+      return $null
+    }
+    if ($otype -ceq 'response_item') {
+      $pt = Get-PropString $p 'type'
+      $tid = Get-TraceTurnId $p
+      switch -CaseSensitive ($pt) {
+        'reasoning' {
+          $rtxt = if ($null -ne $p.PSObject.Properties['summary']) { (Flatten-TraceText $p.summary).Trim() } else { '' }
+          if (-not $rtxt -and $null -ne $p.PSObject.Properties['content']) { $rtxt = (Flatten-TraceText $p.content).Trim() }
+          $hasEnc = [bool](Get-PropString $p 'encrypted_content')
+          if ($rtxt -or $hasEnc) {
+            $rt = Limit-TraceText $rtxt
+            return [PSCustomObject]@{ Ev = [ordered]@{ k = 'reasoning'; ts = $ts; tid = $tid; text = $rt.Text; enc = ((-not $rt.Text) -and $hasEnc); trunc = $rt.Trunc }; Usage = $null }
+          }
+        }
+        'message' {
+          $role = Get-PropString $p 'role'
+          if ($role -cne 'assistant' -and $role -cne 'user') { return $null }
+          $mtxt = if ($null -ne $p.PSObject.Properties['content']) { (Flatten-TraceText $p.content).Trim() } else { '' }
+          if (-not $mtxt) { return $null }
+          if ($role -ceq 'user' -and (Test-UserBoilerplate $mtxt)) { return $null }
+          $mt = Limit-TraceText $mtxt
+          return [PSCustomObject]@{ Ev = [ordered]@{ k = 'msg'; ts = $ts; tid = $tid; role = $role; phase = (Get-PropString $p 'phase'); text = $mt.Text; trunc = $mt.Trunc }; Usage = $null }
+        }
+        { $_ -ceq 'function_call' -or $_ -ceq 'custom_tool_call' } {
+          $keyName = if ($pt -ceq 'function_call') { 'arguments' } else { 'input' }
+          $rawIn = if ($null -ne $p.PSObject.Properties[$keyName]) { $p.PSObject.Properties[$keyName].Value } else { '' }
+          $inStr = if ($rawIn -is [string]) { $rawIn } elseif ($null -eq $rawIn) { '' } else { ($rawIn | ConvertTo-Json -Depth 5 -Compress) }
+          $it = Limit-TraceText $inStr
+          $cid = Get-PropString $p 'call_id'
+          $idVal = Get-PropString $p 'id'
+          if (-not $cid) { $cid = $idVal }
+          $nm = Get-PropString $p 'name'
+          if (-not $nm) { $nm = 'tool' }
+          return [PSCustomObject]@{ Ev = [ordered]@{ k = 'tool_call'; ts = $ts; tid = $tid; cid = $cid; id = $idVal; name = $nm; input = $it.Text; trunc = $it.Trunc }; Usage = $null }
+        }
+        'local_shell_call' {
+          $cmdStr = ''
+          if ($null -ne $p.PSObject.Properties['action'] -and $p.action -is [System.Management.Automation.PSCustomObject] -and $null -ne $p.action.PSObject.Properties['command']) {
+            $cv = $p.action.command
+            $cmdStr = if ($cv -is [System.Array]) { (@($cv | ForEach-Object { [string]$_ }) -join ' ') } else { [string]$cv }
+          }
+          $it = Limit-TraceText $cmdStr
+          $cid = Get-PropString $p 'call_id'
+          $idVal = Get-PropString $p 'id'
+          if (-not $cid) { $cid = $idVal }
+          return [PSCustomObject]@{ Ev = [ordered]@{ k = 'tool_call'; ts = $ts; tid = $tid; cid = $cid; id = $idVal; name = 'shell'; input = $it.Text; trunc = $it.Trunc }; Usage = $null }
+        }
+        'web_search_call' {
+          $q = ''
+          if ($null -ne $p.PSObject.Properties['action'] -and $p.action -is [System.Management.Automation.PSCustomObject]) {
+            $q = Get-PropString $p.action 'query'
+            if (-not $q -and $null -ne $p.action.PSObject.Properties['queries'] -and $p.action.queries -is [System.Array]) {
+              $q = (@($p.action.queries | ForEach-Object { [string]$_ }) -join ', ')
+            }
+          }
+          if (-not $q) { $q = Get-PropString $p 'query' }
+          $it = Limit-TraceText $q
+          $cid = Get-PropString $p 'call_id'
+          $idVal = Get-PropString $p 'id'
+          if (-not $cid) { $cid = $idVal }
+          return [PSCustomObject]@{ Ev = [ordered]@{ k = 'tool_call'; ts = $ts; tid = $tid; cid = $cid; id = $idVal; name = 'web_search'; input = $it.Text; trunc = $it.Trunc }; Usage = $null }
+        }
+        { $_ -ceq 'function_call_output' -or $_ -ceq 'custom_tool_call_output' } {
+          $rawOut = if ($null -ne $p.PSObject.Properties['output']) { Flatten-TraceText $p.output } else { '' }
+          $ot = Limit-TraceText $rawOut
+          $cid = Get-PropString $p 'call_id'
+          $idVal = Get-PropString $p 'id'
+          if (-not $cid) { $cid = $idVal }
+          return [PSCustomObject]@{ Ev = [ordered]@{ k = 'tool_out'; ts = $ts; tid = $tid; cid = $cid; id = $idVal; name = (Get-PropString $p 'name'); output = $ot.Text; trunc = $ot.Trunc }; Usage = $null }
+        }
+      }
+    }
+    return $null
+  }
+
+  function Read-TraceChunk {
+    param([string]$FilePath, [long]$StartOffset, [bool]$IsActive)
+    $size = (Get-Item -LiteralPath $FilePath).Length
+    $offset = if ($StartOffset -lt 0) { [long]0 } else { $StartOffset }
+    $reset = $false
+    if ($offset -gt $size) { $offset = [long]0; $reset = $true }
+    if ($offset -eq $size) {
+      return [ordered]@{ offset = $size; size = $size; reset = $reset; unchanged = $true; has_more = $false; events = @(); usage = $null }
+    }
+    $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]'ReadWrite, Delete')
+    try {
+      [void]$fs.Seek($offset, [System.IO.SeekOrigin]::Begin)
+      $want = [int][Math]::Min([long]$script:TraceChunkMaxBytes, $size - $offset)
+      $buf = New-Object byte[] $want
+      $got = 0
+      while ($got -lt $want) {
+        $n = $fs.Read($buf, $got, $want - $got)
+        if ($n -le 0) { break }
+        $got += $n
+      }
+      if ($got -le 0) {
+        return [ordered]@{ offset = $offset; size = $size; reset = $reset; unchanged = $true; has_more = $false; events = @(); usage = $null }
+      }
+      $nlLast = [Array]::LastIndexOf($buf, [byte]10, $got - 1, $got)
+      $chunkLen = 0
+      if ($nlLast -lt 0) {
+        if (($offset + $got) -lt $size) {
+          $skipped = [long]$got
+          $scan = New-Object byte[] 262144
+          while ($skipped -lt $script:TraceLineSkipMaxBytes) {
+            $n = $fs.Read($scan, 0, $scan.Length)
+            if ($n -le 0) { break }
+            $pos = [Array]::IndexOf($scan, [byte]10, 0, $n)
+            if ($pos -ge 0) {
+              $nextOff = $offset + $skipped + $pos + 1
+              return [ordered]@{ offset = $nextOff; size = $size; reset = $reset; unchanged = $false; has_more = ($nextOff -lt $size); events = @(); usage = $null }
+            }
+            $skipped += $n
+          }
+          $nextOff = [Math]::Min($size, $offset + $skipped)
+          return [ordered]@{ offset = $nextOff; size = $size; reset = $reset; unchanged = $false; has_more = ($nextOff -lt $size); events = @(); usage = $null }
+        }
+        if ($IsActive) {
+          return [ordered]@{ offset = $offset; size = $size; reset = $reset; unchanged = $true; has_more = $false; events = @(); usage = $null }
+        }
+        $chunkLen = $got
+      } else {
+        $chunkLen = $nlLast + 1
+      }
+      $events = New-Object System.Collections.Generic.List[object]
+      $latestUsage = $null
+      $curOff = $offset
+      $pos = 0
+      while ($pos -lt $chunkLen) {
+        $nl = [Array]::IndexOf($buf, [byte]10, $pos, $chunkLen - $pos)
+        $lineLen = if ($nl -lt 0) { $chunkLen - $pos } else { $nl - $pos }
+        $lineEnd = if ($nl -lt 0) { $chunkLen } else { $nl + 1 }
+        $parsed = Convert-TraceLine $buf $pos $lineLen ($curOff -eq 0)
+        $curOff = $offset + $lineEnd
+        $pos = $lineEnd
+        if ($null -ne $parsed) {
+          if ($null -ne $parsed.Usage) {
+            if ($null -eq $latestUsage) {
+              $latestUsage = $parsed.Usage
+            } else {
+              foreach ($uk in @($parsed.Usage.Keys)) {
+                if ($null -ne $parsed.Usage[$uk]) { $latestUsage[$uk] = $parsed.Usage[$uk] }
+              }
+            }
+          }
+          if ($null -ne $parsed.Ev) {
+            $events.Add($parsed.Ev)
+            if ($events.Count -ge $script:TraceMaxEvents) { break }
+          }
+        }
+      }
+      return [ordered]@{ offset = $curOff; size = $size; reset = $reset; unchanged = $false; has_more = ($curOff -lt $size); events = @($events); usage = $latestUsage }
+    } finally {
+      $fs.Dispose()
+    }
+  }
+
   function Send-HttpResponse {
     param($Stream, [int]$Code, [string]$ContentType, [byte[]]$Body, [bool]$HeadOnly, [string]$Csp = '')
     if ($null -eq $Body) { $Body = New-Object byte[] 0 }
@@ -715,7 +1344,7 @@ if ($script:Action -eq 'serve') {
 
   function Send-JsonResponse {
     param($Stream, [int]$Code, $Obj, [bool]$HeadOnly)
-    $json = $Obj | ConvertTo-Json -Depth 5 -Compress
+    $json = $Obj | ConvertTo-Json -Depth 6 -Compress
     Send-HttpResponse $Stream $Code 'application/json; charset=utf-8' ($utf8NoBom.GetBytes($json)) $HeadOnly
   }
 
@@ -800,13 +1429,15 @@ if ($script:Action -eq 'serve') {
         $size = [long]0
         if ($exists) { $size = (Get-Item -LiteralPath $auditFile).Length }
         Send-JsonResponse $stream 200 ([ordered]@{
-          audit_dir    = $auditDir
-          ledger_file  = $auditFile
-          exists       = [bool]$exists
-          ledger_bytes = $size
-          server       = 'audit_codex.ps1'
-          runtime      = 'powershell'
-          api_version  = 1
+          audit_dir        = $auditDir
+          ledger_file      = $auditFile
+          exists           = [bool]$exists
+          ledger_bytes     = $size
+          sessions_enabled = [bool]$script:SessionsEnabled
+          active_supported = $true
+          server           = 'audit_codex.ps1'
+          runtime          = 'powershell'
+          api_version      = 1
         }) $headOnly
         return
       }
@@ -816,32 +1447,135 @@ if ($script:Action -eq 'serve') {
         Send-HttpResponse $stream 200 'application/x-ndjson; charset=utf-8' $bytes $headOnly
         return
       }
+      '/api/active' {
+        $info = Get-ActiveRuns
+        Send-JsonResponse $stream 200 ([ordered]@{
+          runs        = @($info.Runs)
+          stale_count = $info.Stale
+          server_time = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
+        }) $headOnly
+        return
+      }
       '/api/run' {
         $rid = Get-QueryParam $query 'id'
-        if (-not $rid -or $rid -notmatch '^[A-Za-z0-9._-]{1,128}$') {
+        if (-not (Test-ValidRunId $rid)) {
           Send-JsonResponse $stream 400 ([ordered]@{ error = 'invalid run id' }) $headOnly
           return
         }
-        $found = $null
-        if (Test-Path -LiteralPath $auditFile -PathType Leaf) {
-          $ledgerText = $utf8NoBom.GetString((Read-SharedBytes $auditFile 0 $false).Bytes)
-          if ($ledgerText.Length -gt 0 -and $ledgerText[0] -eq [char]0xFEFF) { $ledgerText = $ledgerText.Substring(1) }
-          foreach ($ln in ($ledgerText -split "`n")) {
-            if ($ln.IndexOf($rid, [System.StringComparison]::Ordinal) -lt 0) { continue }
-            try { $rec = $ln | ConvertFrom-Json } catch { continue }
-            if ((Test-ValidRecordObject $rec) -and ((Get-PropString $rec 'run_id') -ceq $rid)) { $found = $rec }
-          }
+        $found = Find-LedgerRecord $rid
+        if ($null -ne $found) {
+          Send-JsonResponse $stream 200 ([ordered]@{
+            run_id    = $rid
+            active    = $false
+            alive     = $false
+            max_bytes = $script:SnapshotMaxBytes
+            record    = $found
+            prompt    = (Read-SnapshotText (Get-PropString $found 'prompt_file') $script:SnapshotMaxBytes $false)
+            output    = (Read-SnapshotText (Get-PropString $found 'out_file') $script:SnapshotMaxBytes $false)
+            log       = (Read-SnapshotText (Get-PropString $found 'log_file') $script:LogTailMaxBytes $true)
+          }) $headOnly
+          return
         }
-        if ($null -eq $found) {
+        $arec = Find-ActiveRecord $rid
+        if ($null -eq $arec) {
           Send-JsonResponse $stream 404 ([ordered]@{ error = "no audit record matched run_id '$rid'" }) $headOnly
           return
         }
         Send-JsonResponse $stream 200 ([ordered]@{
           run_id    = $rid
+          active    = $true
+          alive     = (Test-RecordAlive $arec)
           max_bytes = $script:SnapshotMaxBytes
-          prompt    = (Read-SnapshotText (Get-PropString $found 'prompt_file') $script:SnapshotMaxBytes $false)
-          output    = (Read-SnapshotText (Get-PropString $found 'out_file') $script:SnapshotMaxBytes $false)
-          log       = (Read-SnapshotText (Get-PropString $found 'log_file') $script:LogTailMaxBytes $true)
+          meta      = (Get-LiveLogHeader $arec)
+          prompt    = (Read-SnapshotText (Get-PropString $arec 'prompt_file') $script:SnapshotMaxBytes $false)
+          output    = [ordered]@{ text = ''; truncated = $false; exists = $false }
+          log       = (Read-ActiveLogText $arec)
+        }) $headOnly
+        return
+      }
+      '/api/trace' {
+        $rid = Get-QueryParam $query 'id'
+        if (-not (Test-ValidRunId $rid)) {
+          Send-JsonResponse $stream 400 ([ordered]@{ error = 'invalid run id' }) $headOnly
+          return
+        }
+        $offRaw = Get-QueryParam $query 'offset'
+        if (-not $offRaw) { $offRaw = '0' }
+        if ($offRaw -notmatch '^[0-9]{1,15}$') {
+          Send-JsonResponse $stream 400 ([ordered]@{ error = 'invalid offset' }) $headOnly
+          return
+        }
+        $offset = [long]$offRaw
+        $rec = Find-LedgerRecord $rid
+        $isActive = $false
+        $alive = $false
+        $liveMeta = $null
+        $sid = ''
+        if ($null -eq $rec) {
+          $rec = Find-ActiveRecord $rid
+          if ($null -eq $rec) {
+            Send-JsonResponse $stream 404 ([ordered]@{ error = "no audit record matched run_id '$rid'" }) $headOnly
+            return
+          }
+          $isActive = $true
+          $alive = Test-RecordAlive $rec
+          $liveMeta = Get-LiveLogHeader $rec
+          $sid = [string]$liveMeta.session_id
+        } else {
+          $sid = Get-PropString $rec 'session_id'
+          if (-not $sid) { $sid = Get-PropString $rec 'resumed_session_id' }
+        }
+        $statusStr = if ($isActive) { 'running' } else { Get-PropString $rec 'status' }
+        if (-not $script:SessionsEnabled) {
+          Send-JsonResponse $stream 200 ([ordered]@{
+            run_id = $rid; active = $isActive; alive = $alive; status = $statusStr
+            enabled = $false; found = $false; reason = 'disabled'
+            session_id = if (Test-ValidUuid $sid) { $sid } else { '' }; meta = $liveMeta
+            offset = [long]0; size = [long]0; reset = $false; unchanged = $false; has_more = $false
+            events = @(); usage = $null
+          }) $headOnly
+          return
+        }
+        if (-not (Test-ValidUuid $sid)) {
+          Send-JsonResponse $stream 200 ([ordered]@{
+            run_id = $rid; active = $isActive; alive = $alive; status = $statusStr
+            enabled = $true; found = $false; reason = if ($isActive) { 'pending_session' } else { 'no_session' }
+            session_id = ''; meta = $liveMeta
+            offset = [long]0; size = [long]0; reset = $false; unchanged = $false; has_more = $false
+            events = @(); usage = $null
+          }) $headOnly
+          return
+        }
+        $rollout = Find-SessionRollout $sid (Get-PropString $rec 'started_at')
+        if (-not $rollout) {
+          Send-JsonResponse $stream 200 ([ordered]@{
+            run_id = $rid; active = $isActive; alive = $alive; status = $statusStr
+            enabled = $true; found = $false; reason = 'not_found'
+            session_id = $sid; meta = $liveMeta
+            offset = [long]0; size = [long]0; reset = $false; unchanged = $false; has_more = $false
+            events = @(); usage = $null
+          }) $headOnly
+          return
+        }
+        try {
+          $chunk = Read-TraceChunk $rollout $offset $isActive
+        } catch {
+          Send-JsonResponse $stream 200 ([ordered]@{
+            run_id = $rid; active = $isActive; alive = $alive; status = $statusStr
+            enabled = $true; found = $false; reason = 'read_error'
+            session_id = $sid; meta = $liveMeta
+            offset = $offset; size = [long]0; reset = $false; unchanged = $true; has_more = $false
+            events = @(); usage = $null
+          }) $headOnly
+          return
+        }
+        Send-JsonResponse $stream 200 ([ordered]@{
+          run_id = $rid; active = $isActive; alive = $alive; status = $statusStr
+          enabled = $true; found = $true; reason = ''
+          session_id = $sid; meta = $liveMeta
+          offset = $chunk.offset; size = $chunk.size; reset = $chunk.reset
+          unchanged = $chunk.unchanged; has_more = $chunk.has_more
+          events = @($chunk.events); usage = $chunk.usage
         }) $headOnly
         return
       }
@@ -894,6 +1628,8 @@ if ($script:Action -eq 'serve') {
       if ($raw.Substring(0, $sep) -notmatch '^HTTP/1\.[01] 200\b') { return $false }
       $meta = $raw.Substring($sep + 4) | ConvertFrom-Json
       if ($null -eq $meta -or $null -eq $meta.PSObject.Properties['api_version'] -or $meta.api_version -ne 1) { return $false }
+      $otherSess = ($null -ne $meta.PSObject.Properties['sessions_enabled'] -and [bool]$meta.sessions_enabled)
+      if ($otherSess -ne [bool]$script:SessionsEnabled) { return $false }
       return (Test-SameAuditDir (Get-PropString $meta 'audit_dir'))
     } catch {
       return $false

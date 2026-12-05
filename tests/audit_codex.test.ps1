@@ -590,6 +590,23 @@ exit 0
   $servePort = ([System.Net.IPEndPoint]$probe.LocalEndpoint).Port
   $probe.Stop()
 
+  $fakeCodexHome = Join-Path $TmpRoot 'fake-codex-home'
+  $todayPath = [DateTime]::UtcNow.ToString('yyyy\MM\dd')
+  $sessDayDir = Join-Path (Join-Path $fakeCodexHome 'sessions') $todayPath
+  [void](New-Item -ItemType Directory -Path $sessDayDir -Force)
+  $rollout1 = Join-Path $sessDayDir ("rollout-2026-12-02T14-00-00-$sess1.jsonl")
+  $rolloutLines = @(
+    '{"timestamp":"2026-12-02T14:00:00Z","type":"session_meta","payload":{"id":"meta","base_instructions":"BASE_INSTR_SHOULD_STRIP"}}',
+    '{"timestamp":"2026-12-02T14:00:00Z","type":"world_state","payload":{"full":"WORLD_STATE_SHOULD_STRIP"}}',
+    '{"timestamp":"2026-12-02T14:00:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","model_context_window":272000}}',
+    '{"timestamp":"2026-12-02T14:00:02Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"SUMMARY_REASONING_OK"}],"encrypted_content":"ENCRYPTED_BLOB_SHOULD_STRIP"}}',
+    '{"timestamp":"2026-12-02T14:00:03Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-1","name":"exec","input":"{\"cmd\":\"echo TRACE_CMD_OK\"}"}}',
+    '{"timestamp":"2026-12-02T14:00:04Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-1","output":[{"type":"output_text","text":"TRACE_OUT_OK"}]}}',
+    '{"timestamp":"2026-12-02T14:00:05Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"TRACE_COMMENTARY_OK"}]}}',
+    '{"timestamp":"2026-12-02T14:00:06Z","type":"token_usage_record","payload":{"thread_token_usage":{"input_tokens":1200,"cached_input_tokens":800,"output_tokens":300,"reasoning_output_tokens":150,"total_tokens":1500}}}'
+  )
+  [System.IO.File]::WriteAllText($rollout1, (($rolloutLines -join "`n") + "`n"), $utf8NoBom)
+
   $spsi = New-Object System.Diagnostics.ProcessStartInfo
   $spsi.FileName = $PsExe
   $spsi.WorkingDirectory = $TmpRoot
@@ -598,6 +615,7 @@ exit 0
   $spsi.RedirectStandardOutput = $true
   $spsi.RedirectStandardError = $true
   $spsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+  $spsi.EnvironmentVariables['CODEX_HOME'] = $fakeCodexHome
   $spsi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_DIR')
   $spsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Auditor, '--dir', $AuditDir, '--serve', '--no-open', '--port', "$servePort") | ForEach-Object { Quote-Arg $_ }) -join ' '
   $serveProc = [System.Diagnostics.Process]::Start($spsi)
@@ -650,6 +668,8 @@ exit 0
       $meta = Invoke-RawHttp -Port $servePort -Path '/api/meta'
       $metaObj = $meta.Body | ConvertFrom-Json
       Assert-Eq "$($metaObj.exists)" 'True' '--serve /api/meta reports ledger exists'
+      Assert-Eq "$($metaObj.sessions_enabled)" 'True' '--serve /api/meta reports sessions_enabled by default'
+      Assert-Eq "$($metaObj.active_supported)" 'True' '--serve /api/meta reports active_supported'
       Assert-Eq "$($metaObj.server)" 'audit_codex.ps1' '--serve /api/meta identifies the server'
       Assert-Eq "$($metaObj.runtime)" 'powershell' '--serve /api/meta reports powershell runtime'
 
@@ -676,6 +696,104 @@ exit 0
 
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/run?id=..%2F..%2Fsecret').Status)" '400' '--serve rejects malformed run ids'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/run?id=nonexistent-run').Status)" '404' '--serve returns 404 for unknown run ids'
+      Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/trace?id=..%2Fsecret').Status)" '400' '--serve /api/trace rejects malformed run ids'
+      Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path "/api/trace?id=$runId1&offset=-1").Status)" '400' '--serve /api/trace rejects negative offset'
+      Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path "/api/trace?id=$runId1&offset=abc").Status)" '400' '--serve /api/trace rejects non-numeric offset'
+      Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/trace?id=nonexistent-run').Status)" '404' '--serve /api/trace returns 404 for unknown run ids'
+
+      $trc1 = Invoke-RawHttp -Port $servePort -Path "/api/trace?id=$runId1"
+      Assert-Eq "$($trc1.Status)" '200' '--serve /api/trace returns 200 for completed run'
+      $trc1Obj = $trc1.Body | ConvertFrom-Json
+      Assert-Eq "$($trc1Obj.found)" 'True' '--serve /api/trace locates rollout by session_id'
+      Assert-Contains $trc1.Body 'SUMMARY_REASONING_OK' '--serve /api/trace includes reasoning summary'
+      Assert-Contains $trc1.Body 'TRACE_CMD_OK' '--serve /api/trace includes tool_call input'
+      Assert-Contains $trc1.Body 'TRACE_OUT_OK' '--serve /api/trace includes tool_out output'
+      Assert-Contains $trc1.Body 'TRACE_COMMENTARY_OK' '--serve /api/trace includes assistant commentary'
+      Assert-NotContains $trc1.Body 'ENCRYPTED_BLOB_SHOULD_STRIP' '--serve /api/trace strips encrypted_content'
+      Assert-NotContains $trc1.Body 'WORLD_STATE_SHOULD_STRIP' '--serve /api/trace strips world_state'
+      Assert-NotContains $trc1.Body 'BASE_INSTR_SHOULD_STRIP' '--serve /api/trace strips session_meta base_instructions'
+      $trc1Same = (Invoke-RawHttp -Port $servePort -Path "/api/trace?id=$runId1&offset=$($trc1Obj.offset)").Body | ConvertFrom-Json
+      Assert-Eq "$($trc1Same.unchanged)" 'True' '--serve /api/trace short-circuits when offset equals file size'
+
+      # Active manifest discovery, dead-PID filtering, ledger dedup, live err_file header peeking, and incremental half-line trace.
+      $activeDir = Join-Path $AuditDir 'active'
+      [void](New-Item -ItemType Directory -Path $activeDir -Force)
+      $liveId = '20261205T140000Z_liveps01'
+      $liveSess = '77777777-2222-3333-4444-555555555555'
+      $livePrompt = Join-Path $activeDir ($liveId + '.prompt.txt')
+      $liveLog = Join-Path $activeDir ($liveId + '.log')
+      $liveErr = Join-Path $activeDir ($liveId + '.err.log')
+      [System.IO.File]::WriteAllText($livePrompt, "LIVE_PS_PROMPT_OK`n", $utf8NoBom)
+      [System.IO.File]::WriteAllText($liveLog, "LIVE_PS_STDOUT_OK`n", $utf8NoBom)
+      [System.IO.File]::WriteAllText($liveErr, "model: gpt-live-ps`nsession id: $liveSess`nLIVE_PS_STDERR_OK`n", $utf8NoBom)
+      $liveManifest = ([ordered]@{
+        schema_version = 1; run_id = $liveId; status = 'running'; started_at = '2026-12-05T14:00:00Z'
+        wrapper_pid = [int]$PID; child_pid = [int]$PID; caller = 'antigravity'; mode = 'exec'; scene = 'backend'
+        prompt_preview = 'LIVE_PS_PREVIEW'; prompt_file = $livePrompt; log_file = $liveLog; err_file = $liveErr
+      } | ConvertTo-Json -Compress)
+      [System.IO.File]::WriteAllText((Join-Path $activeDir ($liveId + '.json')), $liveManifest + "`n", $utf8NoBom)
+      [System.IO.File]::WriteAllText((Join-Path $activeDir '20261202T150000Z_deadpid1.json'), '{"schema_version":1,"run_id":"20261202T150000Z_deadpid1","status":"running","started_at":"2026-12-02T15:00:00Z","wrapper_pid":999999,"child_pid":999999}' + "`n", $utf8NoBom)
+      [System.IO.File]::WriteAllText((Join-Path $activeDir ($runId1 + '.json')), ('{"schema_version":1,"run_id":"' + $runId1 + '","status":"running","started_at":"2026-12-02T14:00:00Z","wrapper_pid":' + $PID + ',"child_pid":' + $PID + "}`n"), $utf8NoBom)
+      $liveRollout = Join-Path $sessDayDir ("rollout-2026-12-05T14-00-00-$liveSess.jsonl")
+      [System.IO.File]::WriteAllText($liveRollout, '{"timestamp":"2026-12-05T14:00:01Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"lc-1","name":"exec","input":"LIVE_PS_STEP_ONE"}}' + "`n" + '{"timestamp":"2026-12-05T14:00:02Z","type":"response_item","pay', $utf8NoBom)
+
+      $act = Invoke-RawHttp -Port $servePort -Path '/api/active'
+      $actObj = $act.Body | ConvertFrom-Json
+      Assert-Contains $act.Body $liveId '--serve /api/active lists live active run'
+      Assert-NotContains $act.Body '20261202T150000Z_deadpid1' '--serve /api/active filters dead-PID manifest'
+      Assert-Eq "$($actObj.stale_count)" '1' '--serve /api/active reports stale_count'
+      Assert-NotContains $act.Body $runId1 '--serve /api/active deduplicates completed run'
+
+      $liveRun = Invoke-RawHttp -Port $servePort -Path "/api/run?id=$liveId"
+      Assert-Contains $liveRun.Body 'LIVE_PS_PROMPT_OK' '--serve /api/run returns live prompt snapshot'
+      Assert-Contains $liveRun.Body 'LIVE_PS_STDERR_OK' '--serve /api/run includes live stderr log'
+      Assert-Contains $liveRun.Body 'LIVE_PS_STDOUT_OK' '--serve /api/run includes live stdout log'
+      Assert-Contains $liveRun.Body $liveSess '--serve /api/run peeks session_id from err_file'
+
+      $lt1 = Invoke-RawHttp -Port $servePort -Path "/api/trace?id=$liveId&offset=0"
+      $lt1Obj = $lt1.Body | ConvertFrom-Json
+      Assert-Contains $lt1.Body 'LIVE_PS_STEP_ONE' '--serve /api/trace reads completed live line'
+      [System.IO.File]::AppendAllText($liveRollout, 'load":{"type":"custom_tool_call_output","call_id":"lc-1","output":"LIVE_PS_STEP_TWO"}}' + "`n", $utf8NoBom)
+      $lt2 = Invoke-RawHttp -Port $servePort -Path "/api/trace?id=$liveId&offset=$($lt1Obj.offset)"
+      Assert-NotContains $lt2.Body 'LIVE_PS_STEP_ONE' '--serve /api/trace skips already-read bytes'
+      Assert-Contains $lt2.Body 'LIVE_PS_STEP_TWO' '--serve /api/trace resumes across partial trailing JSON line'
+      Remove-Item -LiteralPath (Join-Path $activeDir ($liveId + '.json')), $livePrompt, $liveLog, $liveErr, (Join-Path $activeDir '20261202T150000Z_deadpid1.json'), (Join-Path $activeDir ($runId1 + '.json')), $liveRollout -Force -ErrorAction SilentlyContinue
+
+      # --no-sessions disables rollout trace reads.
+      $nsProbe = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+      $nsProbe.Start()
+      $nsPort = ([System.Net.IPEndPoint]$nsProbe.LocalEndpoint).Port
+      $nsProbe.Stop()
+      $nsPsi = New-Object System.Diagnostics.ProcessStartInfo
+      $nsPsi.FileName = $PsExe
+      $nsPsi.WorkingDirectory = $TmpRoot
+      $nsPsi.UseShellExecute = $false
+      $nsPsi.CreateNoWindow = $true
+      $nsPsi.RedirectStandardOutput = $true
+      $nsPsi.RedirectStandardError = $true
+      $nsPsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+      $nsPsi.EnvironmentVariables['CODEX_HOME'] = $fakeCodexHome
+      $nsPsi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_DIR')
+      $nsPsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Auditor, '--dir', $AuditDir, '--serve', '--no-open', '--no-sessions', '--port', "$nsPort") | ForEach-Object { Quote-Arg $_ }) -join ' '
+      $nsProc = [System.Diagnostics.Process]::Start($nsPsi)
+      try {
+        $nsReady = $false
+        for ($w = 0; $w -lt 80 -and -not $nsReady; $w++) {
+          try { if ((Invoke-RawHttp -Port $nsPort -Path '/api/meta').Status -eq 200) { $nsReady = $true } } catch { Start-Sleep -Milliseconds 120 }
+        }
+        Assert-Eq "$nsReady" 'True' '--serve --no-sessions starts cleanly'
+        if ($nsReady) {
+          $nsMeta = (Invoke-RawHttp -Port $nsPort -Path '/api/meta').Body | ConvertFrom-Json
+          Assert-Eq "$($nsMeta.sessions_enabled)" 'False' '--serve --no-sessions reports sessions_enabled=False'
+          $nsTrc = (Invoke-RawHttp -Port $nsPort -Path "/api/trace?id=$runId1").Body | ConvertFrom-Json
+          Assert-Eq "$($nsTrc.enabled)" 'False' '--serve --no-sessions /api/trace reports enabled=False'
+          Assert-Eq "$($nsTrc.reason)" 'disabled' '--serve --no-sessions /api/trace reports reason=disabled'
+        }
+      } finally {
+        if (-not $nsProc.HasExited) { $nsProc.Kill() }
+        $nsProc.WaitForExit()
+        $nsProc.Dispose()
+      }
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "evil.example:$servePort").Status)" '403' '--serve rejects foreign Host headers (DNS rebinding guard)'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "127.0.0.1:$servePort" -ExtraHostHeader "evil.example:$servePort").Status)" '403' '--serve rejects duplicate Host headers'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "127.0.0.1:$servePort" -ExtraHostHeader "127.0.0.1:$servePort").Status)" '403' '--serve rejects two identical Host headers'

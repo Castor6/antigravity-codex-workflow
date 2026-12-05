@@ -279,16 +279,17 @@ skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\skills\codex-worker\scripts\audit_codex.ps1" --serve
 ```
 
-启动后会自动打开 `http://127.0.0.1:47815/`（默认端口段遇到同一审计目录的已有面板时自动复用；`--port <N>` 指定端口，`--no-open` 不自动开浏览器），面板包含：
+启动后会自动打开 `http://127.0.0.1:47815/`（默认端口段遇到同一审计目录且 `--no-sessions` 设置一致的已有面板时自动复用；`--port <N>` 指定端口，`--no-open` 不自动开浏览器，`--no-sessions` 禁止读取 `$CODEX_HOME/sessions` 并关闭「过程」时间线），面板包含：
 
+- **进行中区块**：实时列出正在通过 `run_codex.sh` / `run_codex.ps1` 运行的任务（登记在 `~/.codex-worker/active/`，按存活 PID 过滤，不计入下方已完成 KPI），本地每秒跳动耗时。**仅对当前点开抽屉的那 1 个进行中任务**按字节偏移每 2.5 秒增量刷新（可随时暂停，切走标签页自动停止），未点开的任务完全不读日志或轨迹文件。
 - **指标卡片**：调用次数、成功率、按 session 去重的 Token、总/平均耗时、Codex 会话与续跑数、旗舰 L3 次数、Antigravity 与手动调用占比。
 - **趋势图**：每日调用次数（按状态堆叠），可切换为每日去重 Token。
 - **按场景 / 模型 / 仓库分布**：点击任意一行即可筛选。
 - **可筛选、可排序的调用表**：按时间范围、仓库、场景、模型、状态、调用方筛选，支持对 run_id、Prompt 摘要、session、会话 ID、分支全文搜索。
-- **单次调用详情抽屉**：完整元数据、可复制的 `conversation://` 链接、渲染后的 `output.md`、`prompt.txt`，失败时附带 `raw.log` 末尾内容；`j`/`k` 切换上下条，`Esc` 关闭。
+- **单次调用详情抽屉**：完整元数据、可复制的 `conversation://` 链接、渲染后的 `output.md`、**`过程 / Trace` 时间线**（同时支持进行中与已完成的历史记录：按 `session_id` 增量瘦身读取 `$CODEX_HOME/sessions` 下的 Codex 原生 rollout，展示思考摘要、可折叠的工具/命令调用与输出、阶段说明、细分 Token 用量，`resume` 续跑支持「仅本轮 / 全部轮次」切换；尚未拿到 `session_id` 时自动回退显示实时 `raw.log`）、`prompt.txt` 与进行中/失败时的 `raw.log` 末尾内容；`j`/`k` 切换上下条，`Esc` 关闭。
 - 浅色/深色主题、中英文界面，可选每 15 秒自动刷新。
 
-面板**只读，且只监听 `127.0.0.1`**：会拒绝非本机的 `Host` 头（防 DNS rebinding），只读取审计目录内的快照文件，也不返回任何 CORS 头。页面本身是一个独立的单文件（`scripts/audit_viewer.html`），不依赖 CDN，也不需要构建；直接用浏览器打开并拖入 `audit.jsonl` 也能离线查看。
+面板**只读，且只监听 `127.0.0.1`**：会拒绝非本机的 `Host` 头（防 DNS rebinding）、不返回任何 CORS 头、只读取审计目录内的快照文件，并在未传 `--no-sessions` 时仅按已登记/活跃任务的 `session_id` UUID 精确只读 `$CODEX_HOME/sessions`（`~/.codex/sessions`）内对应的 `rollout-*-<session_id>.jsonl`（拒绝符号链接与路径越界，后端自动剔除 `encrypted_content`/`world_state` 等大字段）。页面本身是一个独立的单文件（`scripts/audit_viewer.html`），不依赖 CDN，也不需要构建；直接用浏览器打开并拖入 `audit.jsonl` 也能离线查看。
 
 ---
 
