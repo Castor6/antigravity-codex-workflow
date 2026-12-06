@@ -29,14 +29,8 @@ button, select, input { font: inherit; color: inherit; }
 code, pre, .mono { font-family: var(--mono); font-size: 12.5px; }
 a { color: var(--accent); }
 
-header {
-  position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--border);
-}
-header h1 { margin: 0; font-size: 16px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
-header h1 .logo { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, var(--accent), var(--tok)); }
-#auditDir { color: var(--muted); font-size: 12px; max-width: 30vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.spacer { flex: 1; }
+:root { --sidebar: #f7f7f8; --main: #ffffff; --hover: rgba(15, 23, 42, .05); --sel: rgba(15, 23, 42, .085); }
+[data-theme="dark"] { --sidebar: #10151c; --main: #0d1117; --hover: rgba(255, 255, 255, .05); --sel: rgba(255, 255, 255, .09); }
 .hbtn {
   border: 1px solid var(--border); background: var(--panel); border-radius: 8px; padding: 5px 10px;
   cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
@@ -45,9 +39,114 @@ header h1 .logo { width: 22px; height: 22px; border-radius: 6px; background: lin
 .hbtn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .hbtn.primary:hover { filter: brightness(1.08); }
 label.toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; }
-#updated { color: var(--muted); font-size: 12px; }
+.spacer { flex: 1; }
+#updated { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.icon-btn {
+  border: 0; background: transparent; width: 30px; height: 30px; border-radius: 8px; cursor: pointer; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex-shrink: 0;
+}
+.icon-btn:hover { background: var(--hover); color: var(--text); }
+.icon-btn.on { background: var(--sel); color: var(--text); }
+.icon-btn:disabled { opacity: .5; cursor: default; }
+.icon { width: 16px; height: 16px; display: block; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
-main { padding: 18px 24px 48px; max-width: 1480px; margin: 0 auto; }
+/* Codex-style shell: sidebar | main pane | inspector */
+html, body { height: 100%; }
+body { overflow: hidden; }
+.shell { display: flex; height: 100vh; height: 100dvh; }
+#sidebar { width: 280px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--sidebar); border-right: 1px solid var(--border); min-height: 0; }
+body.sb-collapsed #sidebar { display: none; }
+.sb-head { display: flex; align-items: center; gap: 4px; padding: 14px 10px 6px 16px; }
+[hidden] { display: none !important; }
+.sb-brand { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 650; overflow: hidden; white-space: nowrap; }
+.sb-brand > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.logo { width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0; background: linear-gradient(135deg, var(--accent), var(--tok)); }
+.sb-nav { padding: 2px 8px 4px; }
+.sb-item, .sb-row {
+  display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; cursor: pointer;
+  color: var(--text); text-decoration: none; font-size: 14px; user-select: none; min-width: 0;
+}
+.sb-item:hover, .sb-row:hover { background: var(--hover); }
+.sb-item.sel, .sb-row.sel { background: var(--sel); }
+.sb-scroll { flex: 1; overflow-y: auto; padding: 0 8px 12px; min-height: 0; }
+.sb-sec { margin-top: 12px; }
+.sb-sec-title { color: var(--muted); font-size: 13px; padding: 4px 10px 6px; }
+.sb-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-row-side { flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.sb-row-side .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--fail); }
+.sb-row-side .dot.interrupted { background: var(--int); }
+.spin { color: var(--run); display: inline-flex; }
+.spin .icon { animation: acwSpin 1.1s linear infinite; }
+@keyframes acwSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin .icon { animation: none; } }
+button.sb-row { width: 100%; border: 0; background: transparent; text-align: left; }
+button.sb-row:hover { background: var(--hover); }
+.sb-proj-head .sb-row-title { font-weight: 500; }
+.sb-proj-head .chev { color: var(--muted); transition: transform .12s; display: inline-flex; }
+.sb-proj.collapsed .chev { transform: rotate(-90deg); }
+.sb-proj.collapsed .sb-proj-body { display: none; }
+.sb-proj-body .sb-row { padding-left: 36px; }
+.sb-more { border: 0; background: transparent; color: var(--muted); font-size: 13px; padding: 6px 10px; cursor: pointer; border-radius: 8px; width: 100%; text-align: left; }
+.sb-proj-body .sb-more { padding-left: 36px; }
+.sb-more:hover { background: var(--hover); color: var(--text); }
+.sb-empty { color: var(--muted); font-size: 13px; padding: 4px 10px 6px; }
+.sb-foot { border-top: 1px solid var(--border); padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 6px; }
+.sb-foot-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sb-foot .hbtn { padding: 3px 8px; font-size: 12px; }
+.icon-btn.has-f { color: var(--accent); position: relative; }
+.icon-btn.has-f::after { content: ""; position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.sbf-sum { display: flex; align-items: center; gap: 6px; margin: 8px 2px 0; padding: 5px 10px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); font-size: 12px; }
+.sbf-sum span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+/* Modals: search palette + filter dialog */
+.modal-back { position: fixed; inset: 0; z-index: 50; background: rgba(15, 18, 25, .32); display: flex; justify-content: center; align-items: flex-start; padding: 12vh 12px 12px; }
+.modal { width: min(620px, 100%); max-height: 76vh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, .28); overflow: hidden; }
+.modal.sm { width: min(460px, 100%); }
+kbd { font: 11px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; color: var(--muted); background: var(--bg); }
+.pal-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border); color: var(--muted); }
+.pal-head input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 15px; color: var(--text); padding: 2px 0; }
+.pal-head input::-webkit-search-cancel-button { display: none; }
+.pal-body { overflow: auto; padding: 6px; flex: 1; min-height: 0; }
+.pal-count { padding: 4px 10px 4px; color: var(--muted); font-size: 11.5px; }
+.pal-item { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px; cursor: pointer; color: inherit; text-decoration: none; }
+.pal-item.on { background: var(--sel); }
+.pal-line1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pal-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+.pal-line2 { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pal-line2 .fk { color: var(--text); opacity: .7; }
+.pal-item mark { background: color-mix(in srgb, var(--accent) 24%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
+.pal-hint { padding: 10px 12px 12px; color: var(--muted); font-size: 12.5px; line-height: 1.7; display: flex; flex-direction: column; gap: 6px; }
+.pal-hint b { color: var(--text); font-weight: 600; }
+.pal-empty { padding: 14px 12px 2px; font-size: 13px; }
+.modal-foot { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
+.dlg-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 16px; font-weight: 650; font-size: 14.5px; border-bottom: 1px solid var(--border); }
+.dlg-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 14px; overflow: auto; }
+.dlg-foot { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
+.dlg-foot .count { flex: 1; min-width: 0; color: var(--muted); font-size: 12.5px; }
+.sbf-row { display: flex; flex-direction: column; gap: 6px; }
+.sbf-lbl { color: var(--muted); font-size: 12.5px; }
+.sbf-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sbf-chip { border: 1px solid var(--border); background: transparent; border-radius: 999px; padding: 3px 12px; font-size: 12.5px; cursor: pointer; color: var(--text); }
+.sbf-chip:hover { background: var(--hover); }
+.sbf-chip.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); font-weight: 600; }
+.dlg-body select { border: 1px solid var(--border); background: var(--panel); border-radius: 8px; padding: 6px 8px; width: 100%; font-size: 13px; }
+.dlg-body select.active { border-color: var(--accent); background: var(--accent-soft); }
+.sbf-sum button { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 12px; text-decoration: underline; padding: 0; flex-shrink: 0; }
+/* Auto refresh lives in the top bar so it is always in sight */
+.tb-auto { padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 12.5px; white-space: nowrap; }
+.tb-auto input { margin: 0; }
+.tb-auto:has(input:checked) { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); }
+.paused-note { display: none; }
+body.auto-off .paused-note { display: inline; color: var(--muted); }
+.ov-src { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; margin-bottom: 10px; min-width: 0; }
+.ov-src code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+.mainpane { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--main); min-height: 0; }
+.topbar { display: flex; align-items: center; gap: 10px; padding: 9px 14px; min-height: 52px; border-bottom: 1px solid var(--border); }
+.tb-title { font-weight: 650; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 36%; flex-shrink: 1; }
+.tb-meta { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12.5px; overflow: hidden; white-space: nowrap; min-width: 0; flex: 1; }
+.tb-meta > * { flex-shrink: 0; }
+#mainScroll { flex: 1; overflow-y: auto; min-height: 0; position: relative; }
+.ov { padding: 18px 24px 48px; max-width: 1480px; margin: 0 auto; }
 .filters {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px;
 }
@@ -107,7 +206,6 @@ main { padding: 18px 24px 48px; max-width: 1480px; margin: 0 auto; }
   .col-caller { display: none; }
   .table-wrap thead th, .table-wrap tbody td { padding-left: 8px; padding-right: 8px; }
   #updated { display: none; }
-  #auditDir { max-width: 22vw; }
 }
 .pill { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
 .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
@@ -118,19 +216,6 @@ main { padding: 18px 24px 48px; max-width: 1480px; margin: 0 auto; }
 .pill.running::before { animation: acwPulse 1.4s ease-in-out infinite; }
 @keyframes acwPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.82); } }
 @media (prefers-reduced-motion: reduce) { .pill.running::before { animation: none; } }
-
-.live-band { margin-bottom: 16px; border-color: color-mix(in srgb, var(--run) 38%, var(--border)); }
-.live-list { padding: 8px 14px 12px; display: flex; flex-direction: column; gap: 8px; }
-.live-item {
-  display: grid; grid-template-columns: auto auto minmax(90px, 180px) auto auto 1fr; gap: 10px; align-items: center;
-  padding: 9px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel2); cursor: pointer; font-size: 13px;
-}
-.live-item:hover { border-color: var(--run); }
-.live-item.sel { border-color: var(--accent); background: var(--accent-soft); }
-.live-elapsed { font-family: var(--mono); font-size: 12.5px; color: var(--run); font-weight: 600; min-width: 60px; font-variant-numeric: tabular-nums; }
-.live-repo { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.live-prev { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-@media (max-width: 960px) { .live-item { grid-template-columns: auto auto 1fr; } .live-item .live-hide { display: none; } }
 
 .trace-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px;
@@ -189,17 +274,6 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
 .muted { color: var(--muted); }
 .table-foot { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; color: var(--muted); font-size: 12px; }
 
-#drawer {
-  position: fixed; top: 0; right: 0; bottom: 0; width: min(820px, 96vw); z-index: 40; background: var(--panel);
-  border-left: 1px solid var(--border); box-shadow: -12px 0 32px rgba(0, 0, 0, .18); transform: translateX(102%);
-  transition: transform .18s ease; display: flex; flex-direction: column;
-}
-#drawer.open { transform: none; }
-#scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .25); z-index: 30; display: none; }
-#scrim.open { display: block; }
-.dr-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
-.dr-head .rid { font-family: var(--mono); font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dr-body { overflow-y: auto; padding: 14px 18px 24px; flex: 1; }
 .meta { display: grid; grid-template-columns: 140px 1fr; gap: 6px 14px; font-size: 13px; margin-bottom: 14px; }
 .meta dt { color: var(--muted); }
 .meta dd { margin: 0; word-break: break-all; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -252,38 +326,149 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
 .drop { border: 2px dashed var(--border); border-radius: 14px; padding: 48px 20px; text-align: center; color: var(--muted); background: var(--panel); }
 .drop.over { border-color: var(--accent); background: var(--accent-soft); }
 .err { color: var(--fail); }
-@media (max-width: 720px) { header, main { padding-left: 12px; padding-right: 12px; } #auditDir { display: none; } .meta { grid-template-columns: 1fr; } }
+@media (max-width: 720px) { .ov { padding-left: 12px; padding-right: 12px; } .meta { grid-template-columns: 1fr; } #updated { display: none; } }
+
+/* Chat view: one Codex session rendered as turns */
+.chat { max-width: 820px; margin: 0 auto; padding: 22px 24px 40px; display: flex; flex-direction: column; gap: 14px; }
+.chat-list { display: flex; flex-direction: column; gap: 26px; min-width: 0; }
+.chat-note { color: var(--muted); font-size: 12.5px; text-align: center; }
+.ch-turn { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.ch-sep { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.ch-sep::before, .ch-sep::after { content: ""; flex: 1; height: 1px; background: var(--border); min-width: 16px; }
+.ch-sep-in { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center; padding: 2px 8px; border-radius: 999px; }
+.ch-sep[data-sel-run] .ch-sep-in { cursor: pointer; }
+.ch-sep[data-sel-run] .ch-sep-in:hover { background: var(--hover); color: var(--text); }
+.chat-list.single .ch-sep { display: none; }
+.ch-user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.ch-user:empty, .ch-answer:empty, .ch-notes:empty, .ch-fb:empty { display: none; }
+.ch-bubble {
+  max-width: 82%; background: var(--panel2); border-radius: 18px; padding: 10px 14px;
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.6;
+}
+.ch-bubble.clamp { max-height: 19.2em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 72%, transparent); mask-image: linear-gradient(#000 72%, transparent); }
+.ch-expand { border: 0; background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; padding: 0 6px; }
+.ch-expand:hover { color: var(--text); }
+details.ch-proc > summary {
+  list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  color: var(--muted); font-size: 13px; user-select: none; padding: 2px 0;
+}
+details.ch-proc > summary::-webkit-details-marker { display: none; }
+details.ch-proc > summary:hover { color: var(--text); }
+details.ch-proc > summary .chev { display: inline-flex; transition: transform .12s; }
+details.ch-proc[open] > summary .chev { transform: rotate(90deg); }
+.ch-proc-body { margin: 8px 0 0 7px; padding-left: 14px; border-left: 2px solid var(--border); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ch-answer { font-size: 14.5px; line-height: 1.7; min-width: 0; }
+.ch-answer > div > :first-child { margin-top: 0; }
+.ch-fb pre.raw {
+  max-height: 360px; overflow: auto; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 10px; white-space: pre-wrap; word-break: break-word; margin: 0;
+}
+.chat-more { text-align: center; }
+.chat-more:empty { display: none; }
+.chat-newbtn { position: sticky; bottom: 12px; align-self: center; z-index: 5; }
+.chat-foot { padding: 0 24px 14px; }
+.foot-in { max-width: 820px; margin: 0 auto; }
+.foot-chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 6px 6px; font-size: 12.5px; color: var(--muted); }
+.chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 8px; background: var(--panel2);
+  border: 1px solid var(--border); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.chip .icon { width: 14px; height: 14px; }
+.foot-box { border: 1px solid var(--border); border-radius: 18px; padding: 10px 14px; background: var(--panel); box-shadow: var(--shadow); }
+.foot-ph { color: var(--muted); font-size: 13.5px; padding: 2px 0 8px; overflow-wrap: anywhere; }
+.foot-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.foot-row .usage { display: inline-flex; gap: 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.foot-row .usage b { color: var(--text); font-weight: 600; }
+
+/* Inspector (right panel) */
+#inspector { width: 420px; flex-shrink: 0; display: none; flex-direction: column; background: var(--panel); border-left: 1px solid var(--border); min-height: 0; }
+body.ins-open #inspector { display: flex; }
+.ins-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--border); font-weight: 650; min-height: 52px; }
+#insBody { flex: 1; overflow-y: auto; padding: 12px 14px 24px; min-height: 0; }
+.ins-sub { color: var(--muted); font-size: 12px; margin: 0 0 6px; }
+.ins-runs { display: flex; flex-direction: column; gap: 3px; margin-bottom: 14px; }
+.ins-run {
+  display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; padding: 6px 8px;
+  border-radius: 8px; cursor: pointer; font-size: 12.5px; border: 1px solid transparent;
+}
+.ins-run:hover { background: var(--hover); }
+.ins-run.sel { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+.ins-run-mid { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.ins-run-num { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#inspector .meta { grid-template-columns: 112px 1fr; font-size: 12.5px; }
+#scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .25); z-index: 30; display: none; }
+@media (max-width: 1279px) {
+  #inspector { position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 96vw); z-index: 40; box-shadow: -12px 0 32px rgba(0, 0, 0, .18); }
+  body.ins-open #scrim { display: block; }
+}
+@media (max-width: 899px) {
+  #sidebar, body.sb-collapsed #sidebar {
+    display: flex; position: fixed; top: 0; left: 0; bottom: 0; z-index: 45; width: min(300px, 86vw);
+    transform: translateX(-102%); transition: transform .18s ease; box-shadow: 12px 0 32px rgba(0, 0, 0, .18);
+  }
+  body.sb-open #sidebar { transform: none; }
+  body.sb-open #scrim { display: block; }
+  .tb-meta { display: none; }
+  .tb-title { max-width: none; flex: 1; }
+  .chat { padding: 16px 14px 32px; }
+  .chat-foot { padding: 0 10px 10px; }
+  .ch-bubble { max-width: 92%; }
+}
 </style>
 </head>
 <body>
-<header>
-  <h1><span class="logo"></span><span data-i18n="title">Codex Worker Audit</span></h1>
-  <span id="auditDir" class="mono"></span>
-  <span class="spacer"></span>
-  <span id="updated"></span>
-  <label class="toggle"><input type="checkbox" id="autoRefresh"> <span data-i18n="auto">Auto refresh</span></label>
-  <button class="hbtn" id="langBtn" title="Language">中 / EN</button>
-  <button class="hbtn" id="themeBtn"></button>
-  <button class="hbtn primary" id="refreshBtn" data-i18n="refresh">Refresh</button>
-</header>
-
-<main id="main">
-  <div id="app"></div>
-</main>
-
+<div class="shell">
+  <aside id="sidebar">
+    <div class="sb-head">
+      <div class="sb-brand" id="sbBrand"><span class="logo"></span><span data-i18n="title">Codex Worker Audit</span></div>
+      <button class="icon-btn" id="sbFilterBtn" data-i18n-title="filter"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg></button>
+      <button class="icon-btn" id="sbSearchBtn" data-i18n-title="search_threads"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg></button>
+    </div>
+    <nav class="sb-nav">
+      <a class="sb-item" id="navOverview" href="#"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19v-8M11 19V5M17 19v-6M3 19h18"/></svg><span data-i18n="nav_overview">Overview</span></a>
+    </nav>
+    <div class="sb-scroll" id="sbList"></div>
+    <div class="sb-foot">
+      <div class="sb-foot-row">
+        <span class="spacer"></span>
+        <button class="hbtn" id="langBtn" title="Language">中 / EN</button>
+        <button class="hbtn" id="themeBtn"></button>
+      </div>
+    </div>
+  </aside>
+  <section class="mainpane">
+    <div class="topbar">
+      <button class="icon-btn" id="sbToggle" data-i18n-title="sidebar_toggle"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg></button>
+      <div class="tb-title" id="tbTitle"></div>
+      <div class="tb-meta" id="tbMeta"></div>
+      <span id="updated"></span>
+      <label class="toggle tb-auto" data-i18n-title="auto_hint"><input type="checkbox" id="autoRefresh"> <span data-i18n="auto">Auto refresh</span></label>
+      <button class="icon-btn" id="refreshBtn" data-i18n-title="refresh"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6l2.5 2.5"/><path d="M20.5 3.5v5h-5"/></svg></button>
+      <button class="icon-btn" id="infoBtn" data-i18n-title="inspector" style="display:none"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/></svg></button>
+    </div>
+    <div id="mainScroll"></div>
+    <div class="chat-foot" id="chatFoot" style="display:none"></div>
+  </section>
+  <aside id="inspector" aria-hidden="true">
+    <div class="ins-head"><span data-i18n="inspector">Details</span><span class="spacer"></span><button class="icon-btn" id="insClose" title="Esc"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <div id="insBody"></div>
+  </aside>
+</div>
 <div id="scrim"></div>
-<aside id="drawer" aria-hidden="true">
-  <div class="dr-head">
-    <span id="drStatus"></span>
-    <span class="rid" id="drTitle"></span>
-    <button class="copy" id="drCopyId" data-i18n="copy">copy</button>
-    <span class="spacer"></span>
-    <button class="hbtn" id="drPrev" title="Newer (k)">&uarr;</button>
-    <button class="hbtn" id="drNext" title="Older (j)">&darr;</button>
-    <button class="hbtn" id="drClose" title="Esc">&times;</button>
+<div class="modal-back" id="palModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="palQ">
+    <div class="pal-head"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><input id="palQ" type="search" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div>
+    <div class="pal-body" id="palBody"></div>
+    <div class="modal-foot" id="palFoot"></div>
   </div>
-  <div class="dr-body" id="drBody"></div>
-</aside>
+</div>
+<div class="modal-back" id="fltModal" hidden>
+  <div class="modal sm" role="dialog" aria-modal="true" aria-labelledby="fltTitle">
+    <div class="dlg-head"><span id="fltTitle" data-i18n="filter">Filter sessions</span><span class="spacer"></span><button class="icon-btn" id="fltClose" title="Esc"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <div class="dlg-body" id="fltBody"></div>
+    <div class="dlg-foot"><span class="count" id="fltCount"></span><button class="hbtn" id="fltReset" data-i18n="sbf_reset">Reset</button><button class="hbtn" id="fltCancel" data-i18n="cancel">Cancel</button><button class="hbtn primary" id="fltApply" data-i18n="apply">Apply</button></div>
+  </div>
+</div>
 <div id="tooltip"></div>
 <div id="toast"></div>
 
@@ -306,7 +491,6 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
       ok: 'ok', failed: 'failed', interrupted: 'interrupted', running: 'running', raw_sum: 'raw sum', avg: 'avg', resumed: 'resumed',
       live_title: 'Running', live_hint: 'Click a run to follow its trace (only the open run refreshes; KPIs below count completed runs)',
       live_only_note: 'No completed audit records yet. Finished runs will appear below once Codex exits.',
-      live_follow: 'Live follow',
       live_output_wait: 'Codex is still running — output.md is written when the run completes.',
       live_jump_trace: 'View live trace',
       live_stale_warn: 'Process is no longer running (stale active marker; finalization may have been killed).',
@@ -354,7 +538,30 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
       log_empty_err: 'No raw.log snapshot found (raw_log may be "never", audit.mode may be "index", or snapshots were pruned).',
       log_empty_live: 'Waiting for raw terminal output… (Logs passed via --log outside the audit directory are not read.)',
       jump_trace: 'View trace',
-      cli_hint: 'CLI'
+      cli_hint: 'CLI',
+      nav_overview: 'Overview', recent: 'Recent', projects: 'Projects', show_more: 'Show more', show_less: 'Show less',
+      search_threads: 'Search sessions (/ or Ctrl/⌘+K)', no_threads: 'No sessions yet', no_results: 'No matching sessions',
+      rel_now: 'now', rel_m: '{n}m', rel_h: '{n}h', rel_d: '{n}d',
+      session_short: 'Session {id}', sidebar_toggle: 'Toggle sidebar', inspector: 'Details',
+      processed: 'Worked for {d}', processed_plain: 'Worked', processing: 'Working',
+      steps_tools: '{n} tool call(s)', steps_notes: '{n} update(s)',
+      external_turn: 'outside wrapper', thread_runs: 'Runs in this session ({n})',
+      prompt_expand: 'Show full prompt', prompt_collapse: 'Collapse',
+      local_ro: 'This computer · read-only', foot_ph: 'Read-only audit view.', foot_resume: 'Continue with --mode resume --session {sid}',
+      fb_note: 'Showing the saved prompt / output snapshots of each run instead.',
+      thread_gone: 'This session is no longer in the ledger.', tb_runs: '{n} runs', tok_short: '{n} tok',
+      overview_hint: 'Pick a session on the left to replay it like a chat.', copy_session: 'copy session',
+      auto_hint: 'On: the sidebar and overview update every 15s, and an open running session gets new steps every 2.5s. Off: nothing updates by itself; use the refresh button.',
+      auto_paused: 'auto refresh is off, not updating', sbf_reset: 'Reset', cancel: 'Cancel', apply: 'Apply',
+      sbf_preview: 'Shows {a} of {b} sessions', pal_ph: 'Search sessions…', pal_count: '{n} session(s)', pal_more: 'showing the first {n}; keep typing to narrow down',
+      pal_keys: '<kbd>↑</kbd><kbd>↓</kbd> select · <kbd>Enter</kbd> open · <kbd>Esc</kbd> close',
+      fk_prompt: 'prompt', fk_repo: 'repo', fk_branch: 'branch', fk_model: 'model', fk_scene: 'scene', fk_run: 'run_id', fk_session: 'session', fk_conv: 'conversation',
+      audit_src: 'Audit ledger', filter: 'Filter sessions', all: 'All',
+      sbf_status: 'Status', sbf_caller: 'Caller', sbf_range: 'Last active', sbf_scene: 'Scene', sbf_model: 'Model',
+      sbf_r1: '24h', sbf_r7: '7 days', sbf_r30: '30 days', sbf_clear: 'Clear filters', sbf_summary: '{a} of {b} sessions', sbf_clear_short: 'Clear',
+      hint_fields: '<b>Searches</b>: session title (prompt preview), repo path, branch, model, scene, run_id, session_id, Antigravity conversation id.',
+      hint_rules: 'Separate words with spaces; every word must match. Only the first ~160 characters of each prompt are indexed, not the output.',
+      hint_filter: 'To narrow by status, caller, time, scene, or model, use the filter button in the sidebar.'
     },
     zh: {
       title: 'Codex Worker 审计', refresh: '刷新', auto: '自动刷新', copy: '复制', copied: '已复制',
@@ -367,7 +574,6 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
       ok: '成功', failed: '失败', interrupted: '中断', running: '进行中', raw_sum: '原始累计', avg: '平均', resumed: '续跑',
       live_title: '进行中', live_hint: '点击查看实时过程（仅刷新当前点开的会话；下方统计仅含已完成记录）',
       live_only_note: '还没有已完成的审计记录，任务结束后会显示在下方。',
-      live_follow: '实时跟随',
       live_output_wait: 'Codex 仍在运行中，最终 output.md 会在结束后写入。',
       live_jump_trace: '查看实时过程',
       live_stale_warn: '对应进程已退出（活跃标记可能因强杀残留），已停止自动刷新。',
@@ -415,7 +621,30 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
       log_empty_err: '未找到 raw.log 快照（可能配置了 raw_log = "never"、audit.mode = "index"，或快照已被 --prune 清理）。',
       log_empty_live: '正在等待 Codex 输出原始终端日志…（若通过 --log 指定到审计目录外，面板不会越界读取。）',
       jump_trace: '查看过程',
-      cli_hint: 'CLI'
+      cli_hint: 'CLI',
+      nav_overview: '概览', recent: '最近', projects: '项目', show_more: '展开显示', show_less: '收起',
+      search_threads: '搜索会话（/ 或 Ctrl/⌘+K）', no_threads: '暂无会话', no_results: '没有匹配的会话',
+      rel_now: '刚刚', rel_m: '{n} 分钟', rel_h: '{n} 小时', rel_d: '{n} 天',
+      session_short: '会话 {id}', sidebar_toggle: '显示/隐藏侧栏', inspector: '详情',
+      processed: '已处理 {d}', processed_plain: '已处理', processing: '正在处理',
+      steps_tools: '{n} 次工具调用', steps_notes: '{n} 条说明',
+      external_turn: '封装脚本外', thread_runs: '本会话调用（{n}）',
+      prompt_expand: '展开全文', prompt_collapse: '收起',
+      local_ro: '本机 · 只读', foot_ph: '只读审计视图。', foot_resume: '续跑：--mode resume --session {sid}',
+      fb_note: '改为按每次调用展示保存的 Prompt / 输出快照。',
+      thread_gone: '账本中已找不到这个会话。', tb_runs: '{n} 次调用', tok_short: '{n} tok',
+      overview_hint: '在左侧选一个会话，按聊天方式回放过程。', copy_session: '复制 session',
+      auto_hint: '开启：侧栏和概览每 15 秒更新，打开的进行中会话每 2.5 秒追加新步骤。关闭：页面不再自动变化，可点右侧按钮手动刷新。',
+      auto_paused: '自动刷新已关闭，内容不会更新', sbf_reset: '重置', cancel: '取消', apply: '应用',
+      sbf_preview: '将显示 {a} / {b} 个会话', pal_ph: '搜索会话…', pal_count: '{n} 个会话', pal_more: '只显示前 {n} 条，继续输入可缩小范围',
+      pal_keys: '<kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开 · <kbd>Esc</kbd> 关闭',
+      fk_prompt: 'Prompt', fk_repo: '仓库', fk_branch: '分支', fk_model: '模型', fk_scene: '场景', fk_run: 'run_id', fk_session: 'session', fk_conv: 'Antigravity 会话',
+      audit_src: '审计账本', filter: '筛选会话', all: '全部',
+      sbf_status: '状态', sbf_caller: '调用方', sbf_range: '最近活动', sbf_scene: '场景', sbf_model: '模型',
+      sbf_r1: '24 小时', sbf_r7: '7 天', sbf_r30: '30 天', sbf_clear: '清除筛选', sbf_summary: '{a} / {b} 个会话', sbf_clear_short: '清除',
+      hint_fields: '<b>可搜索</b>：会话标题（Prompt 摘要）、仓库路径、分支、模型、场景、run_id、session_id、Antigravity 会话 ID。',
+      hint_rules: '多个词用空格分开，需全部命中；只匹配每个 Prompt 开头约 160 字的摘要，不含输出全文。',
+      hint_filter: '按状态、调用方、时间、场景、模型筛选，请用侧栏的筛选按钮。'
     }
   };
 
@@ -431,26 +660,41 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
     meta: null,              // { audit_dir, ledger_file, exists }
     records: [],             // parsed + enriched completed ledger rows in ledger order
     activeRuns: [],          // currently running rows from /api/active
+    threads: [],             // Codex sessions built from records + activeRuns, most recent first
+    threadMap: {},           // thread key -> thread
+    runThread: {},           // run_id -> thread key
     loadError: '',
     lastLoaded: null,
+    lastSync: null,          // last successful read of any kind, shown as "Updated"
     lang: lsGet('lang', (navigator.language || '').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en'),
     theme: lsGet('theme', 'auto'),
     metric: 'runs',
     filters: { range: lsGet('range', '30'), repo: '', scene: '', model: '', status: '', caller: '', q: '' },
     sort: { key: 'time', dir: -1 },
     shown: 100,
-    view: [],                // filtered + sorted completed rows
-    selected: null,          // run_id
-    selectedWasActive: false,
+    view: [],                // filtered + sorted completed rows (overview table)
+    route: 'overview',       // 'overview' | 'thread'
+    threadKey: '',           // key of the open thread
+    threadAnchor: '',        // first run_id of the open thread (survives key changes once a session id appears)
+    liveRunId: '',           // active run the chat view is currently following
+    focusRun: '',            // run_id whose turn should scroll into view once rendered
+    selected: null,          // run_id shown in the inspector
+    inspectorOpen: lsGet('inspector', '0') === '1' && !(window.matchMedia && window.matchMedia('(max-width: 1279px)').matches),
     detailTab: 'output',
-    lastCompletedTab: 'output',
     detailRaw: false,
-    liveFollow: true,
+    auto: lsGet('autoRefresh', '1') === '1', // one switch: ledger reload every 15s + live trace of the open running session
     detailCache: {},
-    traceCache: {},
+    traceCache: {},          // keyed by thread cacheKey (first run_id of the session)
+    sb: {
+      recentShown: 15, projShown: {}, projCollapsed: readJson(lsGet('projCollapsed', '{}')),
+      f: sbFilterFrom(readJson(lsGet('sbFilter', '{}'))),
+      draft: null            // filter being edited in the dialog, committed on Apply
+    },
+    pal: { idx: 0, items: [], ret: null },
     timer: null,
     liveTimer: null,
-    tickTimer: null
+    tickTimer: null,
+    relTimer: null
   };
 
   function t(key, vars) {
@@ -523,6 +767,109 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
     var ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
     document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) { /* ignore */ }
     document.body.removeChild(ta);
+  }
+
+  function readJson(s) {
+    try { var o = JSON.parse(s); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch (e) { return {}; }
+  }
+  function sbFilterFrom(o) {
+    var f = { status: '', caller: '', range: '', scene: '', model: '' };
+    Object.keys(f).forEach(function (k) { if (typeof o[k] === 'string') f[k] = o[k]; });
+    return f;
+  }
+  function safeDecode(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
+  function attrEsc(s) { return String(s).replace(/["\\]/g, '\\$&'); }
+  function nearBottom(el) { return el ? (el.scrollHeight - el.scrollTop - el.clientHeight) < 72 : false; }
+  function isNarrow(px) { return window.matchMedia ? window.matchMedia('(max-width: ' + px + 'px)').matches : window.innerWidth <= px; }
+  function setHash(h) {
+    if ((h || '') === location.hash) return;
+    try { history.replaceState(null, '', h || (location.pathname + location.search)); } catch (e) { /* ignore */ }
+  }
+  var ICONS = {
+    refresh: '<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6l2.5 2.5"/><path d="M20.5 3.5v5h-5"/>',
+    folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
+    chevR: '<path d="m9 6 6 6-6 6"/>',
+    chevD: '<path d="m6 9 6 6 6-6"/>',
+    laptop: '<rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 19h18"/>'
+  };
+  function icon(name) { return '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[name] || '') + '</svg>'; }
+  function relTime(ts) {
+    if (ts === null || ts === undefined || isNaN(ts)) return '';
+    var m = Math.floor(Math.max(0, Date.now() - ts) / 60000);
+    if (m < 1) return t('rel_now');
+    if (m < 60) return t('rel_m', { n: m });
+    var h = Math.floor(m / 60);
+    if (h < 24) return t('rel_h', { n: h });
+    var d = Math.floor(h / 24);
+    if (d < 7) return t('rel_d', { n: d });
+    var dt = new Date(ts);
+    return (dt.getFullYear() !== new Date().getFullYear() ? dt.getFullYear() + '-' : '') + pad2(dt.getMonth() + 1) + '-' + pad2(dt.getDate());
+  }
+  // Sidebar title heuristic: prompt_preview is already flattened to one line, so drop a generic leading
+  // heading ("## Task", "# 任务") and the Markdown markers (#, -, >, **, backticks) left inline.
+  var GENERIC_HEADING = /^#{1,6}\s*(?:task|context|background|goal|objective|instructions?|role|任务|背景|目标|上下文|说明|要求|角色)\s*[:：]?\s+/i;
+  function cleanTitle(s) {
+    s = str(s).replace(/\s+/g, ' ').trim().replace(GENERIC_HEADING, '');
+    s = (' ' + s + ' ').replace(/\s(?:#{1,6}|[-*+>])(?=\s)/g, ' ').replace(/\*\*|__|`+/g, '');
+    return s.replace(/\s+/g, ' ').trim();
+  }
+  function normPath(p) { return str(p).replace(/\\/g, '/').replace(/\/+$/, ''); }
+
+  // ---------------------------------------------------------------------------
+  // Threads: completed + active runs grouped by Codex session (resume runs join their session)
+  // ---------------------------------------------------------------------------
+  function buildThreads() {
+    var map = Object.create(null), list = [], runThread = Object.create(null);
+    state.records.concat(state.activeRuns).forEach(function (x) {
+      var key = x.sid || ('run:' + x.id);
+      var th = map[key];
+      if (!th) { th = map[key] = { key: key, sid: x.sid, runs: [] }; list.push(th); }
+      th.runs.push(x);
+      runThread[x.id] = key;
+    });
+    list.forEach(function (th) {
+      th.runs.sort(function (a, b) {
+        var ta = a.ts === null ? 0 : a.ts, tb = b.ts === null ? 0 : b.ts;
+        return ta - tb || (a.isActive ? 1 : 0) - (b.isActive ? 1 : 0) || a.idx - b.idx;
+      });
+      var first = th.runs[0], latest = th.runs[th.runs.length - 1], lr = latest.r;
+      th.cacheKey = first.id;
+      th.latest = latest;
+      th.rawTitle = cleanTitle(first.r.prompt_preview);
+      th.preview = str(first.r.prompt_preview);
+      th.repoRoot = normPath(str(lr.repo_root) || str(lr.effective_cwd) || str(lr.cwd));
+      th.repo = latest.repo;
+      th.branch = str(lr.git_branch);
+      th.running = th.runs.some(function (x) { return x.isActive && x.alive !== false; });
+      th.status = latest.isActive ? 'running' : latest.status;
+      th.tokens = 0; th.dur = 0; th.lastTs = null;
+      // Searchable fields as [kind, value]; the palette reports which kind matched.
+      var fields = [['title', th.rawTitle], ['repo', th.repoRoot], ['session', th.sid]], seen = Object.create(null);
+      th.runs.forEach(function (x) {
+        th.tokens += x.delta; th.dur += x.dur;
+        var end = x.isActive ? Date.now() : Date.parse(str(x.r.finished_at));
+        if (isNaN(end)) end = x.ts === null ? null : x.ts + x.dur;
+        if (end !== null && (th.lastTs === null || end > th.lastTs)) th.lastTs = end;
+        fields.push(['run', x.id], ['prompt', x.r.prompt_preview], ['branch', x.r.git_branch], ['model', x.model], ['scene', x.scene],
+          ['conv', x.r.antigravity_conversation_id], ['session', x.r.session_id]);
+      });
+      th.fields = [];
+      fields.forEach(function (f) {
+        var v = str(f[1]).replace(/\s+/g, ' ').trim(), k = f[0] + '\n' + v;
+        if (v && !seen[k]) { seen[k] = 1; th.fields.push([f[0], v]); }
+      });
+      th.hay = th.fields.map(function (f) { return f[1]; }).join('\n').toLowerCase();
+    });
+    list.sort(function (a, b) { return (b.running ? 1 : 0) - (a.running ? 1 : 0) || (b.lastTs || 0) - (a.lastTs || 0); });
+    state.threads = list;
+    state.threadMap = map;
+    state.runThread = runThread;
+  }
+  function threadTitle(th) { return th.rawTitle || (th.sid ? t('session_short', { id: th.sid.slice(0, 8) }) : th.latest.id); }
+  function curThread() {
+    if (state.route !== 'thread') return null;
+    var key = state.threadAnchor ? state.runThread[state.threadAnchor] : '';
+    return (key && state.threadMap[key]) || state.threadMap[state.threadKey] || null;
   }
 
   // ---------------------------------------------------------------------------
@@ -610,7 +957,7 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
   // Data loading
   // ---------------------------------------------------------------------------
   function load(silent) {
-    if (state.mode === 'file') return;
+    if (state.mode === 'file') return Promise.resolve();
     if (!silent) { $('refreshBtn').disabled = true; }
     var getOk = function (url, asJson) {
       return fetch(url, { cache: 'no-store' }).then(function (res) {
@@ -631,67 +978,100 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
         var prevActive = Object.create(null);
         state.activeRuns.forEach(function (a) { prevActive[a.id] = a; });
         state.activeRuns = parseActiveList(triple[2], doneIds);
-        // Preserve live-extracted header fields for an active run already inspected in the drawer.
+        // Preserve live-extracted header fields for active runs already inspected.
         state.activeRuns.forEach(function (a) {
           var prev = prevActive[a.id];
           if (prev && prev.r) {
             ['session_id', 'effective_model', 'effective_effort', 'effective_cwd', 'sandbox'].forEach(function (k) {
               if (!a.r[k] && prev.r[k]) a.r[k] = prev.r[k];
             });
+            if (prev.alive === false) a.alive = false;
             a.sid = str(a.r.session_id) || str(a.r.resumed_session_id);
             a.model = str(a.r.effective_model) || str(a.r.requested_model);
             a.effort = str(a.r.effective_effort) || str(a.r.requested_effort);
           }
         });
         state.loadError = '';
-        state.lastLoaded = new Date();
-        $('auditDir').textContent = data.audit_dir || '';
-        $('auditDir').title = data.ledger_file || '';
-        render();
-        ensureTickTimer();
-        if (state.selected) {
-          var cur = findRow(state.selected);
-          if (cur && state.selectedWasActive && !cur.isActive) {
-            state.selectedWasActive = false;
-            stopLivePoll();
-            delete state.detailCache[cur.id];
-            renderDetail(cur);
-            fetchRunDetail(cur.id);
-          }
-        }
-        openFromHash();
+        state.lastLoaded = state.lastSync = new Date();
+        $('sbBrand').title = data.ledger_file || '';
+        afterDataChange();
       })
       .catch(function (err) {
         if (!state.lastLoaded && location.protocol === 'file:') {
           state.mode = 'file';
-          render();
+          renderAll();
           return;
         }
         state.loadError = String(err && err.message ? err.message : err);
-        render();
+        if (state.route === 'thread') renderTopbar(); else renderAll();
       })
       .then(function () { $('refreshBtn').disabled = false; });
+  }
+
+  // Rebuild threads and refresh the UI without tearing down an open chat view.
+  function afterDataChange() {
+    var prevKey = state.threadKey;
+    buildThreads();
+    ensureTickTimer();
+    if (openFromHash()) return;
+    if (state.route !== 'thread') { renderAll(); return; }
+    var th = curThread();
+    renderSidebar();
+    if (!th) {
+      // The anchor run can vanish briefly between active-marker removal and the ledger write: keep the view.
+      renderTopbar();
+      return;
+    }
+    if (th.key !== prevKey) {
+      state.threadKey = th.key;
+      setHash('#thread=' + encodeURIComponent(th.key));
+      renderSidebar();
+    }
+    renderTopbar();
+    if (state.inspectorOpen) renderInspectorRuns(th);
+    syncThreadLive(th);
+  }
+
+  // Start / stop following the latest run of the open thread when its live state changes.
+  function syncThreadLive(th) {
+    var want = th.latest.isActive ? th.latest.id : '';
+    if (want !== state.liveRunId) {
+      var prev = state.liveRunId;
+      state.liveRunId = want;
+      stopLivePoll();
+      if (prev) {
+        delete state.detailCache[prev];
+        if (state.inspectorOpen && state.selected === prev) fetchRunDetail(prev, false);
+      }
+      if (state.mode !== 'server') { rebuildChat(true); return; }
+      fetchTraceChunk(th.cacheKey, th.latest.id, 6, false).then(function () { rebuildChat(true); scheduleLivePoll(); });
+      return;
+    }
+    if (want && !state.liveTimer) scheduleLivePoll();
   }
 
   function loadFileText(name, text) {
     state.meta = { audit_dir: name, ledger_file: name, exists: true, sessions_enabled: false };
     state.records = parseLedger(text);
     state.activeRuns = [];
-    ensureTickTimer();
     stopLivePoll();
-    state.lastLoaded = new Date();
+    state.lastLoaded = state.lastSync = new Date();
     state.loadError = '';
-    $('auditDir').textContent = name;
-    render();
+    $('sbBrand').title = name;
+    afterDataChange();
   }
 
-  function setAuto(on) {
+  // The single "Auto refresh" switch: ledger reload every 15s and, while on, the 2.5s live trace poll.
+  function setAuto(on, persist) {
+    state.auto = !!on;
     clearInterval(state.timer);
     state.timer = null;
     if (on && state.mode === 'server') {
       state.timer = setInterval(function () { if (!document.hidden) load(true); }, 15000);
     }
-    lsSet('auto', on ? '1' : '0');
+    document.body.classList.toggle('auto-off', !on);
+    if (persist) lsSet('autoRefresh', on ? '1' : '0');
+    if (!on) stopLivePoll();
   }
 
   // ---------------------------------------------------------------------------
@@ -767,7 +1147,7 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
   }
 
   // ---------------------------------------------------------------------------
-  // Rendering
+  // Rendering: shell, sidebar, top bar, overview
   // ---------------------------------------------------------------------------
   function applyTheme() {
     var th = state.theme;
@@ -780,15 +1160,350 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
     document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
     document.title = t('title');
     Array.prototype.forEach.call(document.querySelectorAll('[data-i18n]'), function (el) { el.textContent = t(el.getAttribute('data-i18n')); });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-i18n-title]'), function (el) {
+      var s = t(el.getAttribute('data-i18n-title'));
+      el.title = s;
+      el.setAttribute('aria-label', s);
+    });
+    $('palQ').placeholder = t('pal_ph');
+    $('palFoot').innerHTML = t('pal_keys');
     applyTheme();
   }
 
-  function render() {
+  function renderAll() {
     applyStaticI18n();
-    var app = $('app');
-    $('updated').textContent = state.lastLoaded ? t('updated') + ' ' + pad2(state.lastLoaded.getHours()) + ':' + pad2(state.lastLoaded.getMinutes()) + ':' + pad2(state.lastLoaded.getSeconds()) : '';
     $('autoRefresh').parentNode.style.display = state.mode === 'server' ? '' : 'none';
+    renderSidebar();
+    if (!$('fltModal').hidden) renderFilterDialog();
+    if (!$('palModal').hidden) renderPalette();
+    renderTopbar();
+    renderMain();
+    syncInspectorVisibility();
+    if (state.inspectorOpen && state.route === 'thread') renderInspector();
+  }
 
+  function sbFilterActive() {
+    var f = state.sb.f;
+    return !!(f.status || f.caller || f.range || f.scene || f.model);
+  }
+
+  function threadMatchesFilter(th, f, cutoff) {
+    if (f.status) {
+      if (f.status === 'running' ? !th.running : (th.running || statusClass(th.status) !== f.status)) return false;
+    }
+    if (f.caller && !th.runs.some(function (x) { return (x.caller === 'antigravity' ? 'antigravity' : 'manual') === f.caller; })) return false;
+    if (cutoff !== null && (th.lastTs === null || th.lastTs < cutoff)) return false;
+    if (f.scene && !th.runs.some(function (x) { return (x.scene || '(none)') === f.scene; })) return false;
+    if (f.model && !th.runs.some(function (x) { return (x.model || '(default)') === f.model; })) return false;
+    return true;
+  }
+
+  function filterThreads(f) {
+    if (!(f.status || f.caller || f.range || f.scene || f.model)) return state.threads;
+    var cutoff = f.range ? Date.now() - Number(f.range) * 86400000 : null;
+    return state.threads.filter(function (th) { return threadMatchesFilter(th, f, cutoff); });
+  }
+  // Sidebar order with the saved filter applied (also drives j / k).
+  function sidebarThreads() { return filterThreads(state.sb.f); }
+
+  function sbFilterLabels() {
+    var f = state.sb.f, out = [];
+    if (f.status) out.push(statusLabel(f.status));
+    if (f.caller) out.push(f.caller === 'manual' ? t('manual') : 'Antigravity');
+    if (f.range) out.push(t('sbf_r' + f.range));
+    if (f.scene) out.push(f.scene);
+    if (f.model) out.push(f.model);
+    return out;
+  }
+
+  // Focus goes back to the trigger on close only when it already showed a keyboard focus ring;
+  // after a mouse click, restoring focus would light up the ring once Esc is pressed.
+  function focusReturnTarget() {
+    var el = document.activeElement;
+    if (!el || el === document.body) return null;
+    try { return el.matches(':focus-visible') ? el : null; } catch (e) { return null; }
+  }
+  function hideModal(box, ret) {
+    if (box.contains(document.activeElement)) document.activeElement.blur();
+    box.hidden = true;
+    if (ret && ret.focus && document.contains(ret)) ret.focus();
+  }
+
+  // ---- Filter dialog: edits a draft, Apply commits it ----
+  function renderFilterDialog() {
+    var f = state.sb.draft || state.sb.f, all = state.records.concat(state.activeRuns);
+    function chips(key, opts) {
+      return '<div class="sbf-row"><span class="sbf-lbl">' + esc(t('sbf_' + key)) + '</span><div class="sbf-chips">' + opts.map(function (o) {
+        return '<button class="sbf-chip' + (f[key] === o[0] ? ' on' : '') + '" data-sbf="' + key + '" data-v="' + esc(o[0]) + '">' + esc(o[1]) + '</button>';
+      }).join('') + '</div></div>';
+    }
+    function select(key, allLabel, values) {
+      var m = Object.create(null);
+      values.forEach(function (v) { m[v] = (m[v] || 0) + 1; });
+      var keys = Object.keys(m).sort(function (a, b) { return m[b] - m[a] || (a < b ? -1 : 1); });
+      if (f[key] && keys.indexOf(f[key]) < 0) keys.unshift(f[key]);
+      return '<div class="sbf-row"><span class="sbf-lbl">' + esc(t('sbf_' + key)) + '</span><select data-sbf-sel="' + key + '" class="' + (f[key] ? 'active' : '') + '">' +
+        opt('', allLabel, f[key]) + keys.map(function (v) { return opt(v, v, f[key]); }).join('') + '</select></div>';
+    }
+    $('fltBody').innerHTML =
+      chips('status', [['', t('all')], ['running', t('running')], ['ok', t('ok')], ['failed', t('failed')], ['interrupted', t('interrupted')]]) +
+      chips('caller', [['', t('all')], ['antigravity', 'Antigravity'], ['manual', t('manual')]]) +
+      chips('range', [['', t('all')], ['1', t('sbf_r1')], ['7', t('sbf_r7')], ['30', t('sbf_r30')]]) +
+      select('scene', t('all_scenes'), all.map(function (x) { return x.scene || '(none)'; })) +
+      select('model', t('all_models'), all.map(function (x) { return x.model || '(default)'; }));
+    updateFilterCount();
+  }
+  function updateFilterCount() {
+    $('fltCount').textContent = t('sbf_preview', { a: filterThreads(state.sb.draft || state.sb.f).length, b: state.threads.length });
+  }
+  function openFilter() {
+    if (!$('palModal').hidden) closePalette();
+    state.sb.draft = sbFilterFrom(state.sb.f);
+    state.fltRet = focusReturnTarget();
+    $('fltModal').hidden = false;
+    renderFilterDialog();
+    var first = $('fltBody').querySelector('.sbf-chip.on') || $('fltApply');
+    if (first) first.focus();
+  }
+  function closeFilter() {
+    if ($('fltModal').hidden) return;
+    state.sb.draft = null;
+    hideModal($('fltModal'), state.fltRet);
+    state.fltRet = null;
+  }
+  function setSbFilter(f) {
+    state.sb.f = sbFilterFrom(f);
+    lsSet('sbFilter', JSON.stringify(state.sb.f));
+    renderSidebar();
+  }
+  function applyFilter() {
+    var d = state.sb.draft;
+    closeFilter();
+    if (d) setSbFilter(d);
+  }
+
+  // ---- Search palette ----
+  var PAL_MAX = 50;
+  function palTerms() { return $('palQ').value.trim().toLowerCase().split(/\s+/).filter(Boolean); }
+  function hlText(s, terms) {
+    s = str(s);
+    var low = s.toLowerCase(), marks = [];
+    if (low.length !== s.length) return esc(s); // case folding changed offsets; skip highlighting
+    terms.forEach(function (term) {
+      for (var i = low.indexOf(term); i >= 0; i = low.indexOf(term, i + term.length)) marks.push([i, i + term.length]);
+    });
+    if (!marks.length) return esc(s);
+    marks.sort(function (a, b) { return a[0] - b[0]; });
+    var out = '', pos = 0;
+    marks.forEach(function (m) {
+      if (m[1] <= pos) return;
+      var from = Math.max(m[0], pos);
+      out += esc(s.slice(pos, from)) + '<mark>' + esc(s.slice(from, m[1])) + '</mark>';
+      pos = m[1];
+    });
+    return out + esc(s.slice(pos));
+  }
+  // For each term the visible title does not show, the first other field that contains it.
+  function matchedFields(th, terms) {
+    var title = threadTitle(th).toLowerCase(), out = [], seen = Object.create(null);
+    terms.forEach(function (term) {
+      var ti = title.indexOf(term);
+      if (ti >= 0 && ti < 36) return;
+      for (var i = 0; i < th.fields.length; i++) {
+        var f = th.fields[i], at = f[0] === 'title' ? -1 : f[1].toLowerCase().indexOf(term);
+        if (at < 0) continue;
+        var v = f[1];
+        if (f[0] === 'prompt' && at > 24) v = '…' + v.slice(at - 16);
+        var k = f[0] + '\n' + v;
+        if (!seen[k]) { seen[k] = 1; out.push([f[0], v]); }
+        return;
+      }
+    });
+    return out;
+  }
+  function sbRowSide(th) {
+    if (th.running) return '<span class="spin" title="' + esc(t('running')) + '">' + icon('refresh') + '</span>';
+    var sc = statusClass(th.status);
+    return (sc !== 'ok' ? '<span class="dot ' + sc + '" title="' + esc(statusLabel(th.status)) + '"></span>' : '') + '<span>' + esc(relTime(th.lastTs)) + '</span>';
+  }
+  function renderPalette() {
+    var terms = palTerms(), body = $('palBody');
+    if (!terms.length) {
+      state.pal.items = [];
+      body.innerHTML = '<div class="pal-hint"><div>' + t('hint_fields') + '</div><div>' + t('hint_rules') + '</div><div>' + esc(t('hint_filter')) + '</div></div>';
+      return;
+    }
+    var res = state.threads.filter(function (th) {
+      for (var i = 0; i < terms.length; i++) { if (th.hay.indexOf(terms[i]) < 0) return false; }
+      return true;
+    });
+    state.pal.items = res.slice(0, PAL_MAX);
+    if (state.pal.idx >= state.pal.items.length) state.pal.idx = 0;
+    if (!res.length) {
+      body.innerHTML = '<div class="pal-empty">' + esc(t('no_results')) + '</div><div class="pal-hint"><div>' + t('hint_rules') + '</div></div>';
+      return;
+    }
+    var h = '<div class="pal-count">' + esc(t('pal_count', { n: res.length })) + (res.length > PAL_MAX ? ' · ' + esc(t('pal_more', { n: PAL_MAX })) : '') + '</div>';
+    state.pal.items.forEach(function (th, i) {
+      var repoLow = str(th.repo).toLowerCase(), line2 = [];
+      // A repo hit that the repo name already shows is highlighted there instead of repeated as a path.
+      var hits = matchedFields(th, terms).filter(function (f) {
+        return f[0] !== 'repo' || !terms.some(function (term) { return repoLow.indexOf(term) >= 0 && f[1].toLowerCase().indexOf(term) >= 0; });
+      });
+      line2.push('<span title="' + esc(th.repoRoot) + '">' + hlText(th.repo || '-', terms) + '</span>');
+      if (hits.length) {
+        hits.forEach(function (f) { line2.push('<span class="fk">' + esc(t('fk_' + f[0])) + '</span> ' + hlText(f[1], terms)); });
+      } else if (th.branch) {
+        line2.push(esc(th.branch));
+      }
+      h += '<a class="pal-item' + (i === state.pal.idx ? ' on' : '') + '" href="#thread=' + esc(encodeURIComponent(th.key)) + '" data-pal="' + i + '" title="' + esc(th.preview || threadTitle(th)) + '">' +
+        '<div class="pal-line1"><span class="pal-title">' + hlText(threadTitle(th), terms) + '</span><span class="sb-row-side">' + sbRowSide(th) + '</span></div>' +
+        '<div class="pal-line2">' + line2.join(' · ') + '</div></a>';
+    });
+    body.innerHTML = h;
+  }
+  function setPalIdx(i) {
+    var n = state.pal.items.length;
+    if (!n) return;
+    state.pal.idx = (i + n) % n;
+    Array.prototype.forEach.call($('palBody').querySelectorAll('[data-pal]'), function (el) {
+      var on = Number(el.getAttribute('data-pal')) === state.pal.idx;
+      el.classList.toggle('on', on);
+      if (on) el.scrollIntoView({ block: 'nearest' });
+    });
+  }
+  function openPalette() {
+    if (!$('fltModal').hidden) closeFilter();
+    if ($('palModal').hidden) state.pal.ret = focusReturnTarget();
+    $('palModal').hidden = false;
+    state.pal.idx = 0;
+    renderPalette();
+    $('palQ').focus();
+    $('palQ').select();
+  }
+  function closePalette() {
+    if ($('palModal').hidden) return;
+    var r = state.pal.ret;
+    state.pal.ret = null;
+    hideModal($('palModal'), r);
+  }
+  function pickPalette(i) {
+    var th = state.pal.items[i];
+    if (!th) return;
+    state.pal.ret = null;
+    closePalette();
+    document.body.classList.remove('sb-open');
+    openThread(th.key);
+  }
+
+  function projectGroups(threads) {
+    var map = Object.create(null), list = [];
+    threads.forEach(function (th) {
+      var k = th.repoRoot || '-';
+      var g = map[k];
+      if (!g) { g = map[k] = { key: k, name: th.repoRoot ? baseName(th.repoRoot) : '-', threads: [] }; list.push(g); }
+      g.threads.push(th);
+    });
+    return list; // threads are sorted by recency, so groups come out ordered by latest activity
+  }
+
+  function sbRow(th) {
+    var side = sbRowSide(th);
+    var sel = state.route === 'thread' && state.threadKey === th.key;
+    return '<a class="sb-row' + (sel ? ' sel' : '') + '" href="#thread=' + esc(encodeURIComponent(th.key)) + '" data-thread="' + esc(th.key) + '" title="' + esc(th.preview || threadTitle(th)) + '">' +
+      '<span class="sb-row-title">' + esc(threadTitle(th)) + '</span><span class="sb-row-side">' + side + '</span></a>';
+  }
+
+  function moreBtn(kind, more, key) {
+    return '<button class="sb-more" data-more="' + kind + '"' + (key !== undefined ? ' data-key="' + esc(key) + '"' : '') +
+      ' data-dir="' + (more ? '1' : '0') + '">' + esc(t(more ? 'show_more' : 'show_less')) + '</button>';
+  }
+
+  function renderSidebar() {
+    var box = $('sbList');
+    if (!box) return;
+    var scroll = box.scrollTop;
+    $('navOverview').classList.toggle('sel', state.route === 'overview');
+    var threads = sidebarThreads(), h = '', filtered = sbFilterActive();
+    $('sbFilterBtn').classList.toggle('has-f', filtered);
+    if (filtered) {
+      h += '<div class="sbf-sum"><span data-sbf-open="1" title="' + esc(t('filter')) + '">' + esc(sbFilterLabels().join(' · ')) + ' · ' +
+        esc(t('sbf_summary', { a: threads.length, b: state.threads.length })) + '</span><button data-sbf-clear="1">' + esc(t('sbf_clear_short')) + '</button></div>';
+    }
+    {
+      var n = Math.min(state.sb.recentShown, threads.length);
+      h += '<div class="sb-sec"><div class="sb-sec-title">' + esc(t('recent')) + '</div>' +
+        (threads.length ? threads.slice(0, n).map(sbRow).join('') : '<div class="sb-empty">' + esc(t(filtered ? 'no_results' : 'no_threads')) + '</div>') +
+        (threads.length > 15 ? moreBtn('recent', n < threads.length) : '') + '</div>';
+      var groups = projectGroups(threads);
+      if (groups.length) {
+        h += '<div class="sb-sec"><div class="sb-sec-title">' + esc(t('projects')) + '</div>';
+        groups.forEach(function (g) {
+          var collapsed = !!state.sb.projCollapsed[g.key];
+          var pn = Math.min(state.sb.projShown[g.key] || 5, g.threads.length);
+          h += '<div class="sb-proj' + (collapsed ? ' collapsed' : '') + '">' +
+            '<button class="sb-row sb-proj-head" data-proj-toggle="' + esc(g.key) + '" title="' + esc(g.key) + '">' + icon('folder') +
+            '<span class="sb-row-title">' + esc(g.name) + '</span><span class="sb-row-side"><span class="chev">' + icon('chevD') + '</span></span></button>' +
+            '<div class="sb-proj-body">' + g.threads.slice(0, pn).map(sbRow).join('') +
+            (g.threads.length > 5 ? moreBtn('proj', pn < g.threads.length, g.key) : '') + '</div></div>';
+        });
+        h += '</div>';
+      }
+    }
+    box.innerHTML = h;
+    box.scrollTop = scroll;
+  }
+
+  // "Updated" shows the latest successful read of any kind: ledger reload or live trace poll.
+  function paintUpdated() {
+    var d = state.lastSync || state.lastLoaded;
+    var upd = d ? t('updated') + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()) : '';
+    $('updated').textContent = upd;
+    $('refreshBtn').title = t('refresh') + (upd ? ' · ' + upd : '');
+  }
+  function markSynced() {
+    state.lastSync = new Date();
+    paintUpdated();
+  }
+
+  function renderTopbar() {
+    paintUpdated();
+    var th = curThread(), title = $('tbTitle'), meta = $('tbMeta');
+    $('infoBtn').style.display = state.route === 'thread' ? '' : 'none';
+    if (state.route === 'thread' && !th) return;
+    if (!th) {
+      title.textContent = t('nav_overview');
+      title.title = '';
+      meta.innerHTML = state.threads.length ? '<span>' + esc(t('overview_hint')) + '</span>' : '';
+      return;
+    }
+    title.textContent = threadTitle(th);
+    title.title = th.preview;
+    var lr = th.latest, parts = [pill(th.status)];
+    parts.push('<span title="' + esc(th.repoRoot) + '">' + esc(th.repo) + (th.branch ? '<span class="muted">@' + esc(th.branch) + '</span>' : '') + '</span>');
+    if (lr.model || lr.effort) parts.push('<span>' + esc(lr.model || '-') + (lr.effort ? ' ' + esc(lr.effort) : '') + '</span>');
+    if (th.runs.length > 1) parts.push('<span>' + esc(t('tb_runs', { n: th.runs.length })) + '</span>');
+    parts.push('<span title="' + esc(fmtInt(th.tokens)) + '">' + esc(t('tok_short', { n: fmtCompact(th.tokens) })) + '</span>');
+    parts.push(lr.isActive
+      ? '<span class="mono" data-live-ts="' + (lr.ts || 0) + '">' + esc(fmtElapsed(lr.ts)) + '</span>'
+      : '<span>' + esc(fmtDur(th.dur)) + '</span>');
+    meta.innerHTML = parts.join('<span class="muted">·</span>');
+  }
+
+  function renderMain() {
+    if (state.route === 'thread') {
+      $('chatFoot').style.display = '';
+      if ($('chatList')) rebuildChat(true); else renderChatView();
+      return;
+    }
+    $('chatFoot').style.display = 'none';
+    $('chatFoot').innerHTML = '';
+    renderOverview($('mainScroll'));
+  }
+
+  function renderOverview(box) {
+    var app = $('app');
+    if (!app) { box.innerHTML = '<div class="ov" id="app"></div>'; app = $('app'); }
     if (state.mode === 'file' && !state.lastLoaded) { renderDrop(app); return; }
     if (state.loadError && !state.lastLoaded) {
       app.innerHTML = '<div class="card state"><h3 class="err">' + esc(t('load_error', { e: state.loadError })) + '</h3>' +
@@ -796,7 +1511,7 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
         '<button class="hbtn primary" id="retryBtn">' + esc(t('retry')) + '</button>' +
         '<button class="hbtn" id="offlineBtn">' + esc(t('open_offline')) + '</button></p></div>';
       $('retryBtn').addEventListener('click', function () { load(false); });
-      $('offlineBtn').addEventListener('click', function () { state.mode = 'file'; state.loadError = ''; render(); });
+      $('offlineBtn').addEventListener('click', function () { state.mode = 'file'; state.loadError = ''; renderAll(); });
       return;
     }
     if (!state.lastLoaded) { app.innerHTML = '<div class="state">' + esc(t('loading')) + '</div>'; return; }
@@ -806,19 +1521,17 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
         esc(t('empty_body', { file: '\u0000' })).replace('\u0000', '<code>' + esc(file) + '</code>') + '</p></div>';
       return;
     }
-
     var html = '';
     if (state.loadError) html += '<div class="card state err" style="padding:12px;margin-bottom:12px">' + esc(t('load_error', { e: state.loadError })) + '</div>';
     if (state.mode === 'file') html += '<div class="notice" style="margin-bottom:10px">' + esc(t('file_note')) + '</div>';
-    if (state.mode === 'server' && state.activeRuns.length > 0) html += renderLiveBand();
+    if (state.meta && state.meta.ledger_file) {
+      html += '<div class="ov-src"><span>' + esc(t('audit_src')) + '</span><code class="mono" title="' + esc(state.meta.ledger_file) + '">' + esc(state.meta.ledger_file) + '</code>' +
+        (state.mode === 'server' ? '<button class="copy" data-copy="' + esc(state.meta.ledger_file) + '">' + esc(t('copy')) + '</button>' : '') + '</div>';
+    }
     if (state.records.length === 0) {
-      html += '<div class="card state" style="padding:32px"><p>' + esc(t('live_only_note')) + '</p></div>';
-      app.innerHTML = html;
-      bindLiveItems();
-      if (state.selected) highlightSelected();
+      app.innerHTML = html + '<div class="card state" style="padding:32px"><p>' + esc(t('live_only_note')) + '</p></div>';
       return;
     }
-
     var rows = applyFilters();
     var agg = aggregate(rows);
     html += renderFilters();
@@ -836,33 +1549,7 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
     html += renderTable(rows);
     app.innerHTML = html;
     drawActivity(rows);
-    bindMain();
-    if (state.selected) highlightSelected();
-  }
-
-  function renderLiveBand() {
-    var h = '<div class="card live-band"><div class="section-title"><h2>' + esc(t('live_title')) + ' (' + state.activeRuns.length + ')</h2>' +
-      '<span class="hint">' + esc(t('live_hint')) + '</span></div><div class="live-list">';
-    state.activeRuns.forEach(function (x) {
-      var r = x.r;
-      var repoTitle = (str(r.repo_root) || str(r.cwd)) + (r.git_branch ? ' @ ' + str(r.git_branch) : '');
-      h += '<div class="live-item' + (state.selected === x.id ? ' sel' : '') + '" data-active-id="' + esc(x.id) + '">' +
-        pill('running') +
-        '<span class="live-elapsed" data-live-ts="' + (x.ts || 0) + '" title="' + esc(str(r.started_at)) + '">' + esc(fmtElapsed(x.ts)) + '</span>' +
-        '<span class="live-repo" title="' + esc(repoTitle) + '">' + esc(x.repo) + (r.git_branch ? ' <span class="muted">@' + esc(str(r.git_branch)) + '</span>' : '') + '</span>' +
-        '<span class="live-hide">' + (x.scene === 'review.l3' ? '<span class="tag l3">' + esc(x.sceneOrMode) + '</span>' : '<span class="tag">' + esc(x.sceneOrMode) + '</span>') +
-          (r.mode === 'resume' ? ' <span class="tag">resume</span>' : '') + '</span>' +
-        '<span class="live-hide muted">' + esc(x.model || '-') + (x.effort ? ' ' + esc(x.effort) : '') + ' ' +
-          (x.caller === 'antigravity' ? '<span class="tag ag">AG</span>' : '<span class="tag">' + esc(t('manual')) + '</span>') + '</span>' +
-        '<span class="live-prev" title="' + esc(str(r.prompt_preview)) + '">' + esc(str(r.prompt_preview) || x.id) + '</span></div>';
-    });
-    return h + '</div></div>';
-  }
-
-  function bindLiveItems() {
-    Array.prototype.forEach.call(document.querySelectorAll('.live-item[data-active-id]'), function (el) {
-      el.addEventListener('click', function () { openDetail(el.getAttribute('data-active-id')); });
-    });
+    bindOverview();
   }
 
   function renderDrop(app) {
@@ -1052,15 +1739,15 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
   }
 
   // ---------------------------------------------------------------------------
-  // Event binding (main view)
+  // Event binding (overview)
   // ---------------------------------------------------------------------------
-  function bindMain() {
+  function bindOverview() {
     function bindSel(id, key) {
       var el = $(id); if (!el) return;
       el.addEventListener('change', function () {
         state.filters[key] = el.value; state.shown = 100;
         if (key === 'range') lsSet('range', el.value);
-        render();
+        renderMain();
       });
     }
     bindSel('fRange', 'range'); bindSel('fRepo', 'repo'); bindSel('fScene', 'scene'); bindSel('fModel', 'model');
@@ -1068,10 +1755,10 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
     var q = $('fQ');
     if (q) {
       q.addEventListener('input', function () {
-        clearTimeout(bindMain._qt);
-        bindMain._qt = setTimeout(function () {
+        clearTimeout(bindOverview._qt);
+        bindOverview._qt = setTimeout(function () {
           state.filters.q = q.value; state.shown = 100;
-          var pos = q.selectionStart; render();
+          var pos = q.selectionStart; renderMain();
           var nq = $('fQ'); if (nq) { nq.focus(); try { nq.setSelectionRange(pos, pos); } catch (e) { /* ignore */ } }
         }, 180);
       });
@@ -1079,44 +1766,65 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
     var reset = $('fReset');
     if (reset) reset.addEventListener('click', function () {
       state.filters = { range: '30', repo: '', scene: '', model: '', status: '', caller: '', q: '' };
-      lsSet('range', '30'); state.shown = 100; render();
+      lsSet('range', '30'); state.shown = 100; renderMain();
     });
     var seg = $('metricSeg');
     if (seg) Array.prototype.forEach.call(seg.querySelectorAll('button'), function (b) {
-      b.addEventListener('click', function () { state.metric = b.getAttribute('data-m'); render(); });
+      b.addEventListener('click', function () { state.metric = b.getAttribute('data-m'); renderMain(); });
     });
     Array.prototype.forEach.call(document.querySelectorAll('.bd-row'), function (row) {
       row.addEventListener('click', function () {
         var key = row.getAttribute('data-bd'), v = row.getAttribute('data-v');
-        state.filters[key] = state.filters[key] === v ? '' : v; state.shown = 100; render();
+        state.filters[key] = state.filters[key] === v ? '' : v; state.shown = 100; renderMain();
       });
     });
     Array.prototype.forEach.call(document.querySelectorAll('thead th[data-sort]'), function (h) {
       h.addEventListener('click', function () {
         var k = h.getAttribute('data-sort');
         if (state.sort.key === k) state.sort.dir *= -1; else { state.sort.key = k; state.sort.dir = (k === 'time' || k === 'dur' || k === 'tok') ? -1 : 1; }
-        render();
+        renderMain();
       });
     });
-    bindLiveItems();
-    Array.prototype.forEach.call(document.querySelectorAll('tbody tr[data-id]'), function (tr) {
-      tr.addEventListener('click', function () { openDetail(tr.getAttribute('data-id')); });
+    Array.prototype.forEach.call(document.querySelectorAll('#app tbody tr[data-id]'), function (tr) {
+      tr.addEventListener('click', function () { openRun(tr.getAttribute('data-id')); });
     });
     var more = $('loadMore');
-    if (more) more.addEventListener('click', function () { state.shown += 200; render(); });
+    if (more) more.addEventListener('click', function () { state.shown += 200; renderMain(); });
   }
 
-  function highlightSelected() {
-    Array.prototype.forEach.call(document.querySelectorAll('tbody tr[data-id]'), function (tr) {
-      tr.classList.toggle('sel', tr.getAttribute('data-id') === state.selected);
-    });
-    Array.prototype.forEach.call(document.querySelectorAll('.live-item[data-active-id]'), function (el) {
-      el.classList.toggle('sel', el.getAttribute('data-active-id') === state.selected);
-    });
+  function sidebarClick(e) {
+    var row = e.target.closest('[data-thread]');
+    if (row) {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return;
+      e.preventDefault();
+      openThread(row.getAttribute('data-thread'));
+      return;
+    }
+    var tog = e.target.closest('[data-proj-toggle]');
+    if (tog) {
+      var k = tog.getAttribute('data-proj-toggle');
+      if (state.sb.projCollapsed[k]) delete state.sb.projCollapsed[k]; else state.sb.projCollapsed[k] = 1;
+      lsSet('projCollapsed', JSON.stringify(state.sb.projCollapsed));
+      renderSidebar();
+      return;
+    }
+    if (e.target.closest('[data-sbf-clear]')) { setSbFilter({}); return; }
+    if (e.target.closest('[data-sbf-open]')) { openFilter(); return; }
+    var more = e.target.closest('[data-more]');
+    if (more) {
+      var grow = more.getAttribute('data-dir') === '1';
+      if (more.getAttribute('data-more') === 'recent') {
+        state.sb.recentShown = grow ? state.sb.recentShown + 30 : 15;
+      } else {
+        var key = more.getAttribute('data-key');
+        state.sb.projShown[key] = grow ? (state.sb.projShown[key] || 5) + 20 : 5;
+      }
+      renderSidebar();
+    }
   }
 
   // ---------------------------------------------------------------------------
-  // Detail drawer & incremental trace timeline
+  // Live polling, run detail and incremental session trace fetching
   // ---------------------------------------------------------------------------
   function findRow(id) {
     for (var i = state.records.length - 1; i >= 0; i--) { if (state.records[i].id === id) return state.records[i]; }
@@ -1129,24 +1837,32 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
     state.liveTimer = null;
   }
 
+  // Only the open thread's running run is polled; nothing else reads logs or rollouts.
   function scheduleLivePoll() {
     stopLivePoll();
-    if (state.mode !== 'server' || !state.selected || !state.liveFollow || document.hidden) return;
-    var x = findRow(state.selected);
-    if (!x || !x.isActive || !x.alive) return;
-    if (state.detailTab !== 'trace' && state.detailTab !== 'log') return;
-    var targetId = x.id;
+    if (state.mode !== 'server' || state.route !== 'thread' || !state.auto || document.hidden) return;
+    var th = curThread();
+    if (!th || !th.latest.isActive || th.latest.alive === false) return;
+    var cacheKey = th.cacheKey;
     state.liveTimer = setTimeout(function () {
       state.liveTimer = null;
-      if (state.selected !== targetId || !state.liveFollow || document.hidden) return;
-      var cur = findRow(targetId);
-      if (!cur || !cur.isActive || !cur.alive) return;
-      if (state.detailTab === 'trace') {
-        pollActiveTrace(targetId);
-      } else if (state.detailTab === 'log') {
-        fetchRunDetail(targetId, true).then(function () { scheduleLivePoll(); });
-      }
+      if (!state.auto || document.hidden) return;
+      var cur = curThread();
+      if (!cur || cur.cacheKey !== cacheKey || !cur.latest.isActive || cur.latest.alive === false) return;
+      pollActiveTrace(cur);
     }, 2500);
+  }
+
+  function pollActiveTrace(th) {
+    var runId = th.latest.id, cacheKey = th.cacheKey;
+    return fetchTraceChunk(cacheKey, runId, 2, true)
+      .then(function () {
+        var tc = state.traceCache[cacheKey];
+        var wantLog = tc && !tc.found && tc.active && (tc.reason === 'pending_session' || tc.reason === 'not_found' || tc.reason === 'disabled');
+        var wantIns = state.inspectorOpen && state.selected === runId && state.detailTab === 'log';
+        if (wantLog || wantIns) return fetchRunDetail(runId, true);
+      })
+      .then(function () { scheduleLivePoll(); });
   }
 
   function applyLiveMeta(id, meta, alive) {
@@ -1163,9 +1879,16 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
       if (meta.effective_cwd) { x.r.effective_cwd = meta.effective_cwd; }
       if (meta.sandbox) { x.r.sandbox = meta.sandbox; }
     }
-    if (state.selected !== id) return;
+    var th = curThread();
+    if (th && th.latest === x) {
+      renderTopbar();
+      renderChatFoot(th);
+      var warn = $('staleWarn');
+      if (warn) warn.style.display = x.alive === false ? '' : 'none';
+    }
+    if (state.selected !== id || !state.inspectorOpen) return;
     var setMeta = function (key, htmlVal) {
-      var dd = document.querySelector('#drBody dd[data-meta="' + key + '"]');
+      var dd = document.querySelector('#insBody dd[data-meta="' + key + '"]');
       if (dd && htmlVal !== undefined) dd.innerHTML = htmlVal;
     };
     setMeta('model', reqNote(str(x.r.effective_model), str(x.r.requested_model)));
@@ -1173,36 +1896,22 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
     setMeta('sandbox', esc(str(x.r.sandbox) || '-') + (x.r.worktree === true || x.r.worktree === 'true' ? ' <span class="tag">' + esc(t('worktree')) + '</span>' : ''));
     setMeta('cwd', '<span class="mono">' + esc(str(x.r.effective_cwd) || str(x.r.cwd) || '-') + '</span>');
     if (x.r.session_id) {
-      var sdd = document.querySelector('#drBody dd[data-meta="session"]');
+      var sdd = document.querySelector('#insBody dd[data-meta="session"]');
       if (sdd && !sdd.getAttribute('data-filled')) {
         sdd.setAttribute('data-filled', '1');
         sdd.innerHTML = withCopy(str(x.r.session_id));
-        Array.prototype.forEach.call(sdd.querySelectorAll('[data-copy]'), function (b) {
-          b.addEventListener('click', function () { copyText(b.getAttribute('data-copy')); });
-        });
       }
     }
-    var warn = $('staleWarn');
-    if (warn) warn.style.display = x.alive === false ? '' : 'none';
   }
 
   function handleRunFinished(id) {
     stopLivePoll();
     delete state.detailCache[id];
-    var p = load(true);
-    if (p && p.then) {
-      p.then(function () {
-        var cur = findRow(id);
-        if (cur && state.selected === id) {
-          state.selectedWasActive = !!cur.isActive;
-          renderDetail(cur);
-          fetchRunDetail(id, false);
-        }
-      });
-    }
+    load(true);
   }
 
   function fetchRunDetail(id, isLivePoll) {
+    if (state.mode !== 'server') return Promise.resolve();
     return fetch('api/run?id=' + encodeURIComponent(id), { cache: 'no-store' })
       .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || ('HTTP ' + res.status)); return j; }); })
       .then(function (j) {
@@ -1210,33 +1919,24 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
         state.detailCache[id] = j;
         if (j.active === true) {
           applyLiveMeta(id, j.meta, j.alive);
-          if (state.selected === id) {
-            if (isLivePoll && state.detailTab === 'log') {
-              patchLiveLog(j);
-            } else if (isLivePoll && state.detailTab === 'trace') {
-              patchTraceFallbackLog(id);
-            } else if (!isLivePoll && state.detailTab !== 'trace') {
-              var cur = findRow(id);
-              if (cur) renderDetail(cur);
-            } else if (!isLivePoll && state.detailTab === 'trace') {
-              patchTraceFallbackLog(id);
-            }
+          patchRunFallback(id);
+          if (state.inspectorOpen && state.selected === id) {
+            if (isLivePoll && state.detailTab === 'log') patchLiveLog(j);
+            else if (!isLivePoll) renderInspectorBody();
           }
           if (j.alive === false) stopLivePoll();
         } else if (prev && prev.active === true) {
           handleRunFinished(id);
-        } else if (state.selected === id && state.detailTab !== 'trace') {
-          var curDone = findRow(id);
-          if (curDone) renderDetail(curDone);
+        } else {
+          patchRunFallback(id);
+          if (state.inspectorOpen && state.selected === id) renderInspectorBody();
         }
       })
       .catch(function (e) {
         if (!isLivePoll) {
           state.detailCache[id] = { error: String(e.message || e) };
-          if (state.selected === id && state.detailTab !== 'trace') {
-            var cur = findRow(id);
-            if (cur) renderDetail(cur);
-          }
+          patchRunFallback(id);
+          if (state.inspectorOpen && state.selected === id) renderInspectorBody();
         }
       });
   }
@@ -1245,65 +1945,64 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
     var pre = $('liveLogPre');
     var txt = (d && d.log && typeof d.log.text === 'string') ? d.log.text : '';
     if (!pre) {
-      if (txt && state.selected) {
-        var cur = findRow(state.selected);
-        if (cur) renderDetail(cur);
-      }
+      if (txt) renderInspectorBody();
       return;
     }
     if (pre.textContent === txt) return;
-    var drBody = $('drBody');
-    var atBottom = drBody ? (drBody.scrollHeight - drBody.scrollTop - drBody.clientHeight) < 72 : false;
+    var sc = $('insBody'), atBottom = nearBottom(sc);
     pre.textContent = txt;
-    if (atBottom && drBody) drBody.scrollTop = drBody.scrollHeight;
+    if (atBottom && sc) sc.scrollTop = sc.scrollHeight;
   }
 
-  function patchTraceFallbackLog(id) {
-    var box = $('traceFallbackBox');
-    if (!box || state.selected !== id) return;
-    var d = state.detailCache[id];
-    var txt = (d && d.log && typeof d.log.text === 'string') ? d.log.text : '';
-    if (!txt) { box.style.display = 'none'; return; }
-    box.style.display = '';
-    var pre = $('traceFallbackPre');
-    if (pre && pre.textContent !== txt) {
-      var drBody = $('drBody');
-      var atBottom = drBody ? (drBody.scrollHeight - drBody.scrollTop - drBody.clientHeight) < 72 : false;
-      pre.textContent = txt;
-      if (atBottom && drBody) drBody.scrollTop = drBody.scrollHeight;
-    }
+  function resetChatDom(tc) {
+    tc.renderedCount = 0;
+    tc.turnEls = {};
+    tc.turnCount = 0;
+    tc.turnDur = {};
+    tc.toolNodes = Object.create(null);
+    tc.pendingByName = Object.create(null);
+    tc.lastEncEl = null;
+    tc.lastEncCount = 0;
+    tc.toolCount = 0;
+    tc.msgCount = 0;
   }
 
-  function ensureTraceState(id, isActive) {
-    if (!state.traceCache[id]) {
-      state.traceCache[id] = {
+  function ensureTraceState(cacheKey) {
+    if (!state.traceCache[cacheKey]) {
+      var tc = {
         offset: 0, size: 0, events: [], usage: null,
-        enabled: true, found: false, reason: '', sessionId: '',
-        hasMore: false, loaded: false, inFlight: false, error: '',
-        active: !!isActive, alive: true, allTurns: false,
-        renderedCount: 0, domTurnCount: 0, domTurnMode: 'one',
-        toolNodes: Object.create(null), pendingByName: Object.create(null),
-        lastEncEl: null, lastEncCount: 0, hasNewBelow: false,
-        toolCount: 0, msgCount: 0, curTurnIdx: -1, curTurnId: ''
+        enabled: true, found: false, reason: '', sessionId: '', runId: '',
+        hasMore: false, loaded: false, inFlight: null, error: '',
+        active: false, alive: true
       };
+      resetChatDom(tc);
+      state.traceCache[cacheKey] = tc;
     }
-    return state.traceCache[id];
+    return state.traceCache[cacheKey];
   }
 
-  function fetchTraceChunk(id, maxChain, isLivePoll) {
-    var x = findRow(id);
-    if (!x || state.mode !== 'server') return Promise.resolve();
-    var tc = ensureTraceState(id, x.isActive);
-    if (tc.inFlight) return Promise.resolve();
-    tc.inFlight = true;
-    var url = 'api/trace?id=' + encodeURIComponent(id) + '&offset=' + encodeURIComponent(String(tc.offset || 0));
-    return fetch(url, { cache: 'no-store' })
+  function isThreadOpen(cacheKey) {
+    var th = curThread();
+    return !!(th && th.cacheKey === cacheKey);
+  }
+
+  // One rollout file holds the whole session, so the byte offset stays valid when a newer resume run
+  // of the same session becomes the request id; the server flags `reset` if the file was replaced.
+  function fetchTraceChunk(cacheKey, runId, maxChain, isLivePoll) {
+    if (state.mode !== 'server') return Promise.resolve();
+    var tc = ensureTraceState(cacheKey);
+    if (tc.inFlight) return tc.inFlight;
+    var url = 'api/trace?id=' + encodeURIComponent(runId) + '&offset=' + encodeURIComponent(String(tc.offset || 0));
+    var p = fetch(url, { cache: 'no-store' })
       .then(function (res) { return res.json().then(function (j) { if (!res.ok) throw new Error(j.error || ('HTTP ' + res.status)); return j; }); })
       .then(function (j) {
-        tc.inFlight = false;
+        tc.inFlight = null;
+        if (isLivePoll) markSynced();
+        var wasLoaded = tc.loaded;
         tc.loaded = true;
         tc.error = '';
-        var wasActive = tc.active;
+        var wasActive = tc.active && tc.runId === runId;
+        tc.runId = runId;
         tc.active = j.active === true;
         tc.alive = j.alive !== false;
         tc.enabled = j.enabled !== false;
@@ -1311,7 +2010,7 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
         tc.found = j.found === true;
         tc.reason = str(j.reason);
         tc.sessionId = str(j.session_id);
-        if (j.meta) applyLiveMeta(id, j.meta, j.alive);
+        if (j.meta) applyLiveMeta(runId, j.meta, j.alive);
         if (j.reset) {
           tc.events = [];
           tc.usage = null;
@@ -1327,54 +2026,35 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
           });
         }
         var incoming = Array.isArray(j.events) ? j.events : [];
-        if (incoming.length > 0) {
-          for (var i = 0; i < incoming.length; i++) tc.events.push(incoming[i]);
+        for (var i = 0; i < incoming.length; i++) tc.events.push(incoming[i]);
+        var open = isThreadOpen(cacheKey);
+        if (open) {
+          if (!wasLoaded || tc.found !== prevFound || j.reset || !$('chatList')) rebuildChat(!!isLivePoll);
+          else if (tc.found && (incoming.length > 0 || j.usage)) appendChatEvents(isLivePoll, false);
+          else updateChatMore();
         }
-        if (state.selected === id && state.detailTab === 'trace') {
-          if (!tc.found || !prevFound || j.reset || !$('traceList')) {
-            renderTraceContainer(x);
-          } else if (incoming.length > 0 || j.usage) {
-            appendTraceToDom(x, tc, isLivePoll);
-          } else {
-            updateTraceMoreBtn(tc);
-          }
-        }
-        if (tc.found && tc.hasMore && maxChain > 1 && state.selected === id) {
-          return fetchTraceChunk(id, maxChain - 1, isLivePoll).then(function () {
-            if (wasActive && !tc.active) handleRunFinished(id);
+        if (tc.found && tc.hasMore && maxChain > 1 && open) {
+          return fetchTraceChunk(cacheKey, runId, maxChain - 1, isLivePoll).then(function () {
+            if (wasActive && !tc.active) handleRunFinished(runId);
           });
         }
         if (wasActive && !tc.active) {
-          handleRunFinished(id);
+          handleRunFinished(runId);
         } else if (tc.active && tc.alive === false) {
-          applyLiveMeta(id, j.meta, false);
+          applyLiveMeta(runId, j.meta, false);
           stopLivePoll();
         }
       })
       .catch(function (e) {
-        tc.inFlight = false;
+        tc.inFlight = null;
         tc.loaded = true;
         if (!isLivePoll) {
           tc.error = String(e.message || e);
-          if (state.selected === id && state.detailTab === 'trace') {
-            var cur = findRow(id);
-            if (cur) renderTraceContainer(cur);
-          }
+          if (isThreadOpen(cacheKey)) rebuildChat(false);
         }
       });
-  }
-
-  function pollActiveTrace(id) {
-    var tc = state.traceCache[id];
-    var needFallbackLog = tc && !tc.found && (tc.reason === 'pending_session' || tc.reason === 'not_found' || tc.reason === 'disabled');
-    var p = fetchTraceChunk(id, 2, true);
-    if (needFallbackLog) {
-      p = p.then(function () {
-        var curTc = state.traceCache[id];
-        if (curTc && !curTc.found && curTc.active) return fetchRunDetail(id, true);
-      });
-    }
-    return p.then(function () { scheduleLivePoll(); });
+    tc.inFlight = p;
+    return p;
   }
 
   function computeTurns(events) {
@@ -1406,22 +2086,45 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
     return turns;
   }
 
-  function pickTurnIndex(x, turns) {
-    if (turns.length <= 1) return 0;
-    if (x.ts === null) return turns.length - 1;
-    var finTs = Date.parse(str(x.r.finished_at));
-    var hasFin = !isNaN(finTs);
-    var best = -1, bestDiff = Infinity;
-    for (var i = 0; i < turns.length; i++) {
-      var tt = turns[i].ts;
-      if (tt === null) continue;
-      if (tt >= x.ts - 15000 && (!hasFin || tt <= finTs + 15000)) {
-        return i;
+  // Match rollout turns to wrapper runs by start time: each resume run appends one turn to the session rollout.
+  function mapTurnsToRuns(turns, runs) {
+    var out = [], pending = [], i;
+    for (i = 0; i < turns.length; i++) out.push(null);
+    runs.forEach(function (x) {
+      if (x.ts !== null) {
+        var fin = x.isActive ? NaN : Date.parse(str(x.r.finished_at));
+        for (var k = 0; k < turns.length; k++) {
+          var tt = turns[k].ts;
+          if (out[k] || tt === null) continue;
+          if (tt >= x.ts - 15000 && (isNaN(fin) || tt <= fin + 15000)) { out[k] = x; return; }
+        }
       }
-      var diff = Math.abs(tt - x.ts);
-      if (diff < bestDiff) { bestDiff = diff; best = i; }
+      // A running run whose turn has not started yet must not grab an older turn.
+      if (!x.isActive) pending.push(x);
+    });
+    // Clock-skew fallback: hand leftover completed runs to leftover turns in order.
+    var pi = 0;
+    for (i = 0; i < turns.length && pi < pending.length; i++) {
+      if (!out[i]) out[i] = pending[pi++];
     }
-    return best >= 0 ? best : (turns.length - 1);
+    return out;
+  }
+
+  // Older rollouts carry no message phase: promote the last phase-less assistant message of a finished turn.
+  function promotedAnswers(events, turns, th) {
+    var out = Object.create(null);
+    for (var ti = 0; ti < turns.length; ti++) {
+      if (ti === turns.length - 1 && th.latest.isActive) continue;
+      var end = ti + 1 < turns.length ? turns[ti + 1].start : events.length, hasFinal = false, last = -1;
+      for (var i = turns[ti].start; i < end; i++) {
+        var ev = events[i];
+        if (ev.k !== 'msg' || ev.role === 'user') continue;
+        if (ev.phase === 'final_answer') { hasFinal = true; break; }
+        if (!ev.phase) last = i;
+      }
+      if (!hasFinal && last >= 0) out[last] = true;
+    }
+    return out;
   }
 
   function summarizeToolInput(name, input) {
@@ -1597,211 +2300,406 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
     return null;
   }
 
-  function updateTraceMoreBtn(tc) {
-    var btn = $('traceMoreBtn');
-    if (btn) btn.style.display = tc.hasMore ? '' : 'none';
+  // ---------------------------------------------------------------------------
+  // Chat view: one Codex session rendered as Codex-style turns
+  // ---------------------------------------------------------------------------
+  function renderChatView() {
+    var box = $('mainScroll'), th = curThread();
+    if (!th) {
+      box.innerHTML = '<div class="chat"><div class="state">' + esc(t('thread_gone')) + '</div></div>';
+      $('chatFoot').innerHTML = '';
+      return;
+    }
+    box.innerHTML = '<div class="chat"><div class="chat-list" id="chatList"></div><div class="chat-more" id="chatMoreWrap"></div>' +
+      '<button class="trace-new chat-newbtn" id="chatNewBtn" style="display:none"></button></div>';
+    var nb = $('chatNewBtn');
+    nb.textContent = t('tr_new_steps');
+    nb.addEventListener('click', function () {
+      var sc = $('mainScroll');
+      sc.scrollTop = sc.scrollHeight;
+      nb.style.display = 'none';
+    });
+    box.scrollTop = 0;
+    rebuildChat(false);
   }
 
-  function updateTraceStats(tc, turns) {
-    var st = $('traceStats');
-    if (st) st.textContent = t('tr_steps', { c: tc.toolCount, m: tc.msgCount });
-    var us = $('traceUsage');
-    if (us) us.innerHTML = renderUsageHtml(tc.usage);
-    var seg = $('traceTurnSeg');
-    if (seg) {
-      if (turns.length > 1) {
-        seg.style.display = '';
-        var allBtn = seg.querySelector('[data-all="1"]');
-        if (allBtn) allBtn.textContent = t('tr_all_turns', { n: turns.length });
-      } else {
-        seg.style.display = 'none';
-      }
-    }
-    updateTraceMoreBtn(tc);
+  function traceReasonText(tc) {
+    if (!tc) return '';
+    if (tc.reason === 'disabled') return t('tr_disabled');
+    if (tc.reason === 'pending_session') return t('tr_pending');
+    if (tc.reason === 'no_session') return t('tr_no_session');
+    if (tc.reason === 'read_err' || tc.reason === 'read_error') return t('tr_read_err');
+    return t('tr_not_found', { sid: tc.sessionId || '-' });
   }
 
-  function appendTraceToDom(x, tc, isLivePoll) {
-    var listEl = $('traceList');
-    if (!listEl) return;
-    var turns = computeTurns(tc.events);
-    var targetTurn = pickTurnIndex(x, turns);
-    // If multi-turn slice boundaries changed cleanly on initial chunk, rebuild once.
-    if (!tc.allTurns && tc.domTurnCount > 1 && turns.length !== tc.domTurnCount && tc.domTargetTurn !== targetTurn) {
-      renderTraceContainer(x);
-      return;
+  // Full rebuild of the chat list from cached data (open, finish, language switch, found/not-found flips).
+  function rebuildChat(keepScroll) {
+    var list = $('chatList'), th = curThread();
+    if (!list || !th) return;
+    var sc = $('mainScroll'), atBottom = nearBottom(sc), prevTop = sc.scrollTop;
+    var tc = state.traceCache[th.cacheKey];
+    list.innerHTML = '';
+    list.classList.remove('single');
+    if (th.latest.isActive) {
+      list.insertAdjacentHTML('beforeend', '<div class="stale-warn" id="staleWarn" style="' + (th.latest.alive === false ? '' : 'display:none') + '">' + esc(t('live_stale_warn')) + '</div>');
     }
-    var drBody = $('drBody');
-    var atBottom = drBody ? (drBody.scrollHeight - drBody.scrollTop - drBody.clientHeight) < 72 : false;
-    var frag = document.createDocumentFragment();
-    var addedVisible = 0;
-    var rangeEnd = tc.events.length;
-    var startIdx = tc.renderedCount;
-    var turnOf = function (idx) {
-      for (var ti = turns.length - 1; ti >= 0; ti--) {
-        if (idx >= turns[ti].start) return ti;
-      }
-      return 0;
-    };
-    for (var i = startIdx; i < rangeEnd; i++) {
-      var ti = turnOf(i);
-      if (!tc.allTurns && turns.length > 1 && ti !== targetTurn) continue;
-      var node = buildEventNode(tc.events[i], tc, x.isActive, ti, turns[ti]);
-      if (node) { frag.appendChild(node); addedVisible++; }
-    }
-    tc.renderedCount = rangeEnd;
-    tc.domTurnCount = turns.length;
-    tc.domTargetTurn = targetTurn;
-    if (addedVisible > 0) {
-      var emptyEl = $('traceEmpty');
-      if (emptyEl) emptyEl.remove();
-      listEl.appendChild(frag);
-    }
-    updateTraceStats(tc, turns);
-    if (addedVisible > 0 && isLivePoll && drBody) {
-      if (atBottom) {
-        drBody.scrollTop = drBody.scrollHeight;
-      } else {
-        var nb = $('traceNewBtn');
-        if (nb) nb.style.display = '';
-      }
-    }
-  }
-
-  function renderTraceContainer(x) {
-    var box = $('drContent');
-    if (!box) return;
-    if (state.mode === 'file') {
-      box.innerHTML = '<div class="notice">' + esc(t('tr_offline')) + '</div>';
-      return;
-    }
-    var tc = ensureTraceState(x.id, x.isActive);
-    if (!tc.loaded) {
-      box.innerHTML = '<div class="notice">' + esc(t('loading')) + '</div>';
-      return;
-    }
-    if (tc.error) {
-      box.innerHTML = '<div class="err">' + esc(tc.error) + '</div>';
-      return;
-    }
-    if (!tc.found) {
-      var msg = tc.reason === 'disabled' ? t('tr_disabled')
-        : (tc.reason === 'pending_session' ? t('tr_pending')
-          : (tc.reason === 'no_session' ? t('tr_no_session')
-            : (tc.reason === 'read_err' || tc.reason === 'read_error' ? t('tr_read_err')
-              : t('tr_not_found', { sid: tc.sessionId || '-' }))));
-      box.innerHTML = '<div class="notice">' + esc(msg) + '</div>' +
-        '<div id="traceFallbackBox" style="display:none;margin-top:10px">' +
-        '<div class="notice" style="margin-bottom:6px">' + esc(t('tr_fallback_log')) + '</div>' +
-        '<pre class="raw" id="traceFallbackPre"></pre></div>';
-      patchTraceFallbackLog(x.id);
-      return;
-    }
-    // Reset incremental DOM trackers for a clean build (open drawer / switch tab / switch turn mode).
-    tc.renderedCount = 0;
-    tc.toolNodes = Object.create(null);
-    tc.pendingByName = Object.create(null);
-    tc.lastEncEl = null;
-    tc.lastEncCount = 0;
-    tc.toolCount = 0;
-    tc.msgCount = 0;
-    var turns = computeTurns(tc.events);
-    box.innerHTML = '<div class="trace-bar">' +
-      '<span id="traceStats"></span>' +
-      '<span id="traceUsage"></span>' +
-      '<button class="trace-new" id="traceNewBtn" style="display:none">' + esc(t('tr_new_steps')) + '</button>' +
-      '<div class="seg" id="traceTurnSeg" style="' + (turns.length > 1 ? '' : 'display:none') + '">' +
-        '<button data-all="0" class="' + (!tc.allTurns ? 'on' : '') + '">' + esc(t('tr_this_run')) + '</button>' +
-        '<button data-all="1" class="' + (tc.allTurns ? 'on' : '') + '">' + esc(t('tr_all_turns', { n: turns.length })) + '</button>' +
-      '</div></div>' +
-      '<div class="trace-list" id="traceList"></div>' +
-      '<p style="margin:10px 0 0;text-align:center"><button class="hbtn" id="traceMoreBtn" style="display:none">' + esc(t('tr_load_more')) + '</button></p>';
-    appendTraceToDom(x, tc, false);
-    if ($('traceList') && $('traceList').children.length === 0) {
-      var empty = document.createElement('div');
-      empty.id = 'traceEmpty';
-      empty.className = 'notice';
-      empty.textContent = t('tr_empty');
-      $('traceList').appendChild(empty);
-    }
-    var seg = $('traceTurnSeg');
-    if (seg) {
-      Array.prototype.forEach.call(seg.querySelectorAll('button'), function (b) {
-        b.addEventListener('click', function () {
-          tc.allTurns = b.getAttribute('data-all') === '1';
-          renderTraceContainer(x);
-        });
-      });
-    }
-    var nb = $('traceNewBtn');
-    if (nb) {
-      nb.addEventListener('click', function () {
-        var drBody = $('drBody');
-        if (drBody) drBody.scrollTop = drBody.scrollHeight;
-        nb.style.display = 'none';
-      });
-    }
-    var mb = $('traceMoreBtn');
-    if (mb) {
-      mb.addEventListener('click', function () { fetchTraceChunk(x.id, 4, false); });
-    }
-  }
-
-  function openDetail(id) {
-    var x = findRow(id);
-    if (!x) return;
-    stopLivePoll();
-    state.selected = id;
-    if (x.isActive) {
-      if (!state.selectedWasActive) state.detailTab = 'trace';
-      state.selectedWasActive = true;
-      state.liveFollow = true;
+    if (state.mode === 'server' && (!tc || !tc.loaded)) {
+      list.insertAdjacentHTML('beforeend', '<div class="chat-note">' + esc(t('loading')) + '</div>');
+    } else if (tc && tc.error) {
+      list.insertAdjacentHTML('beforeend', '<div class="err">' + esc(tc.error) + '</div>');
+    } else if (state.mode === 'server' && tc && tc.found) {
+      resetChatDom(tc);
+      appendChatEvents(false, true);
     } else {
-      if (state.selectedWasActive) state.detailTab = state.lastCompletedTab || 'output';
-      state.selectedWasActive = false;
+      renderFallbackChat(th, tc);
     }
-    if (location.hash !== '#run=' + encodeURIComponent(id)) history.replaceState(null, '', '#run=' + encodeURIComponent(id));
-    $('drawer').classList.add('open'); $('drawer').setAttribute('aria-hidden', 'false'); $('scrim').classList.add('open');
-    highlightSelected();
-    renderDetail(x);
-    if (state.mode === 'server') {
-      if (!state.detailCache[id] || x.isActive) {
-        fetchRunDetail(id, false);
+    updateChatMore();
+    renderChatFoot(th);
+    if (keepScroll) {
+      sc.scrollTop = atBottom ? sc.scrollHeight : prevTop;
+    } else if (!scrollToFocus()) {
+      var turns = tc && tc.found ? (tc.turnCount || 0) : th.runs.length;
+      sc.scrollTop = (th.latest.isActive || turns > 1) ? sc.scrollHeight : 0;
+    }
+  }
+
+  function scrollToFocus() {
+    if (!state.focusRun) return false;
+    var el = document.querySelector('#chatList [data-run-id="' + attrEsc(state.focusRun) + '"]');
+    if (!el) return false;
+    state.focusRun = '';
+    el.scrollIntoView({ block: 'start' });
+    return true;
+  }
+
+  function ensureTurnEl(tc, list, ti, live) {
+    var te = tc.turnEls[ti];
+    if (te) return te;
+    tc.turnCount = (tc.turnCount || 0) + 1;
+    var sec = document.createElement('section');
+    sec.className = 'ch-turn';
+    sec.innerHTML = '<div class="ch-sep"><span class="ch-sep-in"></span></div><div class="ch-user"></div>' +
+      '<details class="ch-proc" hidden><summary></summary><div class="ch-proc-body"></div></details>' +
+      '<div class="ch-answer md"></div><div class="ch-notes"></div>';
+    te = {
+      ti: ti, num: tc.turnCount, el: sec, sep: sec.children[0], user: sec.children[1], proc: sec.children[2],
+      answer: sec.children[3], notes: sec.children[4], tools: 0, notesCount: 0, hasSteps: false, wasLive: live
+    };
+    te.procSum = te.proc.querySelector('summary');
+    te.procBody = te.proc.querySelector('.ch-proc-body');
+    if (live) te.proc.open = true;
+    tc.turnEls[ti] = te;
+    list.appendChild(sec);
+    return te;
+  }
+
+  function userBubble(text, trunc) {
+    var frag = document.createDocumentFragment();
+    var b = document.createElement('div');
+    b.className = 'ch-bubble';
+    b.textContent = str(text);
+    frag.appendChild(b);
+    if (str(text).split('\n').length > 12 || str(text).length > 1200) {
+      b.classList.add('clamp');
+      var btn = document.createElement('button');
+      btn.className = 'ch-expand';
+      btn.textContent = t('prompt_expand');
+      btn.addEventListener('click', function () {
+        var clamped = b.classList.toggle('clamp');
+        btn.textContent = t(clamped ? 'prompt_expand' : 'prompt_collapse');
+      });
+      frag.appendChild(btn);
+    }
+    if (trunc) {
+      var tr = document.createElement('div');
+      tr.className = 'trunc';
+      tr.textContent = t('truncated', { n: '16k' });
+      frag.appendChild(tr);
+    }
+    return frag;
+  }
+
+  function runSepHtml(num, run, turn) {
+    var h = esc(t('tr_turn_label', { n: num }));
+    if (run) {
+      if (run.r.mode === 'resume') h += ' <span class="tag">resume</span>';
+      h += ' ' + pill(run.status);
+      h += run.isActive
+        ? ' <span class="mono" data-live-ts="' + (run.ts || 0) + '">' + esc(fmtElapsed(run.ts)) + '</span>'
+        : ' <span>' + esc(fmtDur(run.dur)) + '</span>';
+      if (!run.isActive && run.tok !== null) h += ' <span>' + esc(t('tok_short', { n: fmtCompact(run.delta) })) + '</span>';
+    } else {
+      h += ' <span class="tag">' + esc(t('external_turn')) + '</span>';
+    }
+    var model = turn && turn.model ? turn.model + (turn.effort ? ' ' + turn.effort : '') : (run ? (run.model || '') + (run.effort ? ' ' + run.effort : '') : '');
+    if (model.trim()) h += ' <span>' + esc(model.trim()) + '</span>';
+    var ts = turn && turn.ts !== null ? turn.ts : (run ? run.ts : null);
+    if (ts !== null && ts !== undefined) h += ' <span class="mono">' + esc(fmtTime(ts)) + '</span>';
+    return h;
+  }
+
+  // Incrementally route new rollout events into per-turn containers:
+  // user prompt -> bubble, reasoning / updates / tools -> collapsible process group, final answer -> Markdown.
+  function appendChatEvents(isLivePoll, fromRebuild) {
+    var list = $('chatList'), th = curThread();
+    if (!list || !th) return;
+    var tc = state.traceCache[th.cacheKey];
+    if (!tc || !tc.found) return;
+    var sc = $('mainScroll'), atBottom = nearBottom(sc);
+    var turns = computeTurns(tc.events), runs = mapTurnsToRuns(turns, th.runs);
+    var promote = promotedAnswers(tc.events, turns, th);
+    var added = 0, ti = 0, lastTi = -1, te;
+    for (var i = tc.renderedCount; i < tc.events.length; i++) {
+      while (ti + 1 < turns.length && turns[ti + 1].start <= i) ti++;
+      if (ti !== lastTi) { tc.lastEncEl = null; tc.lastEncCount = 0; lastTi = ti; }
+      var ev = tc.events[i], run = runs[ti] || null;
+      var live = run ? (run.isActive && run.alive !== false) : (ti === turns.length - 1 && th.latest.isActive);
+      if (ev.k === 'turn_end') { if (ev.dur_ms) tc.turnDur[ti] = Number(ev.dur_ms) || 0; continue; }
+      if (ev.k === 'turn_start' || ev.k === 'turn_ctx') continue;
+      if (ev.k === 'msg' && ev.role === 'user') {
+        te = ensureTurnEl(tc, list, ti, live);
+        tc.lastEncEl = null; tc.lastEncCount = 0;
+        te.user.appendChild(userBubble(ev.text, ev.trunc));
+        added++;
+        continue;
       }
-      if (state.detailTab === 'trace') {
-        var tc = state.traceCache[id];
-        if (!tc || !tc.loaded || x.isActive) {
-          fetchTraceChunk(id, 4, false).then(function () { scheduleLivePoll(); });
-        } else {
-          scheduleLivePoll();
+      if (ev.k === 'msg' && (ev.phase === 'final_answer' || promote[i])) {
+        te = ensureTurnEl(tc, list, ti, live);
+        tc.lastEncEl = null; tc.lastEncCount = 0;
+        te.answer.insertAdjacentHTML('beforeend', '<div>' + renderMarkdown(ev.text) + '</div>' +
+          (ev.trunc ? '<div class="trunc">' + esc(t('truncated', { n: '16k' })) + '</div>' : ''));
+        added++;
+        continue;
+      }
+      var node = buildEventNode(ev, tc, live, ti, turns[ti]);
+      if (!node) { if (ev.k === 'tool_out') added++; continue; }
+      te = ensureTurnEl(tc, list, ti, live);
+      if (ev.k === 'turn_abort') { te.notes.appendChild(node); added++; continue; }
+      if (ev.k === 'tool_call') te.tools++;
+      else if (ev.k === 'msg') te.notesCount++;
+      te.procBody.appendChild(node);
+      te.hasSteps = true;
+      added++;
+    }
+    tc.renderedCount = tc.events.length;
+    for (var k = 0; k < turns.length; k++) {
+      if (tc.turnEls[k]) updateTurnChrome(tc, tc.turnEls[k], k, turns[k], runs[k] || null, th, turns.length);
+    }
+    list.classList.toggle('single', (tc.turnCount || 0) <= 1);
+    var empty = $('chatEmpty');
+    if (tc.turnCount) { if (empty) empty.remove(); }
+    else if (!empty) list.insertAdjacentHTML('beforeend', '<div class="chat-note" id="chatEmpty">' + esc(t('tr_empty')) + '</div>');
+    if (fromRebuild) return;
+    updateChatMore();
+    renderChatFoot(th);
+    if (added > 0 && isLivePoll) {
+      if (atBottom) sc.scrollTop = sc.scrollHeight;
+      else { var nb = $('chatNewBtn'); if (nb) nb.style.display = ''; }
+    }
+    scrollToFocus();
+  }
+
+  function updateTurnChrome(tc, te, ti, turn, run, th, nTurns) {
+    var live = run ? (run.isActive && run.alive !== false) : (ti === nTurns - 1 && th.latest.isActive);
+    te.sep.firstChild.innerHTML = runSepHtml(te.num, run, turn);
+    if (run) {
+      te.el.setAttribute('data-run-id', run.id);
+      te.sep.setAttribute('data-sel-run', run.id);
+    } else {
+      te.el.removeAttribute('data-run-id');
+      te.sep.removeAttribute('data-sel-run');
+    }
+    te.proc.hidden = !live && !te.hasSteps;
+    if (live && !te.wasLive) te.proc.open = true;
+    te.wasLive = live;
+    var bits = [];
+    if (te.tools) bits.push(t('steps_tools', { n: te.tools }));
+    if (te.notesCount) bits.push(t('steps_notes', { n: te.notesCount }));
+    var head = '<span class="chev">' + icon('chevR') + '</span>';
+    if (live) {
+      var since = (run && run.ts) || (turn && turn.ts) || 0;
+      head += '<span class="spin">' + icon('refresh') + '</span><span>' + esc(t('processing')) +
+        ' <span class="mono" data-live-ts="' + since + '">' + esc(fmtElapsed(since || null)) + '</span></span>';
+    } else {
+      var d = run && !run.isActive ? run.dur : (tc.turnDur[ti] || 0);
+      head += '<span>' + esc(d ? t('processed', { d: fmtDur(d) }) : t('processed_plain')) + '</span>';
+    }
+    if (bits.length) head += '<span>· ' + esc(bits.join(' · ')) + '</span>';
+    if (live) head += '<span class="paused-note">· ' + esc(t('auto_paused')) + '</span>';
+    te.procSum.innerHTML = head;
+  }
+
+  // No readable rollout (no session id, --no-sessions, not found, offline file): replay saved snapshots per run.
+  function renderFallbackChat(th, tc) {
+    var list = $('chatList');
+    var note = state.mode === 'file' ? t('tr_offline')
+      : traceReasonText(tc) + (tc && tc.reason === 'pending_session' ? '' : ' ' + t('fb_note'));
+    list.insertAdjacentHTML('beforeend', '<div class="chat-note">' + esc(note) + '</div>');
+    th.runs.forEach(function (x, i) {
+      var sec = document.createElement('section');
+      sec.className = 'ch-turn';
+      sec.setAttribute('data-run-id', x.id);
+      sec.setAttribute('data-fb-run', x.id);
+      list.appendChild(sec);
+      fillFallbackTurn(sec, x, i + 1);
+      if (state.mode === 'server' && !state.detailCache[x.id]) fetchRunDetail(x.id, false);
+    });
+    list.classList.toggle('single', th.runs.length <= 1);
+  }
+
+  function fillFallbackTurn(sec, x, num) {
+    var d = state.detailCache[x.id];
+    var prompt = d && d.prompt && d.prompt.text ? d.prompt.text : str(x.r.prompt_preview);
+    sec.innerHTML = '<div class="ch-sep" data-sel-run="' + esc(x.id) + '"><span class="ch-sep-in">' + runSepHtml(num, x, null) + '</span></div>' +
+      '<div class="ch-user"></div><div class="ch-fb"></div><div class="ch-answer md"></div>';
+    if (prompt) sec.children[1].appendChild(userBubble(prompt, d && d.prompt && d.prompt.truncated));
+    var fb = sec.children[2], ans = sec.children[3];
+    if (x.isActive) {
+      var log = d && d.log && typeof d.log.text === 'string' ? d.log.text : '';
+      fb.innerHTML = '<details class="ch-proc" open><summary><span class="chev">' + icon('chevR') + '</span><span class="spin">' + icon('refresh') + '</span><span>' +
+        esc(t('processing')) + ' <span class="mono" data-live-ts="' + (x.ts || 0) + '">' + esc(fmtElapsed(x.ts)) + '</span></span><span class="paused-note">· ' + esc(t('auto_paused')) + '</span></summary>' +
+        (log ? '<div class="ch-proc-body"><div class="notice">' + esc(t('tr_fallback_log')) + '</div><pre class="raw" data-fb-log="1">' + esc(log) + '</pre></div>' : '') +
+        '</details>';
+    } else if (state.mode === 'file') {
+      ans.innerHTML = '';
+    } else if (!d) {
+      ans.innerHTML = '<div class="notice">' + esc(t('loading')) + '</div>';
+    } else if (d.error) {
+      ans.innerHTML = '<div class="err">' + esc(d.error) + '</div>';
+    } else if (d.output && d.output.text) {
+      ans.innerHTML = '<div>' + renderMarkdown(d.output.text) + '</div>' +
+        (d.output.truncated ? '<div class="trunc">' + esc(t('truncated', { n: fmtCompact(d.max_bytes || 0) + 'B' })) + '</div>' : '');
+    } else {
+      ans.innerHTML = '<div class="notice">' + esc(t('not_saved')) + '</div>';
+    }
+  }
+
+  function patchRunFallback(id) {
+    var sec = document.querySelector('#chatList [data-fb-run="' + attrEsc(id) + '"]');
+    var th = curThread();
+    if (!sec || !th) return;
+    var x = null, num = 0;
+    th.runs.forEach(function (r, i) { if (r.id === id) { x = r; num = i + 1; } });
+    if (!x) return;
+    if (x.isActive) {
+      // Live log only: keep the bubble and <details> state, follow the tail when already at the bottom.
+      var pre = sec.querySelector('pre[data-fb-log]'), d = state.detailCache[id];
+      var txt = d && d.log && typeof d.log.text === 'string' ? d.log.text : '';
+      if (pre && txt) {
+        if (pre.textContent !== txt) {
+          var sc = $('mainScroll'), atBottom = nearBottom(sc);
+          pre.textContent = txt;
+          if (atBottom) sc.scrollTop = sc.scrollHeight;
         }
+        return;
+      }
+    }
+    fillFallbackTurn(sec, x, num);
+  }
+
+  function updateChatMore() {
+    var wrap = $('chatMoreWrap');
+    if (!wrap) return;
+    var th = curThread(), tc = th && state.traceCache[th.cacheKey];
+    if (tc && tc.found && tc.hasMore) {
+      if (!$('chatMoreBtn')) {
+        wrap.innerHTML = '<button class="hbtn" id="chatMoreBtn">' + esc(t('tr_load_more')) + '</button>';
+        $('chatMoreBtn').addEventListener('click', function () {
+          var cur = curThread();
+          if (cur) fetchTraceChunk(cur.cacheKey, cur.latest.id, 6, false);
+        });
+      }
+    } else {
+      wrap.innerHTML = '';
+    }
+  }
+
+  // Read-only stand-in for Codex's composer: where the session ran and how to continue it.
+  function renderChatFoot(th) {
+    var foot = $('chatFoot');
+    if (!foot || state.route !== 'thread') return;
+    th = th || curThread();
+    if (!th) { foot.innerHTML = ''; return; }
+    var lr = th.latest.r, tc = state.traceCache[th.cacheKey];
+    var wt = lr.worktree === true || lr.worktree === 'true';
+    var chips = '<span class="chip">' + icon('laptop') + esc(t('local_ro')) + '</span>' +
+      '<span class="chip" title="' + esc(th.repoRoot) + '">' + icon('folder') + esc(th.repo) + (th.branch ? ' <span class="muted">@' + esc(th.branch) + '</span>' : '') + '</span>';
+    var sid = th.sid || th.latest.sid;
+    var ph = esc(t('foot_ph')) + (sid ? ' <span class="mono">' + esc(t('foot_resume', { sid: sid })) + '</span>' : '');
+    var row = (str(lr.sandbox) ? '<span>' + esc(str(lr.sandbox)) + (wt ? ' <span class="tag">' + esc(t('worktree')) + '</span>' : '') + '</span>' : '') +
+      (tc && tc.usage ? renderUsageHtml(tc.usage) : '') +
+      '<span class="spacer"></span>' +
+      '<span>' + esc(th.latest.model || '-') + (th.latest.effort ? ' ' + esc(th.latest.effort) : '') + '</span>' +
+      (sid ? '<button class="copy" data-copy="' + esc(sid) + '">' + esc(t('copy_session')) + '</button>' : '');
+    foot.innerHTML = '<div class="foot-in"><div class="foot-chips">' + chips + '</div><div class="foot-box"><div class="foot-ph">' + ph +
+      '</div><div class="foot-row">' + row + '</div></div></div>';
+  }
+
+  // ---------------------------------------------------------------------------
+  // Navigation
+  // ---------------------------------------------------------------------------
+  function openThread(key, focusRun) {
+    var th = state.threadMap[key];
+    if (!th) return;
+    stopLivePoll();
+    state.route = 'thread';
+    state.threadKey = key;
+    state.threadAnchor = th.runs[0].id;
+    state.focusRun = focusRun || '';
+    state.liveRunId = th.latest.isActive ? th.latest.id : '';
+    var focusOk = !!focusRun && th.runs.some(function (x) { return x.id === focusRun; });
+    state.selected = focusOk ? focusRun : th.latest.id;
+    var sel = findRow(state.selected);
+    if (sel && sel.isActive && state.detailTab === 'output') state.detailTab = 'prompt';
+    setHash('#thread=' + encodeURIComponent(key));
+    document.body.classList.remove('sb-open');
+    renderSidebar();
+    renderTopbar();
+    $('chatFoot').style.display = '';
+    renderChatView();
+    syncInspectorVisibility();
+    if (state.inspectorOpen) renderInspector();
+    if (state.mode === 'server') {
+      var tc = state.traceCache[th.cacheKey];
+      if (!tc || !tc.loaded || tc.error || th.latest.isActive || (tc.runId && tc.runId !== th.latest.id)) {
+        if (tc && tc.error) { tc.error = ''; tc.loaded = false; }
+        fetchTraceChunk(th.cacheKey, th.latest.id, 6, false).then(function () { scheduleLivePoll(); });
       } else {
         scheduleLivePoll();
       }
+      if (state.inspectorOpen && (!state.detailCache[state.selected] || (sel && sel.isActive))) fetchRunDetail(state.selected, false);
     }
+    var row = document.querySelector('#sbList .sb-row.sel');
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
   }
 
-  function closeDetail() {
+  function openRun(id) {
+    var key = state.runThread[id];
+    if (key) openThread(key, id);
+  }
+
+  function openOverview() {
     stopLivePoll();
-    state.selected = null;
-    state.selectedWasActive = false;
-    $('drawer').classList.remove('open'); $('drawer').setAttribute('aria-hidden', 'true'); $('scrim').classList.remove('open');
-    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
-    highlightSelected();
+    state.route = 'overview';
+    state.threadKey = '';
+    state.threadAnchor = '';
+    state.liveRunId = '';
+    state.focusRun = '';
+    setHash('');
+    document.body.classList.remove('sb-open');
+    $('mainScroll').innerHTML = '';
+    renderAll();
   }
 
-  function stepDetail(dir) {
-    if (!state.selected) return;
-    var ids = state.activeRuns.map(function (x) { return x.id; }).concat(state.view.map(function (x) { return x.id; }));
-    var i = ids.indexOf(state.selected);
-    if (i < 0) return;
-    var j = i + dir;
-    if (j >= 0 && j < ids.length) {
-      var viewIdx = j - state.activeRuns.length;
-      if (viewIdx >= state.shown) { state.shown = viewIdx + 1; render(); }
-      openDetail(ids[j]);
-      var selEl = document.querySelector('tbody tr.sel, .live-item.sel');
-      if (selEl) selEl.scrollIntoView({ block: 'nearest' });
-    }
+  function stepThread(dir) {
+    var list = sidebarThreads();
+    if (!list.length) return;
+    var i = -1;
+    for (var k = 0; k < list.length; k++) { if (state.route === 'thread' && list[k].key === state.threadKey) { i = k; break; } }
+    var j = i < 0 ? (dir > 0 ? 0 : list.length - 1) : i + dir;
+    if (j < 0 || j >= list.length) return;
+    if (j >= state.sb.recentShown) state.sb.recentShown = j + 1;
+    openThread(list[j].key);
   }
 
   function metaRow(label, valueHtml, key) {
@@ -1810,15 +2708,83 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
   function withCopy(text) { return text ? '<span class="mono">' + esc(text) + '</span> <button class="copy" data-copy="' + esc(text) + '">' + esc(t('copy')) + '</button>' : ''; }
   function reqNote(eff, req) { return esc(eff || '-') + (req && req !== eff ? ' <span class="muted">(' + esc(t('req')) + ': ' + esc(req) + ')</span>' : ''); }
 
-  function renderDetail(x) {
-    var r = x.r;
-    $('drStatus').innerHTML = pill(x.status);
-    $('drTitle').textContent = x.id;
-    var h = '';
-    if (x.isActive) {
-      h += '<div class="stale-warn" id="staleWarn" style="' + (x.alive === false ? '' : 'display:none') + '">' + esc(t('live_stale_warn')) + '</div>';
+  // ---------------------------------------------------------------------------
+  // Inspector (right panel): runs of the open session + per-run metadata and snapshots
+  // ---------------------------------------------------------------------------
+  function syncInspectorVisibility() {
+    var on = state.inspectorOpen && state.route === 'thread';
+    document.body.classList.toggle('ins-open', on);
+    $('inspector').setAttribute('aria-hidden', on ? 'false' : 'true');
+    $('infoBtn').classList.toggle('on', on);
+  }
+
+  function setInspector(open) {
+    state.inspectorOpen = !!open;
+    if (!isNarrow(1279)) lsSet('inspector', state.inspectorOpen ? '1' : '0');
+    syncInspectorVisibility();
+    if (state.inspectorOpen) renderInspector();
+  }
+
+  function toggleInspector(force) {
+    setInspector(force === undefined ? !state.inspectorOpen : force);
+    if (state.inspectorOpen && state.mode === 'server' && state.selected) {
+      var x = findRow(state.selected);
+      if (!state.detailCache[state.selected] || (x && x.isActive)) fetchRunDetail(state.selected, false);
     }
-    h += '<dl class="meta">';
+  }
+
+  function selectRun(id) {
+    var x = findRow(id);
+    if (!x) return;
+    state.selected = id;
+    if (x.isActive && state.detailTab === 'output') state.detailTab = 'prompt';
+    if (!state.inspectorOpen) setInspector(true);
+    else { renderInspectorRuns(curThread()); renderInspectorBody(); }
+    if (state.mode === 'server' && (!state.detailCache[id] || x.isActive)) fetchRunDetail(id, false);
+  }
+
+  function renderInspector() {
+    var th = curThread();
+    if (!th) return;
+    if (!state.selected || state.runThread[state.selected] !== th.key) state.selected = th.latest.id;
+    $('insBody').innerHTML = '<div id="insRuns"></div><div id="insDetail"></div>';
+    renderInspectorRuns(th);
+    renderInspectorBody();
+  }
+
+  function renderInspectorRuns(th) {
+    var box = $('insRuns');
+    if (!th) return;
+    if (!box) { renderInspector(); return; }
+    var h = '<div class="ins-sub">' + esc(t('thread_runs', { n: th.runs.length })) + '</div><div class="ins-runs">';
+    th.runs.slice().reverse().forEach(function (x) {
+      h += '<div class="ins-run' + (x.id === state.selected ? ' sel' : '') + '" data-ins-run="' + esc(x.id) + '" title="' + esc(x.id) + '">' + pill(x.status) +
+        '<span class="ins-run-mid">' + esc(fmtTime(x.ts)) + ' · ' + esc(x.sceneOrMode) + (x.r.mode === 'resume' ? ' · resume' : '') + '</span>' +
+        '<span class="ins-run-num">' + (x.isActive
+          ? '<span data-live-ts="' + (x.ts || 0) + '">' + esc(fmtElapsed(x.ts)) + '</span>'
+          : esc(fmtDur(x.dur)) + (x.tok !== null ? ' · ' + esc(fmtCompact(x.delta)) : '')) + '</span></div>';
+    });
+    box.innerHTML = h + '</div>';
+  }
+
+  function cliCmd(args) {
+    var isPs = state.mode === 'file' ? /win/i.test(navigator.userAgent || '') : (state.meta && state.meta.server === 'audit_codex.ps1');
+    var dirArg = '';
+    if (state.mode === 'server' && state.meta && state.meta.audit_dir && !/[\\/]\.codex-worker[\\/]?$/i.test(state.meta.audit_dir)) {
+      var dStr = String(state.meta.audit_dir);
+      dirArg = isPs ? " --dir '" + dStr.replace(/'/g, "''") + "'" : " --dir '" + dStr.replace(/'/g, "'\\''") + "'";
+    }
+    return isPs
+      ? 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\\.gemini\\config\\skills\\codex-worker\\scripts\\audit_codex.ps1"' + dirArg + ' ' + args
+      : '~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh' + dirArg + ' ' + args;
+  }
+
+  function renderInspectorBody() {
+    var box = $('insDetail');
+    if (!box) return;
+    var x = findRow(state.selected);
+    if (!x) { box.innerHTML = ''; return; }
+    var r = x.r, h = '<dl class="meta">';
     h += metaRow(t('d_started'), esc(fmtTime(x.ts, true)) + ' <span class="muted mono">' + esc(str(r.started_at)) + '</span>');
     if (x.isActive) {
       h += metaRow(t('d_duration'), '<span class="mono" data-live-ts="' + (x.ts || 0) + '">' + esc(fmtElapsed(x.ts)) + '</span>');
@@ -1852,84 +2818,43 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
     }
     if (r.run_dir) h += metaRow(t('d_rundir'), withCopy(str(r.run_dir)));
     h += '</dl>';
-    if (!x.isActive) {
-      var isPs = state.mode === 'file' ? /win/i.test(navigator.userAgent || '') : (state.meta && state.meta.server === 'audit_codex.ps1');
-      var dirArg = '';
-      if (state.mode === 'server' && state.meta && state.meta.audit_dir && !/[\\/]\.codex-worker[\\/]?$/i.test(state.meta.audit_dir)) {
-        var dStr = String(state.meta.audit_dir);
-        dirArg = isPs ? " --dir '" + dStr.replace(/'/g, "''") + "'" : " --dir '" + dStr.replace(/'/g, "'\\''") + "'";
-      }
-      var cli = isPs
-        ? 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\\.gemini\\config\\skills\\codex-worker\\scripts\\audit_codex.ps1"' + dirArg + ' --show ' + x.id
-        : '~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh' + dirArg + ' --show ' + x.id;
+    var clis = [];
+    if (!x.isActive) clis.push(cliCmd('--show ' + x.id));
+    if (x.sid) clis.push(cliCmd('--session ' + x.sid));
+    clis.forEach(function (cli) {
       h += '<div class="cli"><span class="muted">' + esc(t('cli_hint')) + '</span><code>' + esc(cli) + '</code><button class="copy" data-copy="' + esc(cli) + '">' + esc(t('copy')) + '</button></div>';
-    }
+    });
 
     var tab = state.detailTab;
-    h += '<div class="tabs">' + ['output', 'trace', 'prompt', 'log'].map(function (k) {
+    if (tab !== 'output' && tab !== 'prompt' && tab !== 'log') tab = state.detailTab = 'output';
+    h += '<div class="tabs">' + ['output', 'prompt', 'log'].map(function (k) {
       return '<button data-tab="' + k + '" class="' + (tab === k ? 'on' : '') + '">' + esc(t('t_' + k)) + '</button>';
     }).join('');
     if (tab === 'output' && !x.isActive) {
       h += '<div class="seg" style="margin-left:auto"><button data-raw="0" class="' + (!state.detailRaw ? 'on' : '') + '">' + esc(t('rendered')) + '</button><button data-raw="1" class="' + (state.detailRaw ? 'on' : '') + '">' + esc(t('raw')) + '</button></div>';
-    } else if (x.isActive && (tab === 'trace' || tab === 'log')) {
-      h += '<label class="toggle live-follow"><input type="checkbox" id="liveFollowCb"' + (state.liveFollow ? ' checked' : '') + '> <span>' + esc(t('live_follow')) + '</span></label>';
     }
     h += '</div>';
-    h += '<div class="content" id="drContent">' + (tab === 'trace' ? '' : renderDetailContent(x, tab)) + '</div>';
-    $('drBody').innerHTML = h;
+    h += '<div class="content" id="drContent">' + renderDetailContent(x, tab) + '</div>';
+    box.innerHTML = h;
 
-    Array.prototype.forEach.call($('drBody').querySelectorAll('[data-copy]'), function (b) {
-      b.addEventListener('click', function () { copyText(b.getAttribute('data-copy')); });
-    });
-    Array.prototype.forEach.call($('drBody').querySelectorAll('[data-tab]'), function (b) {
+    Array.prototype.forEach.call(box.querySelectorAll('[data-tab]'), function (b) {
       b.addEventListener('click', function () {
         state.detailTab = b.getAttribute('data-tab');
-        if (!x.isActive) state.lastCompletedTab = state.detailTab;
-        renderDetail(x);
-        if (state.mode === 'server') {
-          if (state.detailTab === 'trace') {
-            var tc = state.traceCache[x.id];
-            if (!tc || !tc.loaded || x.isActive) {
-              fetchTraceChunk(x.id, 4, false).then(function () { scheduleLivePoll(); });
-            } else {
-              scheduleLivePoll();
-            }
-          } else if (state.detailTab === 'log' && x.isActive) {
-            fetchRunDetail(x.id, false).then(function () { scheduleLivePoll(); });
-          } else {
-            stopLivePoll();
-          }
-        }
+        renderInspectorBody();
+        if (state.mode === 'server' && state.detailTab === 'log' && x.isActive) fetchRunDetail(x.id, false);
       });
     });
-    Array.prototype.forEach.call($('drBody').querySelectorAll('[data-raw]'), function (b) {
-      b.addEventListener('click', function () { state.detailRaw = b.getAttribute('data-raw') === '1'; renderDetail(x); });
+    Array.prototype.forEach.call(box.querySelectorAll('[data-raw]'), function (b) {
+      b.addEventListener('click', function () { state.detailRaw = b.getAttribute('data-raw') === '1'; renderInspectorBody(); });
     });
     var jump = $('jumpTraceBtn');
     if (jump) {
       jump.addEventListener('click', function () {
-        state.detailTab = 'trace';
-        if (!x.isActive) state.lastCompletedTab = 'trace';
-        renderDetail(x);
-        if (state.mode === 'server') {
-          var tc = state.traceCache[x.id];
-          if (!tc || !tc.loaded || x.isActive) {
-            fetchTraceChunk(x.id, 4, false).then(function () { scheduleLivePoll(); });
-          } else {
-            scheduleLivePoll();
-          }
-        }
+        if (isNarrow(1279)) setInspector(false);
+        state.focusRun = x.id;
+        if (!scrollToFocus()) { var sc = $('mainScroll'); sc.scrollTop = sc.scrollHeight; state.focusRun = ''; }
       });
     }
-    var lcb = $('liveFollowCb');
-    if (lcb) {
-      lcb.addEventListener('change', function () {
-        state.liveFollow = lcb.checked;
-        if (state.liveFollow) scheduleLivePoll();
-        else stopLivePoll();
-      });
-    }
-    if (tab === 'trace') renderTraceContainer(x);
   }
 
   function renderDetailContent(x, tab) {
@@ -2060,64 +2985,165 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
   // ---------------------------------------------------------------------------
   // Global wiring
   // ---------------------------------------------------------------------------
+  // Returns true when it navigated (and therefore already rendered everything).
   function openFromHash() {
-    var m = location.hash.match(/^#run=(.+)$/);
-    if (m) { var id = decodeURIComponent(m[1]); if (id !== state.selected && findRow(id)) openDetail(id); }
+    var h = location.hash, m;
+    if ((m = h.match(/^#thread=(.+)$/))) {
+      var key = safeDecode(m[1]);
+      if (state.threadMap[key] && !(state.route === 'thread' && state.threadKey === key)) { openThread(key); return true; }
+      return false;
+    }
+    if ((m = h.match(/^#run=(.+)$/))) {
+      var tk = state.runThread[safeDecode(m[1])];
+      if (tk) { openThread(tk, safeDecode(m[1])); return true; }
+      return false;
+    }
+    if (state.route === 'thread' && (!h || h === '#' || h === '#overview')) { openOverview(); return true; }
+    return false;
+  }
+
+  function toggleSidebar() {
+    if (isNarrow(899)) { document.body.classList.toggle('sb-open'); return; }
+    var collapsed = document.body.classList.toggle('sb-collapsed');
+    lsSet('sidebar', collapsed ? '0' : '1');
   }
 
   $('refreshBtn').addEventListener('click', function () {
     state.detailCache = {};
     state.traceCache = {};
-    load(false);
-    if (state.selected && state.mode === 'server') {
-      fetchRunDetail(state.selected, false);
-      if (state.detailTab === 'trace') fetchTraceChunk(state.selected, 4, false).then(function () { scheduleLivePoll(); });
-    }
+    load(false).then(function () {
+      var th = curThread();
+      if (!th || state.mode !== 'server') return;
+      renderChatView();
+      fetchTraceChunk(th.cacheKey, th.latest.id, 6, false).then(function () { scheduleLivePoll(); });
+      if (state.inspectorOpen && state.selected) fetchRunDetail(state.selected, false);
+    });
   });
-  $('drBody').addEventListener('scroll', function () {
-    var nb = $('traceNewBtn');
-    if (!nb || nb.style.display === 'none') return;
-    var el = $('drBody');
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 72) nb.style.display = 'none';
+  $('sbList').addEventListener('click', sidebarClick);
+  $('navOverview').addEventListener('click', function (e) { e.preventDefault(); openOverview(); });
+  $('sbSearchBtn').addEventListener('click', openPalette);
+  $('sbFilterBtn').addEventListener('click', openFilter);
+  $('palQ').addEventListener('input', function () { state.pal.idx = 0; renderPalette(); });
+  $('palQ').addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setPalIdx(state.pal.idx + 1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setPalIdx(state.pal.idx - 1); }
+    else if (e.key === 'Enter') { e.preventDefault(); pickPalette(state.pal.idx); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePalette(); }
+  });
+  $('palBody').addEventListener('click', function (e) {
+    var it = e.target.closest('[data-pal]');
+    if (!it || e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return;
+    e.preventDefault();
+    pickPalette(Number(it.getAttribute('data-pal')));
+  });
+  $('palBody').addEventListener('mousemove', function (e) {
+    var it = e.target.closest('[data-pal]');
+    if (it && Number(it.getAttribute('data-pal')) !== state.pal.idx) setPalIdx(Number(it.getAttribute('data-pal')));
+  });
+  $('palModal').addEventListener('mousedown', function (e) { if (e.target === $('palModal')) closePalette(); });
+  $('fltModal').addEventListener('mousedown', function (e) { if (e.target === $('fltModal')) closeFilter(); });
+  $('fltBody').addEventListener('click', function (e) {
+    var c = e.target.closest('[data-sbf]');
+    if (!c || !state.sb.draft) return;
+    state.sb.draft[c.getAttribute('data-sbf')] = c.getAttribute('data-v');
+    Array.prototype.forEach.call(c.parentNode.children, function (b) { b.classList.toggle('on', b === c); });
+    updateFilterCount();
+  });
+  $('fltBody').addEventListener('change', function (e) {
+    var sel = e.target.closest('[data-sbf-sel]');
+    if (!sel || !state.sb.draft) return;
+    state.sb.draft[sel.getAttribute('data-sbf-sel')] = sel.value;
+    sel.classList.toggle('active', !!sel.value);
+    updateFilterCount();
+  });
+  $('fltReset').addEventListener('click', function () { state.sb.draft = sbFilterFrom({}); renderFilterDialog(); });
+  $('fltCancel').addEventListener('click', closeFilter);
+  $('fltClose').addEventListener('click', closeFilter);
+  $('fltApply').addEventListener('click', applyFilter);
+  $('sbToggle').addEventListener('click', toggleSidebar);
+  $('infoBtn').addEventListener('click', function () { toggleInspector(); });
+  $('insClose').addEventListener('click', function () { toggleInspector(false); });
+  $('scrim').addEventListener('click', function () {
+    document.body.classList.remove('sb-open');
+    if (state.inspectorOpen && isNarrow(1279)) setInspector(false);
+  });
+  $('insBody').addEventListener('click', function (e) {
+    var c = e.target.closest('[data-copy]');
+    if (c) { copyText(c.getAttribute('data-copy')); return; }
+    var r = e.target.closest('[data-ins-run]');
+    if (r) selectRun(r.getAttribute('data-ins-run'));
+  });
+  $('chatFoot').addEventListener('click', function (e) {
+    var c = e.target.closest('[data-copy]');
+    if (c) copyText(c.getAttribute('data-copy'));
+  });
+  $('mainScroll').addEventListener('click', function (e) {
+    var cp = e.target.closest('[data-copy]');
+    if (cp) { copyText(cp.getAttribute('data-copy')); return; }
+    var s = state.route === 'thread' ? e.target.closest('[data-sel-run]') : null;
+    if (s) selectRun(s.getAttribute('data-sel-run'));
+  });
+  $('mainScroll').addEventListener('scroll', function () {
+    var nb = $('chatNewBtn');
+    if (nb && nb.style.display !== 'none' && nearBottom($('mainScroll'))) nb.style.display = 'none';
   });
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) stopLivePoll();
     else scheduleLivePoll();
   });
   $('langBtn').addEventListener('click', function () {
-    state.lang = state.lang === 'zh' ? 'en' : 'zh'; lsSet('lang', state.lang); render();
-    if (state.selected) { var x = findRow(state.selected); if (x) renderDetail(x); }
+    state.lang = state.lang === 'zh' ? 'en' : 'zh'; lsSet('lang', state.lang); renderAll();
   });
   $('themeBtn').addEventListener('click', function () {
-    state.theme = { auto: 'light', light: 'dark', dark: 'auto' }[state.theme] || 'auto'; lsSet('theme', state.theme); render();
+    state.theme = { auto: 'light', light: 'dark', dark: 'auto' }[state.theme] || 'auto'; lsSet('theme', state.theme);
+    applyTheme();
+    if (state.route === 'overview') renderMain();
   });
-  $('autoRefresh').checked = lsGet('auto', '0') === '1';
-  $('autoRefresh').addEventListener('change', function (e) { setAuto(e.target.checked); });
-  $('drClose').addEventListener('click', closeDetail);
-  $('scrim').addEventListener('click', closeDetail);
-  $('drCopyId').addEventListener('click', function () { if (state.selected) copyText(state.selected); });
-  $('drPrev').addEventListener('click', function () { stepDetail(-1); });
-  $('drNext').addEventListener('click', function () { stepDetail(1); });
+  $('autoRefresh').checked = state.auto;
+  $('autoRefresh').addEventListener('change', function (e) {
+    setAuto(e.target.checked, true);
+    if (!e.target.checked || state.mode !== 'server') return;
+    // Catch up right away instead of waiting for the next tick.
+    load(true).then(function () {
+      var th = curThread();
+      if (th && th.latest.isActive && th.latest.alive !== false) pollActiveTrace(th);
+    });
+  });
   document.addEventListener('keydown', function (e) {
     var tag = (e.target && e.target.tagName) || '';
-    if (e.key === 'Escape' && state.selected) { closeDetail(); return; }
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-    if (e.key === 'j' && state.selected) stepDetail(1);
-    if (e.key === 'k' && state.selected) stepDetail(-1);
-    if (e.key === '/') { var q = $('fQ'); if (q) { e.preventDefault(); q.focus(); } }
+    var typing = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); openPalette(); return; }
+    if (e.key === 'Escape') {
+      if (!$('palModal').hidden) { closePalette(); return; }
+      if (!$('fltModal').hidden) { closeFilter(); return; }
+      if (document.body.classList.contains('sb-open')) { document.body.classList.remove('sb-open'); return; }
+      if (state.route === 'thread' && state.inspectorOpen) { toggleInspector(false); return; }
+      if (state.route === 'thread' && !typing) openOverview();
+      return;
+    }
+    if (typing || e.metaKey || e.ctrlKey || e.altKey || !$('palModal').hidden || !$('fltModal').hidden) return;
+    if (e.key === 'j') stepThread(1);
+    if (e.key === 'k') stepThread(-1);
+    if (e.key === '/') { e.preventDefault(); openPalette(); }
   });
-  window.addEventListener('hashchange', openFromHash);
+  window.addEventListener('hashchange', function () { openFromHash(); });
   var resizeT;
-  window.addEventListener('resize', function () { clearTimeout(resizeT); resizeT = setTimeout(function () { drawActivity(state.view); }, 120); });
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeT);
+    resizeT = setTimeout(function () { if (state.route === 'overview') drawActivity(state.view); }, 120);
+  });
   if (window.matchMedia) {
     var mq = window.matchMedia('(prefers-color-scheme: dark)');
-    var onScheme = function () { if (state.theme === 'auto') render(); };
+    var onScheme = function () { if (state.theme === 'auto') { applyTheme(); if (state.route === 'overview') renderMain(); } };
     if (mq.addEventListener) mq.addEventListener('change', onScheme); else if (mq.addListener) mq.addListener(onScheme);
   }
+  // Relative times in the sidebar drift; refresh them once a minute.
+  state.relTimer = setInterval(function () { if (!document.hidden) renderSidebar(); }, 60000);
 
-  render();
-  if (location.protocol === 'file:') { state.mode = 'file'; render(); }
-  else { load(false); setAuto($('autoRefresh').checked); }
+  if (lsGet('sidebar', '1') === '0') document.body.classList.add('sb-collapsed');
+  renderAll();
+  if (location.protocol === 'file:') { state.mode = 'file'; renderAll(); }
+  else { load(false); setAuto(state.auto, false); }
 })();
 </script>
 </body>

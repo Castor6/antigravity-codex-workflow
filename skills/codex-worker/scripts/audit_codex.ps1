@@ -1316,7 +1316,8 @@ if ($script:Action -eq 'serve') {
           }
         }
       }
-      return [ordered]@{ offset = $curOff; size = $size; reset = $reset; unchanged = $false; has_more = ($curOff -lt $size); events = @($events); usage = $latestUsage }
+      # ToArray(), not @($events): PowerShell throws "Argument types do not match" for @() over a List[object] inside a hashtable literal.
+      return [ordered]@{ offset = $curOff; size = $size; reset = $reset; unchanged = $false; has_more = ($curOff -lt $size); events = $events.ToArray(); usage = $latestUsage }
     } finally {
       $fs.Dispose()
     }

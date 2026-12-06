@@ -281,13 +281,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\co
 
 It opens `http://127.0.0.1:47815/` (when the default port range is already in use by a dashboard with the same audit directory and `--no-sessions` setting, it reuses that instance; use `--port <N>` to pin a port, `--no-open` to skip launching the browser, `--no-sessions` to restrict reads strictly to the audit directory and disable session traces) with:
 
-- **Running tasks band**: tracks in-progress `run_codex.sh` / `run_codex.ps1` invocations (`~/.codex-worker/active/`, verified by live PID and excluded from completed KPIs) with a local ticking elapsed timer. Only the single open running task refreshes incrementally (every 2.5s while foregrounded); unopened runs are never read.
-- **KPI cards**: run count, success rate, session-deduplicated tokens, total/average duration, Codex sessions & resumes, Frontier L3 count, and Antigravity vs. manual callers.
-- **Activity chart**: runs per day stacked by status, or deduplicated tokens per day.
-- **Breakdowns by scene / model / repo**: click any bar to filter.
-- **Filterable, sortable run table**: filter by time range, repo, scene, model, status, or caller, plus full-text search over run_id, prompt preview, session, conversation, and branch.
-- **Run detail drawer**: full metadata, a copyable `conversation://` link, rendered `output.md`, `Trace` (slimmed, incrementally-loaded intermediate steps from the run's linked Codex rollout under `$CODEX_HOME/sessions` — reasoning summaries, collapsible tool calls & outputs, commentary updates, per-turn toggle for resumed sessions, and token breakdown; falls back to live `raw.log` while awaiting `session_id`), `prompt.txt`, and the `raw.log` tail for active/failed runs. Use `j`/`k` to step through runs and `Esc` to close.
-- Light/dark themes, English/Chinese UI, and optional 15s auto-refresh.
+- **Codex-style session sidebar**: `run_codex.sh` / `run_codex.ps1` calls are grouped by Codex `session_id`, so a first run and its `resume` follow-ups show up as one session, listed under **Recent** and under per-repo **Projects** (collapsible, with "Show more"). Press `/` or Ctrl/⌘+K to open a search palette that matches title (prompt preview), repo path, branch, model, scene, run_id, session_id, or Antigravity conversation id; space-separated words must all match, and each result shows which field matched. The filter button opens a dialog that narrows the sidebar by status (including running), caller, last activity (24h / 7d / 30d), scene, or model; it applies on **Apply** and is remembered. A session's title is the first run's prompt preview, with any generic leading heading and Markdown markers removed. A running session shows a spinning refresh icon where its relative time would be. Running sessions come from `~/.codex-worker/active/` and are checked against a live PID.
+- **Chat view**: selecting a session replays it turn by turn from its Codex rollout under `$CODEX_HOME/sessions`, slimmed and loaded incrementally.
+  - The prompt appears as a bubble. Reasoning summaries, updates, and tool calls fold into one "Worked for 3m12s · 8 tool call(s)" line, and the final answer renders as Markdown.
+  - The running turn stays expanded and, while **Auto refresh** is on, follows new steps every 2.5s as long as the tab is in the foreground. Only the open session is polled, and nothing else is read.
+  - If no rollout is readable, the view falls back to each run's saved `prompt.txt` / `output.md`, or to the live `raw.log` while it waits for a `session_id`.
+  - A read-only footer shows the repo, sandbox, model, token breakdown, and the `--mode resume --session` id.
+- **Details panel (ⓘ)**: lists the session's runs and, for the selected run:
+  - full metadata and a copyable `conversation://` link
+  - `--show` / `--session` CLI commands
+  - the `output.md`, `prompt.txt`, and `raw.log` snapshots
+
+  Use `j`/`k` to switch sessions. `Esc` closes the panel, and a second `Esc` goes back to the overview. Old `#run=<id>` links open the matching session.
+- **Overview** (shown when no session is selected):
+  - KPI cards: run count, success rate, session-deduplicated tokens, total/average duration, Codex sessions & resumes, Frontier L3 count, and Antigravity vs. manual callers.
+  - Activity chart: runs per day stacked by status, or deduplicated tokens per day.
+  - Breakdowns by scene / model / repo: click any bar to filter.
+  - Filterable, sortable run table: filter by time range, repo, scene, model, status, or caller, plus full-text search. Clicking a row opens its session.
+- Light/dark themes, English/Chinese UI, and one **Auto refresh** switch in the top bar (on by default): it re-reads the ledger every 15s and live-follows the open running session; turn it off to freeze the page and refresh by hand. The overview also shows which ledger file is being read.
 
 The dashboard is **read-only and bound to `127.0.0.1` only**. It rejects foreign `Host` headers (DNS-rebinding guard), never sends CORS headers, only serves snapshot files inside the audit directory, and (unless `--no-sessions` is passed) only reads `rollout-*-<session_id>.jsonl` files inside `$CODEX_HOME/sessions` (`~/.codex/sessions`) whose UUID belongs to a recorded or active `run_codex` run (rejecting symlinks/path traversal and stripping bulky `encrypted_content`/`world_state` fields). The page itself is a single self-contained file (`scripts/audit_viewer.html`, no CDN or build step). You can also open it directly and drop in an `audit.jsonl` for offline viewing.
 
