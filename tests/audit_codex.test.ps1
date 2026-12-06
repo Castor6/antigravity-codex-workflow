@@ -591,7 +591,11 @@ exit 0
   $probe.Stop()
 
   $fakeCodexHome = Join-Path $TmpRoot 'fake-codex-home'
-  $todayPath = [DateTime]::UtcNow.ToString('yyyy\MM\dd')
+  # Build sessions\YYYY\MM\DD from separate parts: in a .NET format string '\' escapes the next
+  # character, so 'yyyy\MM\dd' would yield e.g. '2026M12d6' and the server would never find it.
+  $utcNow = [DateTime]::UtcNow
+  $inv = [System.Globalization.CultureInfo]::InvariantCulture
+  $todayPath = Join-Path (Join-Path $utcNow.ToString('yyyy', $inv) $utcNow.ToString('MM', $inv)) $utcNow.ToString('dd', $inv)
   $sessDayDir = Join-Path (Join-Path $fakeCodexHome 'sessions') $todayPath
   [void](New-Item -ItemType Directory -Path $sessDayDir -Force)
   $rollout1 = Join-Path $sessDayDir ("rollout-2026-12-02T14-00-00-$sess1.jsonl")
