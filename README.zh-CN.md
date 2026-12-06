@@ -281,13 +281,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\co
 
 启动后会自动打开 `http://127.0.0.1:47815/`（默认端口段遇到同一审计目录且 `--no-sessions` 设置一致的已有面板时自动复用；`--port <N>` 指定端口，`--no-open` 不自动开浏览器，`--no-sessions` 禁止读取 `$CODEX_HOME/sessions` 并关闭「过程」时间线），面板包含：
 
-- **进行中区块**：实时列出正在通过 `run_codex.sh` / `run_codex.ps1` 运行的任务（登记在 `~/.codex-worker/active/`，按存活 PID 过滤，不计入下方已完成 KPI），本地每秒跳动耗时。**仅对当前点开抽屉的那 1 个进行中任务**按字节偏移每 2.5 秒增量刷新（可随时暂停，切走标签页自动停止），未点开的任务完全不读日志或轨迹文件。
-- **指标卡片**：调用次数、成功率、按 session 去重的 Token、总/平均耗时、Codex 会话与续跑数、旗舰 L3 次数、Antigravity 与手动调用占比。
-- **趋势图**：每日调用次数（按状态堆叠），可切换为每日去重 Token。
-- **按场景 / 模型 / 仓库分布**：点击任意一行即可筛选。
-- **可筛选、可排序的调用表**：按时间范围、仓库、场景、模型、状态、调用方筛选，支持对 run_id、Prompt 摘要、session、会话 ID、分支全文搜索。
-- **单次调用详情抽屉**：完整元数据、可复制的 `conversation://` 链接、渲染后的 `output.md`、**`过程 / Trace` 时间线**（同时支持进行中与已完成的历史记录：按 `session_id` 增量瘦身读取 `$CODEX_HOME/sessions` 下的 Codex 原生 rollout，展示思考摘要、可折叠的工具/命令调用与输出、阶段说明、细分 Token 用量，`resume` 续跑支持「仅本轮 / 全部轮次」切换；尚未拿到 `session_id` 时自动回退显示实时 `raw.log`）、`prompt.txt` 与进行中/失败时的 `raw.log` 末尾内容；`j`/`k` 切换上下条，`Esc` 关闭。
-- 浅色/深色主题、中英文界面，可选每 15 秒自动刷新。
+- **Codex 式会话侧栏**：通过 `run_codex.sh` / `run_codex.ps1` 的调用按 Codex `session_id` 合并，首跑和后续的 `resume` 续跑算同一个会话。会话列在「最近」和按仓库分组的「项目」下（可折叠、可「展开显示」）。按 `/` 或 Ctrl/⌘+K 打开搜索面板，可搜标题（Prompt 摘要）、仓库路径、分支、模型、场景、run_id、session_id、Antigravity 会话 ID，多个词用空格分开、需全部命中，每条结果会标出命中的字段。筛选按钮打开筛选弹窗，可按状态（含进行中）、调用方、最近活动（24 小时 / 7 天 / 30 天）、场景、模型过滤侧栏，点「应用」后生效并会被记住。标题取首次调用的 Prompt 摘要，去掉开头的通用标题和 Markdown 符号。正在运行的会话在原本放相对时间的位置显示旋转的刷新图标；进行中的任务登记在 `~/.codex-worker/active/`，按存活 PID 过滤。
+- **对话流**：点开会话后，按 `session_id` 增量瘦身读取 `$CODEX_HOME/sessions` 下的 Codex 原生 rollout，逐轮回放。
+  - Prompt 显示为气泡；思考摘要、阶段说明和工具调用折叠成一行「已处理 3m12s · 8 次工具调用」；最终回复用 Markdown 渲染。
+  - 进行中的轮次自动展开；开启「自动刷新」时，前台每 2.5 秒增量跟随。只轮询当前打开的这一个会话，其余不读任何文件。
+  - 读不到 rollout 时，改为按每次调用展示保存的 `prompt.txt` / `output.md`；还没拿到 `session_id` 时先显示实时 `raw.log`。
+  - 底部只读信息条显示仓库、沙箱、模型、细分 Token，以及 `--mode resume --session` 所需的 id。
+- **详情面板（ⓘ）**：列出本会话的每次调用，并展示选中调用的：
+  - 完整元数据和可复制的 `conversation://` 链接
+  - `--show` / `--session` CLI 命令
+  - `output.md`、`prompt.txt`、`raw.log` 快照
+
+  `j`/`k` 切换会话；`Esc` 先关闭面板，再按一次回到概览。旧的 `#run=<id>` 链接会打开对应会话。
+- **概览**（未选会话时显示）：
+  - 指标卡片：调用次数、成功率、按 session 去重的 Token、总/平均耗时、Codex 会话与续跑数、旗舰 L3 次数、Antigravity 与手动调用占比。
+  - 趋势图：每日调用次数（按状态堆叠），可切换为每日去重 Token。
+  - 按场景 / 模型 / 仓库分布：点击任意一行即可筛选。
+  - 可筛选、可排序的调用表：支持全文搜索；点击一行会打开它所在的会话。
+- 浅色/深色主题、中英文界面；顶栏只有一个「自动刷新」开关（默认开启）：每 15 秒重新读取账本，并实时跟随打开的进行中会话；关闭后页面不再自动变化，需手动刷新。概览页顶部会显示当前读取的账本文件。
 
 面板**只读，且只监听 `127.0.0.1`**：会拒绝非本机的 `Host` 头（防 DNS rebinding）、不返回任何 CORS 头、只读取审计目录内的快照文件，并在未传 `--no-sessions` 时仅按已登记/活跃任务的 `session_id` UUID 精确只读 `$CODEX_HOME/sessions`（`~/.codex/sessions`）内对应的 `rollout-*-<session_id>.jsonl`（拒绝符号链接与路径越界，后端自动剔除 `encrypted_content`/`world_state` 等大字段）。页面本身是一个独立的单文件（`scripts/audit_viewer.html`），不依赖 CDN，也不需要构建；直接用浏览器打开并拖入 `audit.jsonl` 也能离线查看。
 
