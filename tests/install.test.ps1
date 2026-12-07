@@ -112,7 +112,7 @@ function Invoke-Installer {
 try {
   # Build GitHub-style zip archives containing the real skill + offline wrapper test.
   $archiveStageParent = Join-Path $TmpRoot 'archive-stage'
-  $archiveStage = Join-Path $archiveStageParent 'antigravity-codex-workflow-main'
+  $archiveStage = Join-Path $archiveStageParent 'codex-worker-main'
   [void](New-Item -ItemType Directory -Path (Join-Path $archiveStage 'skills') -Force)
   [void](New-Item -ItemType Directory -Path (Join-Path $archiveStage 'tests') -Force)
   Copy-Item -LiteralPath (Join-Path $RootDir 'skills\codex-worker') -Destination (Join-Path $archiveStage 'skills\codex-worker') -Recurse -Force
@@ -251,6 +251,9 @@ try {
 
   $res = Invoke-Installer @('--target', (Join-Path $FakeHome '.gemini\config\skills'), '--archive', $archiveV1, '--skip-tests')
   Assert-Eq "$($res.ExitCode)" '2' 'unsafe target skills root rejected'
+
+  $res = Invoke-Installer @('--target', (Join-Path $FakeHome '.claude\skills'), '--archive', $archiveV1, '--skip-tests')
+  Assert-Eq "$($res.ExitCode)" '2' 'unsafe target Claude Code skills root rejected'
 
   $res = Invoke-Installer @('--target', (Join-Path $localSrc 'skills\codex-worker'), '--source', $localSrc, '--skip-tests')
   Assert-Eq "$($res.ExitCode)" '2' 'target equal to source skill dir rejected'

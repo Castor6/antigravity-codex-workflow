@@ -2,7 +2,8 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# Installer and updater for the Antigravity `codex-worker` skill on Windows.
+# Installer and updater for the `codex-worker` skill on Windows (default target: Antigravity's skills dir;
+# Claude Code users can install the plugin instead or pass --target ~/.claude/skills/codex-worker).
 # Supports remote one-liner install (`irm ... | iex`) as well as local repo install/junction.
 # Compatible with Windows PowerShell 5.1 and PowerShell 7+.
 
@@ -14,10 +15,11 @@ try {
   # Ignore if no console handle is attached.
 }
 
-$DefaultRepo = 'Castor6/antigravity-codex-workflow'
+$DefaultRepo = 'Castor6/codex-worker'
 $DefaultRef = 'main'
 $DefaultTarget = Join-Path $HOME '.gemini\config\skills\codex-worker'
 $MarkerFile = '.codex-worker-install.json'
+# Keep this value unchanged across the repo rename: existing installs are recognized by it.
 $MarkerManagedBy = 'antigravity-codex-workflow-installer'
 $AbortSentinel = 'ACW_INSTALL_ABORT'
 
@@ -42,13 +44,14 @@ function Show-Usage {
   @'
 Usage: install.ps1 [OPTIONS]
 
-Install, update, or uninstall the Antigravity `codex-worker` skill into
-~/.gemini/config/skills/codex-worker without touching ~/.agents.
+Install, update, or uninstall the `codex-worker` skill into
+~/.gemini/config/skills/codex-worker (Antigravity) without touching ~/.agents.
+Claude Code: install the plugin, or pass --target ~/.claude/skills/codex-worker.
 
 Options:
   --target <dir>      Install directory (default: ~/.gemini/config/skills/codex-worker)
   --ref <git-ref>     Git branch, tag, or commit SHA to download (default: main)
-  --repo <owner/repo> GitHub repository (default: Castor6/antigravity-codex-workflow)
+  --repo <owner/repo> GitHub repository (default: Castor6/codex-worker)
   --source <dir>      Install from an existing local repository checkout
   --archive <file>    Install from a local .zip archive instead of downloading
   --link              Create a Windows directory junction to local skills/codex-worker
@@ -60,16 +63,16 @@ Options:
 
 Examples:
   # Install or update directly from GitHub (no git clone required)
-  irm https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.ps1 | iex
+  irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1 | iex
 
   # Pin a specific tag or branch
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.ps1))) --ref v1.0.0
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --ref v1.0.0
 
   # Junction from a local clone for development
   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --link
 
   # Uninstall
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.ps1))) --uninstall
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --uninstall
 '@
 }
 
@@ -198,7 +201,9 @@ function Validate-TargetPath {
     $homeNorm,
     (Join-Path $homeNorm '.gemini'),
     (Join-Path $homeNorm '.gemini\config'),
-    (Join-Path $homeNorm '.gemini\config\skills')
+    (Join-Path $homeNorm '.gemini\config\skills'),
+    (Join-Path $homeNorm '.claude'),
+    (Join-Path $homeNorm '.claude\skills')
   )
   foreach ($bad in $forbidden) {
     if ($NormTarget.Equals($bad, [System.StringComparison]::OrdinalIgnoreCase)) {

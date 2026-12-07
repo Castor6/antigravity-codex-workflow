@@ -1,0 +1,14 @@
+{
+  "name": "castor6",
+  "owner": {
+    "name": "Castor6",
+    "url": "https://github.com/Castor6"
+  },
+  "plugins": [
+    {
+      "name": "codex-worker",
+      "source": "./",
+      "description": "Pair Claude Code with local OpenAI Codex CLI for blind co-planning, guarded backend dispatch, tiered read-only review, batched imagegen, and a local audit dashboard."
+    }
+  ]
+}

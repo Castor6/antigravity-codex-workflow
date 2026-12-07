@@ -78,7 +78,7 @@ run_installer() {
 }
 
 # Build a GitHub-style tarball containing the real skill plus a fast self-test probe.
-ARCHIVE_STAGE="$TMP_ROOT/archive-stage/antigravity-codex-workflow-main"
+ARCHIVE_STAGE="$TMP_ROOT/archive-stage/codex-worker-main"
 mkdir -p -- "$ARCHIVE_STAGE/skills" "$ARCHIVE_STAGE/tests"
 cp -R -- "$ROOT_DIR/skills/codex-worker" "$ARCHIVE_STAGE/skills/codex-worker"
 cat >"$ARCHIVE_STAGE/tests/run_codex.test.sh" <<'EOF'
@@ -91,12 +91,12 @@ echo "ARCHIVE_SELF_TEST_OK"
 EOF
 chmod +x "$ARCHIVE_STAGE/tests/run_codex.test.sh"
 ARCHIVE_V1="$TMP_ROOT/repo-v1.tar.gz"
-tar -czf "$ARCHIVE_V1" -C "$TMP_ROOT/archive-stage" "antigravity-codex-workflow-main"
+tar -czf "$ARCHIVE_V1" -C "$TMP_ROOT/archive-stage" "codex-worker-main"
 
 # Build a second archive with a distinguishable marker file to test updates.
 printf 'v2-marker\n' >"$ARCHIVE_STAGE/skills/codex-worker/VERSION.txt"
 ARCHIVE_V2="$TMP_ROOT/repo-v2.tar.gz"
-tar -czf "$ARCHIVE_V2" -C "$TMP_ROOT/archive-stage" "antigravity-codex-workflow-main"
+tar -czf "$ARCHIVE_V2" -C "$TMP_ROOT/archive-stage" "codex-worker-main"
 
 # Build a minimal mock source repo with a failing offline self-test.
 FAIL_SRC="$TMP_ROOT/fail-src"
@@ -212,6 +212,10 @@ assert_eq "$status" "2" "unsafe target HOME rejected"
 status=0
 out="$(run_installer --target "$FAKE_HOME/.gemini/config/skills" --archive "$ARCHIVE_V1" --skip-tests 2>&1)" || status=$?
 assert_eq "$status" "2" "unsafe target skills root rejected"
+
+status=0
+out="$(run_installer --target "$FAKE_HOME/.claude/skills" --archive "$ARCHIVE_V1" --skip-tests 2>&1)" || status=$?
+assert_eq "$status" "2" "unsafe target Claude Code skills root rejected"
 
 status=0
 out="$(run_installer --target "$LOCAL_SRC/skills/codex-worker" --source "$LOCAL_SRC" --skip-tests 2>&1)" || status=$?
