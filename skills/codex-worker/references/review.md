@@ -20,7 +20,7 @@ Pass `--scene review.l1`, `--scene review.l2`, or `--scene review.l3` so the wra
    - For Codex's built-in scoped diff review, run `<wrapper> --mode review --scene review.l1|review.l2` with `--review-flag --uncommitted`, `--base <branch>`, or `--commit <sha>` (**without** `--prompt`, because `codex exec review` forbids combining scope flags with a custom prompt; the wrapper enforces `-s read-only` and overrides `review_model` whenever a model is resolved).
    - For custom review criteria (the template below) with explicit git diff / branch / file scope, run `<wrapper> --mode exec --scene review.l1|review.l2|review.l3 --sandbox read-only --prompt "..."` (or `--mode review --scene ... --prompt "..."` without `--review-flag`).
 2. **State the tier in progress updates**: Tell the user which model and reasoning tier is running (e.g., `L2 read-only review: gpt-6.2-sol + xhigh`).
-3. **Never let the reviewer edit files**: Findings come back as a structured report first; edits happen only after Antigravity verifies each item in real source code.
+3. **Never let the reviewer edit files**: Findings come back as a structured report first; edits happen only after the coordinator verifies each item in real source code.
 
 ## 3. Review Prompt Template
 
@@ -51,14 +51,14 @@ For each finding include:
 
 ## 4. Post-Review Closed Loop (Mandatory)
 
-1. **Verify every finding first (Antigravity)**:
+1. **Verify every finding first (Coordinator)**:
    Read the actual source code for each reported item and classify it into:
    - **Confirmed Real Bug** — reproducible in source/runtime; fix if edits are authorized (if the user requested a read-only review only, present the verified findings and wait for approval before modifying files).
    - **External / Environment Dependency** — e.g., missing signing cert or external service; report clearly, do not fake a fix.
    - **False Positive / Over-Defensive** — discard and note briefly if helpful.
 2. **Fix with zero file overlap when edits are authorized**:
-   - If confirmed bugs split cleanly between frontend/UI and backend/scripts/config, Antigravity fixes frontend/UI while Codex fixes backend/scripts/config **with strictly disjoint file lists** (or `--worktree`).
-   - For small or tightly coupled fixes, fix single-threaded in Antigravity without extra dispatch overhead.
+   - If confirmed bugs split cleanly between frontend/UI and backend/scripts/config, the coordinator fixes frontend/UI while Codex fixes backend/scripts/config **with strictly disjoint file lists** (or `--worktree`).
+   - For small or tightly coupled fixes, fix single-threaded in the coordinator without extra dispatch overhead.
 3. **Ratchet confirmed bugs into mechanical guards**:
    When fixing a confirmed bug or user-corrected mistake, block the entire bug class in the same change by priority:
    1. **Mechanical check** (type constraint, lint rule, or 1 focused guard test with an actionable error message)

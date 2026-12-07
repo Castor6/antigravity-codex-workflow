@@ -1,14 +1,14 @@
 # Backend & Pure-Logic Delegation Guide
 
-Antigravity owns the overall architecture, API/data contract, and all frontend/UI/visual/copy code.
+The coordinator agent (e.g., Antigravity, Claude Code) owns the overall architecture, API/data contract, and all frontend/UI/visual/copy code.
 Codex owns independent backend implementation and extracted UI-free pure logic modules within that contract.
 
 ## 0. Dispatch Threshold (Do Not Delegate Small or Coupled Work)
 
 - **Delegate to Codex**: Independent, contract-locked backend modules, APIs, database/migrations, algorithms, data processing, performance work, tough backend RCA, or **UI-free complex frontend logic** extracted into pure modules (state machines, sync/concurrency queues, offline caching, parsers).
-- **Do directly in Antigravity (do NOT dispatch)**: Small edits (a few dozen lines), targeted fixes for review findings, or tightly coupled frontend-backend field adjustments where prompt-writing and diff-review overhead exceed the edit itself.
+- **Do directly in the coordinator (do NOT dispatch)**: Small edits (a few dozen lines), targeted fixes for review findings, or tightly coupled frontend-backend field adjustments where prompt-writing and diff-review overhead exceed the edit itself.
 
-## 1. Pre-Dispatch Checklist (Antigravity)
+## 1. Pre-Dispatch Checklist (Coordinator)
 
 Before invoking Codex:
 
