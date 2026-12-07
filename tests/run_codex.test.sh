@@ -18,6 +18,8 @@ export TMPDIR="$TMP_ROOT"
 export CODEX_WORKER_CONFIG=""
 export CODEX_WORKER_AUDIT="off"
 export CODEX_WORKER_AUDIT_DIR="$TMP_ROOT/audit-isolated"
+# Isolate caller detection from the host agent running this test (e.g. Claude Code or Antigravity).
+unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_PROJECT_ID 2>/dev/null || true
 
 FAKE_BIN="$TMP_ROOT/bin"
 WORK_REPO="$TMP_ROOT/repo"

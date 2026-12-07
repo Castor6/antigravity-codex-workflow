@@ -1,6 +1,6 @@
 # Blind Independent Planning Guide (Read-Only)
 
-Use Codex as an independent second architectural brain **before** writing code on major changes. Gemini excels at product sense, UX synthesis, and clear communication; Codex excels at systems rigor and failure-mode analysis. Running both independently eliminates confirmation bias and exposes structural flaws before implementation starts.
+Use Codex as an independent second architectural brain **before** writing code on major changes. The coordinator agent (e.g., Gemini in Antigravity, Claude in Claude Code) excels at product sense, UX synthesis, and clear communication; Codex excels at systems rigor and failure-mode analysis. Running both independently eliminates confirmation bias and exposes structural flaws before implementation starts.
 
 ## 1. When to Trigger (and When to Skip)
 
@@ -12,8 +12,8 @@ Use Codex as an independent second architectural brain **before** writing code o
 1. Pass ONLY:
    - The **user's verbatim goal / requirements** and fixed constraints, plus
    - Relevant **repository paths / existing code facts**.
-2. **Do NOT include Antigravity's own draft plan, preferred option, or leading bias.** Models naturally anchor on an existing draft instead of surfacing genuine blind spots.
-3. Run strictly read-only (`--mode exec --sandbox read-only`) in the background while Antigravity drafts its own independent plan in parallel.
+2. **Do NOT include the coordinator's own draft plan, preferred option, or leading bias.** Models naturally anchor on an existing draft instead of surfacing genuine blind spots.
+3. Run strictly read-only (`--mode exec --sandbox read-only`) in the background while the coordinator drafts its own independent plan in parallel (see the Host Notes in SKILL.md for how to background a long call on your host).
 
 ## 3. Command & Prompt Template
 
@@ -50,11 +50,11 @@ OUTPUT REQUIREMENTS (concise, high-signal):
 
 Skip this step if both blind plans largely agree. Trigger it **only** when the two plans show a material structural disagreement or the decision is hard to reverse (core schema, sync protocol, major infra lock-in):
 
-1. Reuse Codex's existing planning session with read-only locked (`--mode resume --scene plan --session <session_id> --sandbox read-only`) and pass Antigravity's independent plan, asking Codex strictly to **attack its flaws, hidden failure modes, and missed edge cases** (no polite agreement).
-2. In parallel, Antigravity critiques Codex's plan against real codebase facts, product/UX fit, and over-engineering risk.
+1. Reuse Codex's existing planning session with read-only locked (`--mode resume --scene plan --session <session_id> --sandbox read-only`) and pass the coordinator's independent plan, asking Codex strictly to **attack its flaws, hidden failure modes, and missed edge cases** (no polite agreement).
+2. In parallel, the coordinator critiques Codex's plan against real codebase facts, product/UX fit, and over-engineering risk.
 3. **Hard cap: max 1 critique round.** Never spiral into multi-round debates; synthesize immediately and let the user decide any remaining trade-off.
 
-## 5. Merge & User Handoff (Antigravity)
+## 5. Merge & User Handoff (Coordinator)
 
 After both blind plans (and optional 1-round critique) complete:
 

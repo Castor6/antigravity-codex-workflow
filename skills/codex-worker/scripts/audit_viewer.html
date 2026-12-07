@@ -271,6 +271,7 @@ details.tr-tool > summary .tr-tstat.wait { color: var(--run); font-weight: 600; 
 .tag { display: inline-block; padding: 0 6px; border-radius: 5px; font-size: 11.5px; background: var(--panel2); color: var(--muted); border: 1px solid var(--border); }
 .tag.l3 { color: var(--fail); border-color: color-mix(in srgb, var(--fail) 40%, transparent); }
 .tag.ag { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.tag.cc { color: var(--tok); border-color: color-mix(in srgb, var(--tok) 40%, transparent); }
 .muted { color: var(--muted); }
 .table-foot { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; color: var(--muted); font-size: 12px; }
 
@@ -506,11 +507,13 @@ body.ins-open #inspector { display: flex; }
       empty_body: 'Every Codex call made through run_codex.sh / run_codex.ps1 appends one record to {file}. Run a task through the wrapper and refresh.',
       file_title: 'Open an audit ledger',
       file_body: 'This page is not connected to a local server. Drop your audit.jsonl here, or start the live viewer with',
+      file_skill_dir: '<skill_dir> is where the codex-worker skill is installed, e.g. ~/.gemini/config/skills/codex-worker (Antigravity installer) or the Claude Code plugin directory (ask Claude Code for the codex-worker skill path).',
       file_pick: 'Choose audit.jsonl',
       file_note: 'Offline file mode: prompt.txt / output.md snapshots are only available via --serve.',
       load_error: 'Failed to load audit ledger: {e}',
       retry: 'Retry', open_offline: 'Open local file instead',
-      d_started: 'Started', d_finished: 'Finished', d_duration: 'Duration', d_caller: 'Caller', d_conv: 'Conversation',
+      d_started: 'Started', d_finished: 'Finished', d_duration: 'Duration', d_caller: 'Caller', d_conv: 'Antigravity conversation',
+      d_cc_session: 'Claude Code session', d_cc_entry: 'Claude Code entrypoint',
       d_trajectory: 'Trajectory', d_project: 'Project', d_mode: 'Mode / scene', d_model: 'Model', d_effort: 'Effort',
       d_sandbox: 'Sandbox', d_review: 'Review flag', d_repo: 'Repository', d_cwd: 'Working dir', d_session: 'Session',
       d_resumed: 'Resumed from', d_tokens: 'Tokens', d_exit: 'Exit code', d_rundir: 'Run dir', d_chars: 'Prompt / output chars',
@@ -555,11 +558,11 @@ body.ins-open #inspector { display: flex; }
       auto_paused: 'auto refresh is off, not updating', sbf_reset: 'Reset', cancel: 'Cancel', apply: 'Apply',
       sbf_preview: 'Shows {a} of {b} sessions', pal_ph: 'Search sessions…', pal_count: '{n} session(s)', pal_more: 'showing the first {n}; keep typing to narrow down',
       pal_keys: '<kbd>↑</kbd><kbd>↓</kbd> select · <kbd>Enter</kbd> open · <kbd>Esc</kbd> close',
-      fk_prompt: 'prompt', fk_repo: 'repo', fk_branch: 'branch', fk_model: 'model', fk_scene: 'scene', fk_run: 'run_id', fk_session: 'session', fk_conv: 'conversation',
+      fk_prompt: 'prompt', fk_repo: 'repo', fk_branch: 'branch', fk_model: 'model', fk_scene: 'scene', fk_run: 'run_id', fk_session: 'session', fk_conv: 'host conversation',
       audit_src: 'Audit ledger', filter: 'Filter sessions', all: 'All',
       sbf_status: 'Status', sbf_caller: 'Caller', sbf_range: 'Last active', sbf_scene: 'Scene', sbf_model: 'Model',
       sbf_r1: '24h', sbf_r7: '7 days', sbf_r30: '30 days', sbf_clear: 'Clear filters', sbf_summary: '{a} of {b} sessions', sbf_clear_short: 'Clear',
-      hint_fields: '<b>Searches</b>: session title (prompt preview), repo path, branch, model, scene, run_id, session_id, Antigravity conversation id.',
+      hint_fields: '<b>Searches</b>: session title (prompt preview), repo path, branch, model, scene, run_id, session_id, Antigravity conversation id, Claude Code session id.',
       hint_rules: 'Separate words with spaces; every word must match. Only the first ~160 characters of each prompt are indexed, not the output.',
       hint_filter: 'To narrow by status, caller, time, scene, or model, use the filter button in the sidebar.'
     },
@@ -589,11 +592,13 @@ body.ins-open #inspector { display: flex; }
       empty_body: '每次通过 run_codex.sh / run_codex.ps1 调用 Codex 都会向 {file} 追加一条记录。先通过封装脚本跑一次任务再刷新。',
       file_title: '打开审计账本',
       file_body: '当前页面没有连接本地服务。可以把 audit.jsonl 拖到这里，或者用以下命令启动实时查看器：',
+      file_skill_dir: '<skill_dir> 是 codex-worker skill 的安装目录，例如 ~/.gemini/config/skills/codex-worker（Antigravity 安装器），或 Claude Code 的插件目录（可直接问 Claude Code 这个 skill 的路径）。',
       file_pick: '选择 audit.jsonl',
       file_note: '离线文件模式：prompt.txt / output.md 快照仅在 --serve 模式下可查看。',
       load_error: '加载审计账本失败：{e}',
       retry: '重试', open_offline: '改用本地文件离线打开',
       d_started: '开始', d_finished: '结束', d_duration: '耗时', d_caller: '调用方', d_conv: 'Antigravity 会话',
+      d_cc_session: 'Claude Code 会话', d_cc_entry: 'Claude Code 入口',
       d_trajectory: 'Trajectory', d_project: 'Project', d_mode: '模式 / 场景', d_model: '模型', d_effort: '推理强度',
       d_sandbox: '沙箱', d_review: '审查参数', d_repo: '仓库', d_cwd: '工作目录', d_session: 'Session',
       d_resumed: '续跑自', d_tokens: 'Token', d_exit: '退出码', d_rundir: '快照目录', d_chars: 'Prompt / 输出字符数',
@@ -638,11 +643,11 @@ body.ins-open #inspector { display: flex; }
       auto_paused: '自动刷新已关闭，内容不会更新', sbf_reset: '重置', cancel: '取消', apply: '应用',
       sbf_preview: '将显示 {a} / {b} 个会话', pal_ph: '搜索会话…', pal_count: '{n} 个会话', pal_more: '只显示前 {n} 条，继续输入可缩小范围',
       pal_keys: '<kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开 · <kbd>Esc</kbd> 关闭',
-      fk_prompt: 'Prompt', fk_repo: '仓库', fk_branch: '分支', fk_model: '模型', fk_scene: '场景', fk_run: 'run_id', fk_session: 'session', fk_conv: 'Antigravity 会话',
+      fk_prompt: 'Prompt', fk_repo: '仓库', fk_branch: '分支', fk_model: '模型', fk_scene: '场景', fk_run: 'run_id', fk_session: 'session', fk_conv: '宿主会话',
       audit_src: '审计账本', filter: '筛选会话', all: '全部',
       sbf_status: '状态', sbf_caller: '调用方', sbf_range: '最近活动', sbf_scene: '场景', sbf_model: '模型',
       sbf_r1: '24 小时', sbf_r7: '7 天', sbf_r30: '30 天', sbf_clear: '清除筛选', sbf_summary: '{a} / {b} 个会话', sbf_clear_short: '清除',
-      hint_fields: '<b>可搜索</b>：会话标题（Prompt 摘要）、仓库路径、分支、模型、场景、run_id、session_id、Antigravity 会话 ID。',
+      hint_fields: '<b>可搜索</b>：会话标题（Prompt 摘要）、仓库路径、分支、模型、场景、run_id、session_id、Antigravity 会话 ID、Claude Code 会话 ID。',
       hint_rules: '多个词用空格分开，需全部命中；只匹配每个 Prompt 开头约 160 字的摘要，不含输出全文。',
       hint_filter: '按状态、调用方、时间、场景、模型筛选，请用侧栏的筛选按钮。'
     }
@@ -713,6 +718,25 @@ body.ins-open #inspector { display: flex; }
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
   function str(v) { return v === null || v === undefined ? '' : String(v); }
+  // Coordinating host that launched run_codex; unknown or empty values count as manual.
+  function normCaller(v) { v = str(v); return v === 'antigravity' || v === 'claude-code' ? v : 'manual'; }
+  function callerLabel(v) { return v === 'antigravity' ? 'Antigravity' : v === 'claude-code' ? 'Claude Code' : t('manual'); }
+  function callerTag(v, short) {
+    if (v === 'antigravity') return '<span class="tag ag">' + (short ? 'AG' : 'Antigravity') + '</span>';
+    if (v === 'claude-code') return '<span class="tag cc">' + (short ? 'CC' : 'Claude Code') + '</span>';
+    return '<span class="tag">' + esc(t('manual')) + '</span>';
+  }
+  // Prefer the Claude Code session when it is the caller (innermost host when nested).
+  function hostConv(r) {
+    var cc = str(r.claude_session_id);
+    if (normCaller(r.caller) === 'claude-code' && cc) return cc;
+    return str(r.antigravity_conversation_id) || cc;
+  }
+  // Claude Code resolves --resume against the project directory it was started in.
+  function ccResumeCmd(r) {
+    var cmd = 'claude --resume ' + str(r.claude_session_id), root = str(r.repo_root);
+    return root ? 'cd "' + root + '" && ' + cmd : cmd;
+  }
   function fmtInt(n) { return Number(n || 0).toLocaleString('en-US'); }
   function fmtCompact(n) {
     n = Number(n || 0);
@@ -851,7 +875,7 @@ body.ins-open #inspector { display: flex; }
         if (isNaN(end)) end = x.ts === null ? null : x.ts + x.dur;
         if (end !== null && (th.lastTs === null || end > th.lastTs)) th.lastTs = end;
         fields.push(['run', x.id], ['prompt', x.r.prompt_preview], ['branch', x.r.git_branch], ['model', x.model], ['scene', x.scene],
-          ['conv', x.r.antigravity_conversation_id], ['session', x.r.session_id]);
+          ['conv', x.r.antigravity_conversation_id], ['conv', x.r.claude_session_id], ['session', x.r.session_id]);
       });
       th.fields = [];
       fields.forEach(function (f) {
@@ -903,9 +927,9 @@ body.ins-open #inspector { display: flex; }
         repo: baseName(str(r.repo_root) || str(r.effective_cwd) || str(r.cwd)),
         scene: str(r.scene), sceneOrMode: str(r.scene) || str(r.mode) || '-',
         model: str(r.effective_model), effort: str(r.effective_effort),
-        status: str(r.status), caller: str(r.caller) || 'manual',
+        status: str(r.status), caller: normCaller(r.caller),
         dur: Number(r.duration_ms) || 0,
-        hay: [r.run_id, r.prompt_preview, r.antigravity_conversation_id, r.session_id, r.resumed_session_id,
+        hay: [r.run_id, r.prompt_preview, r.antigravity_conversation_id, r.claude_session_id, r.session_id, r.resumed_session_id,
               r.git_branch, r.repo_root, r.effective_model, r.scene].map(str).join('\n').toLowerCase()
       });
     }
@@ -930,7 +954,7 @@ body.ins-open #inspector { display: flex; }
         scene: str(r.scene), sceneOrMode: str(r.scene) || str(r.mode) || '-',
         model: str(r.effective_model) || str(r.requested_model),
         effort: str(r.effective_effort) || str(r.requested_effort),
-        status: 'running', caller: str(r.caller) || 'manual', dur: 0, hay: ''
+        status: 'running', caller: normCaller(r.caller), dur: 0, hay: ''
       });
     }
     return out;
@@ -1093,7 +1117,7 @@ body.ins-open #inspector { display: flex; }
       if (f.scene && (x.scene || '(none)') !== f.scene) return false;
       if (f.model && (x.model || '(default)') !== f.model) return false;
       if (f.status && statusClass(x.status) !== f.status) return false;
-      if (f.caller && (x.caller === 'antigravity' ? 'antigravity' : 'manual') !== f.caller) return false;
+      if (f.caller && x.caller !== f.caller) return false;
       for (var i = 0; i < terms.length; i++) { if (x.hay.indexOf(terms[i]) < 0) return false; }
       return true;
     });
@@ -1119,7 +1143,7 @@ body.ins-open #inspector { display: flex; }
   }
 
   function aggregate(rows) {
-    var s = { runs: rows.length, ok: 0, failed: 0, interrupted: 0, sessions: {}, resumed: 0, l3: 0, ag: 0, manual: 0,
+    var s = { runs: rows.length, ok: 0, failed: 0, interrupted: 0, sessions: {}, resumed: 0, l3: 0, ag: 0, cc: 0, manual: 0,
               convs: {}, dur: 0, dedup: 0, raw: 0, scene: {}, model: {}, repo: {} };
     function add(map, key, x) {
       var g = map[key] || (map[key] = { runs: 0, ok: 0, failed: 0, interrupted: 0, tokens: 0 });
@@ -1130,8 +1154,9 @@ body.ins-open #inspector { display: flex; }
       if (x.sid) s.sessions[x.sid] = 1;
       if (x.r.mode === 'resume') s.resumed++;
       if (x.scene === 'review.l3') s.l3++;
-      if (x.caller === 'antigravity') s.ag++; else s.manual++;
-      if (x.r.antigravity_conversation_id) s.convs[x.r.antigravity_conversation_id] = 1;
+      if (x.caller === 'antigravity') s.ag++; else if (x.caller === 'claude-code') s.cc++; else s.manual++;
+      var conv = hostConv(x.r);
+      if (conv) s.convs[conv] = 1;
       s.dur += x.dur; s.dedup += x.delta; if (x.tok !== null) s.raw += x.tok;
       add(s.scene, x.scene || '(none)', x);
       add(s.model, x.model || '(default)', x);
@@ -1191,7 +1216,7 @@ body.ins-open #inspector { display: flex; }
     if (f.status) {
       if (f.status === 'running' ? !th.running : (th.running || statusClass(th.status) !== f.status)) return false;
     }
-    if (f.caller && !th.runs.some(function (x) { return (x.caller === 'antigravity' ? 'antigravity' : 'manual') === f.caller; })) return false;
+    if (f.caller && !th.runs.some(function (x) { return x.caller === f.caller; })) return false;
     if (cutoff !== null && (th.lastTs === null || th.lastTs < cutoff)) return false;
     if (f.scene && !th.runs.some(function (x) { return (x.scene || '(none)') === f.scene; })) return false;
     if (f.model && !th.runs.some(function (x) { return (x.model || '(default)') === f.model; })) return false;
@@ -1209,7 +1234,7 @@ body.ins-open #inspector { display: flex; }
   function sbFilterLabels() {
     var f = state.sb.f, out = [];
     if (f.status) out.push(statusLabel(f.status));
-    if (f.caller) out.push(f.caller === 'manual' ? t('manual') : 'Antigravity');
+    if (f.caller) out.push(callerLabel(f.caller));
     if (f.range) out.push(t('sbf_r' + f.range));
     if (f.scene) out.push(f.scene);
     if (f.model) out.push(f.model);
@@ -1247,7 +1272,7 @@ body.ins-open #inspector { display: flex; }
     }
     $('fltBody').innerHTML =
       chips('status', [['', t('all')], ['running', t('running')], ['ok', t('ok')], ['failed', t('failed')], ['interrupted', t('interrupted')]]) +
-      chips('caller', [['', t('all')], ['antigravity', 'Antigravity'], ['manual', t('manual')]]) +
+      chips('caller', [['', t('all')], ['antigravity', 'Antigravity'], ['claude-code', 'Claude Code'], ['manual', t('manual')]]) +
       chips('range', [['', t('all')], ['1', t('sbf_r1')], ['7', t('sbf_r7')], ['30', t('sbf_r30')]]) +
       select('scene', t('all_scenes'), all.map(function (x) { return x.scene || '(none)'; })) +
       select('model', t('all_models'), all.map(function (x) { return x.model || '(default)'; }));
@@ -1555,8 +1580,9 @@ body.ins-open #inspector { display: flex; }
   function renderDrop(app) {
     app.innerHTML = '<div class="drop" id="drop"><h3 style="color:var(--text);margin:0 0 8px">' + esc(t('file_title')) + '</h3>' +
       '<p>' + esc(t('file_body')) + '</p>' +
-      '<p><code class="mono">~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh --serve</code></p>' +
-      '<p><code class="mono">powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$env:USERPROFILE\\.gemini\\config\\skills\\codex-worker\\scripts\\audit_codex.ps1&quot; --serve</code></p>' +
+      '<p><code class="mono">&lt;skill_dir&gt;/scripts/audit_codex.sh --serve</code></p>' +
+      '<p><code class="mono">powershell -NoProfile -ExecutionPolicy Bypass -File &quot;&lt;skill_dir&gt;\\scripts\\audit_codex.ps1&quot; --serve</code></p>' +
+      '<p class="muted">' + esc(t('file_skill_dir')) + '</p>' +
       '<p><label class="hbtn primary" style="display:inline-flex">' + esc(t('file_pick')) + '<input type="file" id="filePick" accept=".jsonl,.json,.txt,application/json" hidden></label></p></div>';
     var drop = $('drop');
     function readFile(f) { if (!f) return; var fr = new FileReader(); fr.onload = function () { loadFileText(f.name, fr.result); }; fr.readAsText(f); }
@@ -1579,7 +1605,7 @@ body.ins-open #inspector { display: flex; }
     h += sel('fScene', 'scene', t('all_scenes'), distinct(function (x) { return x.scene || '(none)'; }));
     h += sel('fModel', 'model', t('all_models'), distinct(function (x) { return x.model || '(default)'; }));
     h += sel('fStatus', 'status', t('all_status'), ['ok', 'failed', 'interrupted'], function (v) { return t(v); });
-    h += sel('fCaller', 'caller', t('all_callers'), ['antigravity', 'manual'], function (v) { return v === 'manual' ? t('manual') : 'Antigravity'; });
+    h += sel('fCaller', 'caller', t('all_callers'), ['antigravity', 'claude-code', 'manual'], callerLabel);
     h += '<input id="fQ" type="search" placeholder="' + esc(t('search')) + '" value="' + esc(f.q) + '">';
     h += '<button class="hbtn" id="fReset">' + esc(t('reset')) + '</button>';
     return h + '</div>';
@@ -1600,7 +1626,7 @@ body.ins-open #inspector { display: flex; }
       kpi(t('k_duration'), fmtDur(a.dur), esc(t('avg')) + ' ' + fmtDur(a.runs ? Math.floor(a.dur / a.runs) : 0)) +
       kpi(t('k_sessions'), fmtInt(sessions), esc(t('resumed')) + ' ' + a.resumed) +
       kpi(t('k_l3'), String(a.l3), a.l3 ? '<span class="tag l3">review.l3</span>' : '') +
-      kpi(t('k_callers'), a.ag + ' <span class="muted">/</span> ' + a.manual, 'Antigravity / ' + esc(t('manual')) + ' · ' + convs + ' ' + esc(t('conversations'))) +
+      kpi(t('k_callers'), a.ag + ' <span class="muted">/</span> ' + a.cc + ' <span class="muted">/</span> ' + a.manual, 'Antigravity / Claude Code / ' + esc(t('manual')) + ' · ' + convs + ' ' + esc(t('conversations'))) +
       '</div>';
   }
 
@@ -1641,7 +1667,7 @@ body.ins-open #inspector { display: flex; }
         '<td>' + pill(x.status) + '</td>' +
         '<td class="num">' + esc(fmtDur(x.dur)) + '</td>' +
         '<td class="num" title="' + esc(t('cumulative')) + ': ' + (x.tok === null ? '-' : fmtInt(x.tok)) + '">' + (x.tok === null ? '-' : fmtInt(x.delta)) + '</td>' +
-        '<td class="col-caller">' + (x.caller === 'antigravity' ? '<span class="tag ag">AG</span>' : '<span class="tag">' + esc(t('manual')) + '</span>') + '</td>' +
+        '<td class="col-caller">' + callerTag(x.caller, true) + '</td>' +
         '<td class="preview" title="' + esc(str(r.prompt_preview)) + '">' + esc(str(r.prompt_preview)) + '</td></tr>';
     });
     h += '</tbody></table></div><div class="table-foot"><span>' +
@@ -2774,9 +2800,14 @@ body.ins-open #inspector { display: flex; }
       var dStr = String(state.meta.audit_dir);
       dirArg = isPs ? " --dir '" + dStr.replace(/'/g, "''") + "'" : " --dir '" + dStr.replace(/'/g, "'\\''") + "'";
     }
-    return isPs
-      ? 'powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\\.gemini\\config\\skills\\codex-worker\\scripts\\audit_codex.ps1"' + dirArg + ' ' + args
-      : '~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh' + dirArg + ' ' + args;
+    // The server reports its own script path, so commands work for any install location
+    // (Antigravity skills dir, Claude Code plugin cache, local clone); file mode uses a placeholder.
+    var sp = state.mode === 'server' && state.meta ? str(state.meta.script_path) : '';
+    if (isPs) {
+      return 'powershell -NoProfile -ExecutionPolicy Bypass -File "' + (sp || '<skill_dir>\\scripts\\audit_codex.ps1') + '"' + dirArg + ' ' + args;
+    }
+    var shPath = sp ? (/^[\w@%+=:,.\/-]+$/.test(sp) ? sp : "'" + sp.replace(/'/g, "'\\''") + "'") : '<skill_dir>/scripts/audit_codex.sh';
+    return shPath + dirArg + ' ' + args;
   }
 
   function renderInspectorBody() {
@@ -2792,7 +2823,9 @@ body.ins-open #inspector { display: flex; }
       h += metaRow(t('d_finished'), esc(str(r.finished_at)));
       h += metaRow(t('d_duration'), esc(fmtDur(x.dur)));
     }
-    h += metaRow(t('d_caller'), x.caller === 'antigravity' ? '<span class="tag ag">Antigravity</span>' : '<span class="tag">' + esc(t('manual')) + '</span>');
+    h += metaRow(t('d_caller'), callerTag(x.caller, false));
+    if (r.claude_session_id) h += metaRow(t('d_cc_session'), withCopy(ccResumeCmd(r)));
+    if (r.claude_entrypoint) h += metaRow(t('d_cc_entry'), esc(str(r.claude_entrypoint)));
     if (r.antigravity_conversation_id) h += metaRow(t('d_conv'), withCopy('conversation://' + r.antigravity_conversation_id));
     if (r.antigravity_trajectory_id) h += metaRow(t('d_trajectory'), esc(str(r.antigravity_trajectory_id)));
     if (r.antigravity_project_id) h += metaRow(t('d_project'), esc(str(r.antigravity_project_id)));

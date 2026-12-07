@@ -136,6 +136,18 @@ prepare_active_files() {
   return 0
 }
 
+# Identify the coordinating host agent from the inherited environment.
+# Claude Code is checked first: when hosts nest, it is the innermost caller.
+detect_caller() {
+  if [[ "${CLAUDECODE:-}" == "1" || -n "${CLAUDE_CODE_SESSION_ID:-}" ]]; then
+    printf 'claude-code'
+  elif [[ "${ANTIGRAVITY_AGENT:-}" == "1" || -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]]; then
+    printf 'antigravity'
+  else
+    printf 'manual'
+  fi
+}
+
 write_active_record() {
   if [[ -z "$ACTIVE_BASE" || -L "$ACTIVE_BASE" || "$FINALIZED" -eq 1 || "$TERMINATING" -eq 1 ]]; then
     return 0
@@ -149,9 +161,7 @@ write_active_record() {
   old_umask="$(umask)"
   umask 077
 
-  if [[ "${ANTIGRAVITY_AGENT:-}" == "1" || -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]]; then
-    caller="antigravity"
-  fi
+  caller="$(detect_caller)"
   if [[ "$MODE" == "resume" && "$CWD_SET" -eq 0 ]]; then
     caller_cwd=""
   fi
@@ -194,6 +204,8 @@ write_active_record() {
     A_AGY_CONV="${ANTIGRAVITY_CONVERSATION_ID:-}" \
     A_AGY_TRAJ="${ANTIGRAVITY_TRAJECTORY_ID:-}" \
     A_AGY_PROJ="${ANTIGRAVITY_PROJECT_ID:-}" \
+    A_CC_SESSION="${CLAUDE_CODE_SESSION_ID:-}" \
+    A_CC_ENTRY="${CLAUDE_CODE_ENTRYPOINT:-}" \
     A_MODE="$MODE" \
     A_SCENE="$SCENE" \
     A_REQ_MODEL="$MODEL" \
@@ -239,6 +251,8 @@ write_active_record() {
         printf ",\"antigravity_conversation_id\":%s", jstr(ENVIRON["A_AGY_CONV"])
         printf ",\"antigravity_trajectory_id\":%s", jstr(ENVIRON["A_AGY_TRAJ"])
         printf ",\"antigravity_project_id\":%s", jstr(ENVIRON["A_AGY_PROJ"])
+        printf ",\"claude_session_id\":%s", jstr(ENVIRON["A_CC_SESSION"])
+        printf ",\"claude_entrypoint\":%s", jstr(ENVIRON["A_CC_ENTRY"])
         printf ",\"mode\":%s", jstr(ENVIRON["A_MODE"])
         printf ",\"scene\":%s", jstr(ENVIRON["A_SCENE"])
         printf ",\"requested_model\":%s", jstr(ENVIRON["A_REQ_MODEL"])
@@ -608,10 +622,8 @@ record_audit() {
     fi
   fi
 
-  local caller="manual"
-  if [[ "${ANTIGRAVITY_AGENT:-}" == "1" || -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]]; then
-    caller="antigravity"
-  fi
+  local caller=""
+  caller="$(detect_caller)"
 
   local caller_cwd="$CWD"
   if [[ "$MODE" == "resume" && "$CWD_SET" -eq 0 ]]; then
@@ -680,6 +692,8 @@ record_audit() {
       A_AGY_CONV="${ANTIGRAVITY_CONVERSATION_ID:-}" \
       A_AGY_TRAJ="${ANTIGRAVITY_TRAJECTORY_ID:-}" \
       A_AGY_PROJ="${ANTIGRAVITY_PROJECT_ID:-}" \
+      A_CC_SESSION="${CLAUDE_CODE_SESSION_ID:-}" \
+      A_CC_ENTRY="${CLAUDE_CODE_ENTRYPOINT:-}" \
       A_MODE="$MODE" \
       A_SCENE="$SCENE" \
       A_REQ_MODEL="$MODEL" \
@@ -731,6 +745,8 @@ record_audit() {
           printf ",\"antigravity_conversation_id\":%s", jstr(ENVIRON["A_AGY_CONV"])
           printf ",\"antigravity_trajectory_id\":%s", jstr(ENVIRON["A_AGY_TRAJ"])
           printf ",\"antigravity_project_id\":%s", jstr(ENVIRON["A_AGY_PROJ"])
+          printf ",\"claude_session_id\":%s", jstr(ENVIRON["A_CC_SESSION"])
+          printf ",\"claude_entrypoint\":%s", jstr(ENVIRON["A_CC_ENTRY"])
           printf ",\"mode\":%s", jstr(ENVIRON["A_MODE"])
           printf ",\"scene\":%s", jstr(ENVIRON["A_SCENE"])
           printf ",\"requested_model\":%s", jstr(ENVIRON["A_REQ_MODEL"])

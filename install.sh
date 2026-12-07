@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Installer and updater for the Antigravity `codex-worker` skill.
+# Installer and updater for the `codex-worker` skill (default target: Antigravity's skills dir;
+# Claude Code users can install the plugin instead or pass --target ~/.claude/skills/codex-worker).
 # Supports remote one-liner install (`curl ... | bash`) as well as local repo install/link.
 # Compatible with macOS system /bin/bash 3.2 and Linux GNU Bash 5+.
 
-DEFAULT_REPO="Castor6/antigravity-codex-workflow"
+DEFAULT_REPO="Castor6/codex-worker"
 DEFAULT_REF="main"
 DEFAULT_TARGET="${HOME}/.gemini/config/skills/codex-worker"
 MARKER_FILE=".codex-worker-install.json"
+# Keep this value unchanged across the repo rename: existing installs are recognized by it.
 MARKER_MANAGED_BY="antigravity-codex-workflow-installer"
 
 REPO="${ACW_REPO:-$DEFAULT_REPO}"
@@ -36,14 +38,15 @@ usage() {
   cat <<'EOF'
 Usage: install.sh [OPTIONS]
 
-Install, update, or uninstall the Antigravity `codex-worker` skill into
-~/.gemini/config/skills/codex-worker without touching ~/.agents.
+Install, update, or uninstall the `codex-worker` skill into
+~/.gemini/config/skills/codex-worker (Antigravity) without touching ~/.agents.
+Claude Code: install the plugin, or pass --target ~/.claude/skills/codex-worker.
 
 Options:
   --target <dir>     Install directory (default: ~/.gemini/config/skills/codex-worker)
   --ref <git-ref>    Git branch, tag, or commit SHA to download (default: main)
   --repo <owner/repo>
-                     GitHub repository (default: Castor6/antigravity-codex-workflow)
+                     GitHub repository (default: Castor6/codex-worker)
   --source <dir>     Install from an existing local repository checkout
   --archive <file>   Install from a local .tar.gz archive instead of downloading
   --link             Symlink target to local skills/codex-worker (local source only)
@@ -54,16 +57,16 @@ Options:
 
 Examples:
   # Install or update directly from GitHub (no git clone required)
-  curl -fsSL https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash
 
   # Pin a specific tag or branch
-  curl -fsSL https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.sh | bash -s -- --ref v1.0.0
+  curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --ref v1.0.0
 
   # Symlink from a local clone for development
   ./install.sh --link
 
   # Uninstall
-  curl -fsSL https://raw.githubusercontent.com/Castor6/antigravity-codex-workflow/main/install.sh | bash -s -- --uninstall
+  curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --uninstall
 EOF
 }
 
@@ -162,7 +165,7 @@ validate_target_path() {
   norm="$(normalize_path "$raw")"
   home_norm="$(normalize_path "$HOME")"
   case "$norm" in
-    "/"|"."|".."|"$home_norm"|"$home_norm/.gemini"|"$home_norm/.gemini/config"|"$home_norm/.gemini/config/skills")
+    "/"|"."|".."|"$home_norm"|"$home_norm/.gemini"|"$home_norm/.gemini/config"|"$home_norm/.gemini/config/skills"|"$home_norm/.claude"|"$home_norm/.claude/skills")
       fail "refusing unsafe --target path: $norm" 2
       ;;
   esac

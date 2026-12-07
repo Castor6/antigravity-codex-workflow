@@ -119,7 +119,7 @@ function Invoke-Script {
 
   $psi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
   $psi.EnvironmentVariables['CODEX_WORKER_ACTIVE'] = '0'
-  foreach ($k in @('CODEX_WORKER_MODEL', 'CODEX_WORKER_EFFORT', 'CODEX_WORKER_AUDIT', 'CODEX_WORKER_AUDIT_RAW_LOG', 'CODEX_WORKER_AUDIT_RETENTION_DAYS', 'CODEX_WORKER_AUDIT_DIR', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID')) {
+  foreach ($k in @('CODEX_WORKER_MODEL', 'CODEX_WORKER_EFFORT', 'CODEX_WORKER_AUDIT', 'CODEX_WORKER_AUDIT_RAW_LOG', 'CODEX_WORKER_AUDIT_RETENTION_DAYS', 'CODEX_WORKER_AUDIT_DIR', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT')) {
     $psi.EnvironmentVariables.Remove($k)
   }
 
@@ -419,7 +419,7 @@ exit 0
   Assert-Contains $stats.Stdout 'Matching runs   : 4 (ok: 3, failed: 1, interrupted: 0; success rate: 75.0%)' '--stats reports status counts'
   Assert-Contains $stats.Stdout 'Unique sessions : 3 (resumed runs: 1)' '--stats reports unique sessions and resumes'
   Assert-Contains $stats.Stdout 'Frontier L3 runs: 1' '--stats reports Frontier L3 runs'
-  Assert-Contains $stats.Stdout 'Callers         : antigravity=3, manual=1' '--stats reports callers'
+  Assert-Contains $stats.Stdout 'Callers         : antigravity=3, claude-code=0, manual=1' '--stats reports callers'
   Assert-Contains $stats.Stdout 'Tokens (deduped): 49,000 (raw sum: 69,000)' '--stats deduplicates resumed session tokens'
 
   $statsJsonRes = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--stats', '--json')
@@ -450,6 +450,78 @@ exit 0
 
   $showMiss = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--show', 'nonexistent-run')
   Assert-Eq "$($showMiss.ExitCode)" '1' '--show missing run_id exits 1'
+
+  # 7b. Claude Code caller detection, filters, stats, and --show (separate ledger keeps earlier counts intact)
+  $ccAudit = Join-Path $TmpRoot 'audit-cc'
+  $ccSess1 = 'dddddddd-1111-2222-3333-444444444444'
+  $ccSess2 = 'eeeeeeee-1111-2222-3333-444444444444'
+  $ccBaseEnv = @{
+    PATH                       = $testPath
+    TMPDIR                     = $RunTmp
+    CODEX_WORKER_AUDIT         = 'full'
+    CODEX_WORKER_AUDIT_RAW_LOG = 'on-error'
+    CODEX_WORKER_AUDIT_DIR     = $ccAudit
+  }
+  $ccEnv1 = $ccBaseEnv.Clone()
+  $ccEnv1['CLAUDECODE'] = '1'
+  $ccEnv1['CLAUDE_CODE_SESSION_ID'] = $ccSess1
+  $ccEnv1['CLAUDE_CODE_ENTRYPOINT'] = 'cli'
+  $ccEnv1['MOCK_CODEX_SESSION'] = '77777777-2222-3333-4444-555555555555'
+  $cc1 = Invoke-Script -ScriptPath $Wrapper -EnvOverrides $ccEnv1 -ScriptArgs @('--mode', 'exec', '--scene', 'review.l1', '--sandbox', 'read-only', '--cwd', $RepoA, '--prompt', 'CC review pass')
+  Assert-Eq "$($cc1.ExitCode)" '0' 'Claude Code run exits 0'
+  $ccRun1 = Extract-Header $cc1.Stdout 'run_id'
+
+  # Nested hosts: Claude Code launched under Antigravity is the innermost caller and wins.
+  $ccEnv2 = $ccBaseEnv.Clone()
+  $ccEnv2['CLAUDE_CODE_SESSION_ID'] = $ccSess2
+  $ccEnv2['ANTIGRAVITY_AGENT'] = '1'
+  $ccEnv2['ANTIGRAVITY_CONVERSATION_ID'] = 'ffffffff-1111-2222-3333-444444444444'
+  $ccEnv2['MOCK_CODEX_SESSION'] = '88888888-2222-3333-4444-555555555555'
+  $cc2 = Invoke-Script -ScriptPath $Wrapper -EnvOverrides $ccEnv2 -ScriptArgs @('--mode', 'exec', '--scene', 'review.l1', '--sandbox', 'read-only', '--cwd', $RepoA, '--prompt', 'Nested host pass')
+  $ccRun2 = Extract-Header $cc2.Stdout 'run_id'
+
+  $ccEnv3 = $ccBaseEnv.Clone()
+  $ccEnv3['MOCK_CODEX_SESSION'] = '99999999-2222-3333-4444-555555555555'
+  $cc3 = Invoke-Script -ScriptPath $Wrapper -EnvOverrides $ccEnv3 -ScriptArgs @('--mode', 'exec', '--scene', 'review.l1', '--sandbox', 'read-only', '--cwd', $RepoA, '--prompt', 'Manual pass')
+  $ccRun3 = Extract-Header $cc3.Stdout 'run_id'
+
+  $ccRecs = @{}
+  foreach ($ln in [System.IO.File]::ReadAllLines((Join-Path $ccAudit 'audit.jsonl'), $utf8NoBom)) {
+    if ($ln.Trim()) { $o = $ln | ConvertFrom-Json; $ccRecs[[string]$o.run_id] = $o }
+  }
+  Assert-Eq "$($ccRecs[$ccRun1].caller)" 'claude-code' 'CLAUDECODE=1 records caller=claude-code'
+  Assert-Eq "$($ccRecs[$ccRun1].claude_session_id)" $ccSess1 'Claude Code session id is recorded'
+  Assert-Eq "$($ccRecs[$ccRun1].claude_entrypoint)" 'cli' 'Claude Code entrypoint is recorded'
+  Assert-Eq "$($ccRecs[$ccRun2].caller)" 'claude-code' 'Claude Code wins over inherited Antigravity env'
+  Assert-Eq "$($ccRecs[$ccRun2].antigravity_conversation_id)" 'ffffffff-1111-2222-3333-444444444444' 'inherited Antigravity id is still recorded'
+  Assert-Eq "$($ccRecs[$ccRun3].caller)" 'manual' 'no host env records caller=manual'
+
+  $ccCaller = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccAudit, '--caller', 'claude-code', '--recent', '20')
+  Assert-Contains $ccCaller.Stdout 'Showing 2 of 2 matching run(s)' '--caller claude-code filters Claude Code runs'
+  Assert-NotContains $ccCaller.Stdout $ccRun3 '--caller claude-code excludes manual runs'
+  Assert-Contains $ccCaller.Stdout 'eeeeeeee' '--recent CONV column prefers the Claude Code session when nested'
+
+  $ccConv = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccAudit, '--conversation', $ccSess1, '--recent', '20')
+  Assert-Contains $ccConv.Stdout 'Showing 1 of 1 matching run(s)' '--conversation matches a Claude Code session id'
+  Assert-Contains $ccConv.Stdout $ccRun1 '--conversation returns the matching Claude Code run'
+
+  $ccStats = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccAudit, '--stats')
+  Assert-Contains $ccStats.Stdout 'Callers         : antigravity=0, claude-code=2, manual=1' '--stats counts Claude Code callers'
+  Assert-Contains $ccStats.Stdout 'Conversations   : 2 unique host conversation(s)' '--stats counts Claude Code sessions as host conversations'
+  $ccStatsObj = (Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccAudit, '--stats', '--json')).Stdout | ConvertFrom-Json
+  Assert-Eq "$($ccStatsObj.claude_code_runs)" '2' '--stats --json reports claude_code_runs'
+  Assert-Eq "$($ccStatsObj.manual_runs)" '1' '--stats --json reports manual_runs alongside claude_code_runs'
+
+  $ccShow = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccAudit, '--show', $ccRun1)
+  Assert-Contains $ccShow.Stdout 'caller         : claude-code' '--show prints claude-code caller'
+  Assert-Contains $ccShow.Stdout 'claude-code    : cd "' '--show prefixes the resume command with the project directory'
+  Assert-Contains $ccShow.Stdout "claude --resume $ccSess1" '--show prints the claude --resume command'
+  Assert-Contains $ccShow.Stdout 'cc_entrypoint  : cli' '--show prints the Claude Code entrypoint'
+  Assert-NotContains $ccShow.Stdout 'conversation://' '--show omits conversation:// for Claude Code-only runs'
+
+  $ccBad = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccAudit, '--caller', 'bogus', '--recent', '5')
+  Assert-Eq "$($ccBad.ExitCode)" '2' '--caller rejects unknown values'
+  Assert-Contains $ccBad.Combined 'expected antigravity|claude-code|manual' '--caller error lists claude-code'
 
   # 8. --prune --dry-run and real --prune
   $oldRunDir = Join-Path $AuditDir 'runs\2020-01\20200101T000000Z_old00001'
@@ -675,6 +747,7 @@ exit 0
       Assert-Eq "$($metaObj.sessions_enabled)" 'True' '--serve /api/meta reports sessions_enabled by default'
       Assert-Eq "$($metaObj.active_supported)" 'True' '--serve /api/meta reports active_supported'
       Assert-Eq "$($metaObj.server)" 'audit_codex.ps1' '--serve /api/meta identifies the server'
+      Assert-Eq ([string]$metaObj.script_path).ToLowerInvariant() $Auditor.ToLowerInvariant() '--serve /api/meta reports its own script_path'
       Assert-Eq "$($metaObj.runtime)" 'powershell' '--serve /api/meta reports powershell runtime'
 
       $ledger = Invoke-RawHttp -Port $servePort -Path '/api/ledger'

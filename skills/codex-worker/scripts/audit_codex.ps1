@@ -64,8 +64,9 @@ Filters (combine with --recent or --stats):
   --scene <name>            Filter by scene (plan|backend|review.l1|review.l2|review.l3|imagegen)
   --mode <name>             Filter by mode (exec|resume|review)
   --status <name>           Filter by status (ok|failed|interrupted)
-  --caller <name>           Filter by caller (antigravity|manual)
-  --conversation <id>       Filter by Antigravity conversation ID
+  --caller <name>           Filter by caller (antigravity|claude-code|manual)
+  --conversation <id>       Filter by host conversation/session ID
+                            (Antigravity conversation or Claude Code session)
   --session <uuid>          Filter by Codex session_id or resumed_session_id
   --days <N>                Filter to the last N days (with --recent/--stats),
                             or snapshot retention window in days (with --prune)
@@ -249,6 +250,17 @@ function Get-PropString {
     return ([DateTimeOffset]$prop.Value).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
   }
   return [string]$prop.Value
+}
+
+# Host conversation id: prefer the Claude Code session when it is the caller
+# (it is the innermost host when nested), otherwise the Antigravity conversation.
+function Get-HostConversationId {
+  param($Rec)
+  $ccs = Get-PropString $Rec 'claude_session_id'
+  if ((Get-PropString $Rec 'caller') -eq 'claude-code' -and $ccs) { return $ccs }
+  $agy = Get-PropString $Rec 'antigravity_conversation_id'
+  if ($agy) { return $agy }
+  return $ccs
 }
 
 function Try-ParseUtcTimestamp {
@@ -482,8 +494,8 @@ if ($script:ModeFilter -and $script:ModeFilter -notin @('exec', 'resume', 'revie
 if ($script:StatusFilter -and $script:StatusFilter -notin @('ok', 'failed', 'interrupted')) {
   Fail-Arg "error: unsupported --status '$($script:StatusFilter)' (expected ok|failed|interrupted)"
 }
-if ($script:CallerFilter -and $script:CallerFilter -notin @('antigravity', 'manual')) {
-  Fail-Arg "error: unsupported --caller '$($script:CallerFilter)' (expected antigravity|manual)"
+if ($script:CallerFilter -and $script:CallerFilter -notin @('antigravity', 'claude-code', 'manual')) {
+  Fail-Arg "error: unsupported --caller '$($script:CallerFilter)' (expected antigravity|claude-code|manual)"
 }
 
 $userHome = [Environment]::GetFolderPath('UserProfile')
@@ -1437,6 +1449,7 @@ if ($script:Action -eq 'serve') {
           sessions_enabled = [bool]$script:SessionsEnabled
           active_supported = $true
           server           = 'audit_codex.ps1'
+          script_path      = (Join-Path $PSScriptRoot 'audit_codex.ps1')
           runtime          = 'powershell'
           api_version      = 1
         }) $headOnly
@@ -1817,6 +1830,7 @@ if (-not (Test-Path -LiteralPath $auditFile -PathType Leaf)) {
       resumed_runs         = 0
       l3_runs              = 0
       antigravity_runs     = 0
+      claude_code_runs     = 0
       manual_runs          = 0
       unique_conversations = 0
       total_duration_ms    = 0
@@ -1886,6 +1900,8 @@ if ($script:Action -eq 'show') {
   $cv = Get-PropString $r 'antigravity_conversation_id'
   $tj = Get-PropString $r 'antigravity_trajectory_id'
   $pj = Get-PropString $r 'antigravity_project_id'
+  $ccs = Get-PropString $r 'claude_session_id'
+  $cce = Get-PropString $r 'claude_entrypoint'
   $md = Get-PropString $r 'mode'
   $sc = Get-PropString $r 'scene'
   $em = Get-PropString $r 'effective_model'
@@ -1915,6 +1931,12 @@ if ($script:Action -eq 'show') {
   if ($cv) { [Console]::Out.WriteLine("antigravity    : conversation://$cv") }
   if ($tj) { [Console]::Out.WriteLine("trajectory_id  : $tj") }
   if ($pj) { [Console]::Out.WriteLine("project_id     : $pj") }
+  if ($ccs) {
+    # Claude Code resolves --resume against the project directory it was started in.
+    if ($rr) { [Console]::Out.WriteLine("claude-code    : cd `"$rr`" && claude --resume $ccs") }
+    else { [Console]::Out.WriteLine("claude-code    : claude --resume $ccs") }
+    if ($cce) { [Console]::Out.WriteLine("cc_entrypoint  : $cce") }
+  }
   [Console]::Out.WriteLine("mode / scene   : $md / $(if ($sc) { $sc } else { '-' })")
   [Console]::Out.WriteLine("model / effort : $(if ($em) { $em } else { '-' }) (req: $(if ($rm) { $rm } else { '-' })) / $(if ($ee) { $ee } else { '-' }) (req: $(if ($re) { $re } else { '-' }))")
   [Console]::Out.WriteLine("sandbox        : $(if ($sb) { $sb } else { '-' }) (worktree: $(if ($wt) { $wt.ToLowerInvariant() } else { 'false' }))")
@@ -1965,6 +1987,7 @@ $intRuns = 0
 $resumedRuns = 0
 $l3Runs = 0
 $agyRuns = 0
+$ccRuns = 0
 $manRuns = 0
 $uniqSess = @{}
 $uniqConv = @{}
@@ -2020,7 +2043,7 @@ foreach ($ln in $rawLines) {
   if ($script:ModeFilter -and (Get-PropString $r 'mode') -cne $script:ModeFilter) { continue }
   if ($script:StatusFilter -and (Get-PropString $r 'status') -cne $script:StatusFilter) { continue }
   if ($script:CallerFilter -and (Get-PropString $r 'caller') -cne $script:CallerFilter) { continue }
-  if ($script:ConvFilter -and (Get-PropString $r 'antigravity_conversation_id') -cne $script:ConvFilter) { continue }
+  if ($script:ConvFilter -and (Get-PropString $r 'antigravity_conversation_id') -cne $script:ConvFilter -and (Get-PropString $r 'claude_session_id') -cne $script:ConvFilter) { continue }
   if ($script:SessionFilter -and (Get-PropString $r 'session_id') -cne $script:SessionFilter -and (Get-PropString $r 'resumed_session_id') -cne $script:SessionFilter) { continue }
 
   if ($script:RepoFilter) {
@@ -2058,8 +2081,9 @@ foreach ($ln in $rawLines) {
     if ($sid) { $uniqSess[$sid] = $true }
     if ((Get-PropString $r 'mode') -eq 'resume') { $resumedRuns++ }
     if ((Get-PropString $r 'scene') -eq 'review.l3') { $l3Runs++ }
-    if ((Get-PropString $r 'caller') -eq 'antigravity') { $agyRuns++ } else { $manRuns++ }
-    $cv = Get-PropString $r 'antigravity_conversation_id'
+    $cl = Get-PropString $r 'caller'
+    if ($cl -eq 'antigravity') { $agyRuns++ } elseif ($cl -eq 'claude-code') { $ccRuns++ } else { $manRuns++ }
+    $cv = Get-HostConversationId $r
     if ($cv) { $uniqConv[$cv] = $true }
 
     $durVal = [long]0
@@ -2119,7 +2143,7 @@ if ($script:Action -eq 'recent') {
     $durVal = [long]0
     [void][long]::TryParse((Get-PropString $r 'duration_ms'), [ref]$durVal)
     $tokS = if ($m.HasTok) { Format-Commas $m.TokVal } else { '-' }
-    $cv = Get-PropString $r 'antigravity_conversation_id'
+    $cv = Get-HostConversationId $r
     $cvShort = if ($cv.Length -ge 8) { $cv.Substring(0, 8) } elseif ($cv) { $cv } else { '-' }
     $line = '{0,-25} {1,-19} {2,-16} {3,-9} {4,-14} {5,-6} {6,-11} {7,7} {8,9} {9,-8} {10}' -f `
       (Get-PropString $r 'run_id'), $ts, (Format-Trunc (Get-RepoBaseName $rp) 16), (Format-Trunc $sc 9), `
@@ -2158,6 +2182,7 @@ if ($script:JsonOut) {
     resumed_runs         = $resumedRuns
     l3_runs              = $l3Runs
     antigravity_runs     = $agyRuns
+    claude_code_runs     = $ccRuns
     manual_runs          = $manRuns
     unique_conversations = $uniqConv.psbase.Count
     total_duration_ms    = $totDur
@@ -2193,8 +2218,8 @@ function Write-GroupTable {
   $matched.Count, $okRuns, $failRuns, $intRuns, $succPct.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture)))
 [Console]::Out.WriteLine("Unique sessions : $($uniqSess.psbase.Count) (resumed runs: $resumedRuns)")
 [Console]::Out.WriteLine("Frontier L3 runs: $l3Runs")
-[Console]::Out.WriteLine("Callers         : antigravity=$agyRuns, manual=$manRuns")
-[Console]::Out.WriteLine("Antigravity conv: $($uniqConv.psbase.Count) unique conversation(s)")
+[Console]::Out.WriteLine("Callers         : antigravity=$agyRuns, claude-code=$ccRuns, manual=$manRuns")
+[Console]::Out.WriteLine("Conversations   : $($uniqConv.psbase.Count) unique host conversation(s)")
 [Console]::Out.WriteLine("Total duration  : $(Format-Duration $totDur) (avg: $(Format-Duration $avgDur))")
 [Console]::Out.WriteLine("Tokens (deduped): $(Format-Commas $dedupTok) (raw sum: $(Format-Commas $rawTok))")
 

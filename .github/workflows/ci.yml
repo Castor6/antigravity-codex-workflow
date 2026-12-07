@@ -16,6 +16,8 @@ jobs:
         run: bash tests/audit_codex.test.sh
       - name: Run installer tests (Linux Bash)
         run: bash tests/install.test.sh
+      - name: Run plugin manifest tests (Linux Bash)
+        run: bash tests/plugin.test.sh
 
   test-macos-bash32:
     runs-on: macos-latest
@@ -29,6 +31,8 @@ jobs:
         run: /bin/bash tests/audit_codex.test.sh
       - name: Run installer tests (macOS system /bin/bash 3.2)
         run: /bin/bash tests/install.test.sh
+      - name: Run plugin manifest tests (macOS system /bin/bash 3.2)
+        run: /bin/bash tests/plugin.test.sh
 
   test-windows-powershell:
     runs-on: windows-latest
