@@ -23,6 +23,9 @@ REPO_B="$TMP_ROOT/repo-beta"
 AUDIT_DIR="$TMP_ROOT/audit-home"
 mkdir -p -- "$RUN_TMP" "$FAKE_BIN" "$REPO_A/subdir" "$REPO_B"
 
+# Isolate caller detection from the host agent running this test (e.g. Claude Code or Antigravity).
+unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_PROJECT_ID 2>/dev/null || true
+
 # Isolate git commands from any caller GIT_DIR/GIT_WORK_TREE/signing/hook environment.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT 2>/dev/null || true
 export GIT_CONFIG_NOSYSTEM=1
@@ -382,8 +385,8 @@ STATS_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --stats)"
 assert_contains "$STATS_OUT" "Matching runs   : 5 (ok: 3, failed: 1, interrupted: 1; success rate: 60.0%)" "--stats counts statuses accurately"
 assert_contains "$STATS_OUT" "Unique sessions : 4 (resumed runs: 1)" "--stats counts unique sessions and resumes"
 assert_contains "$STATS_OUT" "Frontier L3 runs: 1" "--stats highlights Frontier L3 count"
-assert_contains "$STATS_OUT" "Callers         : antigravity=4, manual=1" "--stats counts callers accurately"
-assert_contains "$STATS_OUT" "Antigravity conv: 3 unique conversation(s)" "--stats counts unique Antigravity conversations"
+assert_contains "$STATS_OUT" "Callers         : antigravity=4, claude-code=0, manual=1" "--stats counts callers accurately"
+assert_contains "$STATS_OUT" "Conversations   : 3 unique host conversation(s)" "--stats counts unique Antigravity conversations"
 assert_contains "$STATS_OUT" "Tokens (deduped): 49,000 (raw sum: 69,000)" "--stats deduplicates resumed session tokens"
 
 STATS_JSON="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --stats --json)"
@@ -419,6 +422,82 @@ set -e
 assert_eq "$RC_AMBIG" "2" "--show exits 2 on ambiguous prefix"
 assert_contains "$ERR_AMBIG" "ambiguous run_id prefix" "--show prints actionable ambiguity error"
 assert_eq "$RC_MISS" "1" "--show exits 1 on missing run_id"
+
+# 8b. Claude Code caller detection, filters, stats, and --show (separate ledger keeps earlier counts intact)
+CC_AUDIT="$TMP_ROOT/audit-cc"
+CC_SESS_1="dddddddd-1111-2222-3333-444444444444"
+CC_SESS_2="eeeeeeee-1111-2222-3333-444444444444"
+CC_OUT_1="$(
+  PATH="$FAKE_BIN:$PATH" \
+  CODEX_WORKER_AUDIT_DIR="$CC_AUDIT" \
+  CLAUDECODE=1 \
+  CLAUDE_CODE_SESSION_ID="$CC_SESS_1" \
+  CLAUDE_CODE_ENTRYPOINT="cli" \
+  MOCK_CODEX_SESSION="77777777-2222-3333-4444-555555555555" \
+  MOCK_CODEX_TOKENS="1,000" \
+  bash "$WRAPPER" --mode exec --scene review.l1 --sandbox read-only --cwd "$REPO_A" --prompt "CC review pass"
+)"
+CC_RUN_1="$(grep -m1 '^run_id:' <<<"$CC_OUT_1" | sed 's/^run_id:[[:space:]]*//')"
+assert_contains "$CC_OUT_1" "status: ok (exit 0)" "Claude Code run succeeds"
+CC_LINE_1="$(grep -F "\"run_id\":\"$CC_RUN_1\"" "$CC_AUDIT/audit.jsonl")"
+assert_contains "$CC_LINE_1" '"caller":"claude-code"' "CLAUDECODE=1 records caller=claude-code"
+assert_contains "$CC_LINE_1" "\"claude_session_id\":\"$CC_SESS_1\"" "Claude Code session id is recorded"
+assert_contains "$CC_LINE_1" '"claude_entrypoint":"cli"' "Claude Code entrypoint is recorded"
+
+# Nested hosts: Claude Code launched under Antigravity is the innermost caller and wins.
+CC_OUT_2="$(
+  PATH="$FAKE_BIN:$PATH" \
+  CODEX_WORKER_AUDIT_DIR="$CC_AUDIT" \
+  CLAUDE_CODE_SESSION_ID="$CC_SESS_2" \
+  ANTIGRAVITY_AGENT=1 \
+  ANTIGRAVITY_CONVERSATION_ID="ffffffff-1111-2222-3333-444444444444" \
+  MOCK_CODEX_SESSION="88888888-2222-3333-4444-555555555555" \
+  MOCK_CODEX_TOKENS="2,000" \
+  bash "$WRAPPER" --mode exec --scene review.l1 --sandbox read-only --cwd "$REPO_A" --prompt "Nested host pass"
+)"
+CC_RUN_2="$(grep -m1 '^run_id:' <<<"$CC_OUT_2" | sed 's/^run_id:[[:space:]]*//')"
+CC_LINE_2="$(grep -F "\"run_id\":\"$CC_RUN_2\"" "$CC_AUDIT/audit.jsonl")"
+assert_contains "$CC_LINE_2" '"caller":"claude-code"' "Claude Code wins over inherited Antigravity env"
+assert_contains "$CC_LINE_2" '"antigravity_conversation_id":"ffffffff-1111-2222-3333-444444444444"' "inherited Antigravity id is still recorded"
+
+CC_OUT_3="$(
+  PATH="$FAKE_BIN:$PATH" \
+  CODEX_WORKER_AUDIT_DIR="$CC_AUDIT" \
+  MOCK_CODEX_SESSION="99999999-2222-3333-4444-555555555555" \
+  bash "$WRAPPER" --mode exec --scene review.l1 --sandbox read-only --cwd "$REPO_A" --prompt "Manual pass"
+)"
+CC_RUN_3="$(grep -m1 '^run_id:' <<<"$CC_OUT_3" | sed 's/^run_id:[[:space:]]*//')"
+CC_LINE_3="$(grep -F "\"run_id\":\"$CC_RUN_3\"" "$CC_AUDIT/audit.jsonl")"
+assert_contains "$CC_LINE_3" '"caller":"manual"' "no host env records caller=manual"
+assert_contains "$CC_LINE_3" '"claude_session_id":""' "manual run records empty claude_session_id"
+
+CC_CALLER_OUT="$(bash "$AUDITOR" --dir "$CC_AUDIT" --caller claude-code --recent 20)"
+assert_contains "$CC_CALLER_OUT" "Showing 2 of 2 matching run(s)" "--caller claude-code filters Claude Code runs"
+assert_not_contains "$CC_CALLER_OUT" "$CC_RUN_3" "--caller claude-code excludes manual runs"
+assert_contains "$CC_CALLER_OUT" "eeeeeeee" "--recent CONV column prefers the Claude Code session when nested"
+
+CC_CONV_OUT="$(bash "$AUDITOR" --dir "$CC_AUDIT" --conversation "$CC_SESS_1" --recent 20)"
+assert_contains "$CC_CONV_OUT" "Showing 1 of 1 matching run(s)" "--conversation matches a Claude Code session id"
+assert_contains "$CC_CONV_OUT" "$CC_RUN_1" "--conversation returns the matching Claude Code run"
+
+CC_STATS_OUT="$(bash "$AUDITOR" --dir "$CC_AUDIT" --stats)"
+assert_contains "$CC_STATS_OUT" "Callers         : antigravity=0, claude-code=2, manual=1" "--stats counts Claude Code callers"
+assert_contains "$CC_STATS_OUT" "Conversations   : 2 unique host conversation(s)" "--stats counts Claude Code sessions as host conversations"
+CC_STATS_JSON="$(bash "$AUDITOR" --dir "$CC_AUDIT" --stats --json)"
+assert_contains "$CC_STATS_JSON" '"antigravity_runs":0,"claude_code_runs":2,"manual_runs":1' "--stats --json reports claude_code_runs"
+
+CC_SHOW_OUT="$(bash "$AUDITOR" --dir "$CC_AUDIT" --show "$CC_RUN_1")"
+assert_contains "$CC_SHOW_OUT" "caller         : claude-code" "--show prints claude-code caller"
+assert_contains "$CC_SHOW_OUT" "claude-code    : cd \"$REPO_A\" && claude --resume $CC_SESS_1" "--show prints the claude --resume command"
+assert_contains "$CC_SHOW_OUT" "cc_entrypoint  : cli" "--show prints the Claude Code entrypoint"
+assert_not_contains "$CC_SHOW_OUT" "conversation://" "--show omits conversation:// for Claude Code-only runs"
+
+set +e
+ERR_CALLER="$(bash "$AUDITOR" --dir "$CC_AUDIT" --caller bogus --recent 5 2>&1)"
+RC_CALLER=$?
+set -e
+assert_eq "$RC_CALLER" "2" "--caller rejects unknown values"
+assert_contains "$ERR_CALLER" "expected antigravity|claude-code|manual" "--caller error lists claude-code"
 
 # 9. --prune --dry-run and real --prune (preserves audit.jsonl and recent snapshots)
 OLD_RUN_DIR="$AUDIT_DIR/runs/2020-01/20200101T000000Z_old00001"
@@ -821,6 +900,7 @@ RJSONL
       assert_contains "$meta_res" '"sessions_enabled":true' "--serve ($label) /api/meta reports sessions_enabled by default"
       assert_contains "$meta_res" '"active_supported":true' "--serve ($label) /api/meta reports active_supported"
       assert_contains "$meta_res" '"server":"audit_codex.sh"' "--serve ($label) /api/meta identifies the server"
+      assert_contains "$meta_res" '/skills/codex-worker/scripts/audit_codex.sh"' "--serve ($label) /api/meta reports its own script_path"
       assert_contains "$meta_res" "\"runtime\":\"$runtime_name\"" "--serve ($label) /api/meta reports expected runtime"
 
       ledger_res="$(http_req "$port" api/ledger)"

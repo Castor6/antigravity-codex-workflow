@@ -436,6 +436,14 @@ function Get-EnvString {
   return ''
 }
 
+# Identify the coordinating host agent from the inherited environment.
+# Claude Code is checked first: when hosts nest, it is the innermost caller.
+function Get-CallerKind {
+  if ((Get-EnvString 'CLAUDECODE') -eq '1' -or (Get-EnvString 'CLAUDE_CODE_SESSION_ID')) { return 'claude-code' }
+  if ((Get-EnvString 'ANTIGRAVITY_AGENT') -eq '1' -or (Get-EnvString 'ANTIGRAVITY_CONVERSATION_ID')) { return 'antigravity' }
+  return 'manual'
+}
+
 function Expand-UserHomePath {
   param([string]$PathValue, [string]$UserHomeDir)
   if (-not $PathValue) { return '' }
@@ -643,11 +651,12 @@ function Write-ActiveRecord {
     return
   }
   try {
-    $agyAgent = Get-EnvString 'ANTIGRAVITY_AGENT'
     $agyConv = Get-EnvString 'ANTIGRAVITY_CONVERSATION_ID'
     $agyTraj = Get-EnvString 'ANTIGRAVITY_TRAJECTORY_ID'
     $agyProj = Get-EnvString 'ANTIGRAVITY_PROJECT_ID'
-    $caller = if ($agyAgent -eq '1' -or $agyConv) { 'antigravity' } else { 'manual' }
+    $ccSession = Get-EnvString 'CLAUDE_CODE_SESSION_ID'
+    $ccEntry = Get-EnvString 'CLAUDE_CODE_ENTRYPOINT'
+    $caller = Get-CallerKind
     $callerCwd = if ($script:Mode -eq 'resume' -and -not $script:CwdSet) { '' } else { $script:Cwd }
     $repoRoot = ''
     $gitBranch = ''
@@ -690,6 +699,8 @@ function Write-ActiveRecord {
       antigravity_conversation_id = $agyConv
       antigravity_trajectory_id   = $agyTraj
       antigravity_project_id      = $agyProj
+      claude_session_id           = $ccSession
+      claude_entrypoint           = $ccEntry
       mode                        = $script:Mode
       scene                       = $script:Scene
       requested_model             = $script:Model
@@ -775,11 +786,12 @@ function Record-Audit {
       }
     }
 
-    $agyAgent = Get-EnvString 'ANTIGRAVITY_AGENT'
     $agyConv = Get-EnvString 'ANTIGRAVITY_CONVERSATION_ID'
     $agyTraj = Get-EnvString 'ANTIGRAVITY_TRAJECTORY_ID'
     $agyProj = Get-EnvString 'ANTIGRAVITY_PROJECT_ID'
-    $caller = if ($agyAgent -eq '1' -or $agyConv) { 'antigravity' } else { 'manual' }
+    $ccSession = Get-EnvString 'CLAUDE_CODE_SESSION_ID'
+    $ccEntry = Get-EnvString 'CLAUDE_CODE_ENTRYPOINT'
+    $caller = Get-CallerKind
 
     $callerCwd = if ($script:Mode -eq 'resume' -and -not $script:CwdSet) { '' } else { $script:Cwd }
     $effectiveCwd = if ($script:ExtractedWorkdir) { $script:ExtractedWorkdir } else { $callerCwd }
@@ -834,6 +846,8 @@ function Record-Audit {
       antigravity_conversation_id = $agyConv
       antigravity_trajectory_id   = $agyTraj
       antigravity_project_id      = $agyProj
+      claude_session_id           = $ccSession
+      claude_entrypoint           = $ccEntry
       mode                        = $script:Mode
       scene                       = $script:Scene
       requested_model             = $script:Model

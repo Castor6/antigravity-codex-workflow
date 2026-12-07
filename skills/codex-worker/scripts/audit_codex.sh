@@ -55,8 +55,9 @@ Filters (combine with --recent or --stats):
   --scene <name>            Filter by scene (plan|backend|review.l1|review.l2|review.l3|imagegen)
   --mode <name>             Filter by mode (exec|resume|review)
   --status <name>           Filter by status (ok|failed|interrupted)
-  --caller <name>           Filter by caller (antigravity|manual)
-  --conversation <id>       Filter by Antigravity conversation ID
+  --caller <name>           Filter by caller (antigravity|claude-code|manual)
+  --conversation <id>       Filter by host conversation/session ID
+                            (Antigravity conversation or Claude Code session)
   --session <uuid>          Filter by Codex session_id or resumed_session_id
   --days <N>                Filter to the last N days (with --recent/--stats),
                             or snapshot retention window in days (with --prune)
@@ -341,8 +342,8 @@ fi
 
 if [[ -n "$CALLER_FILTER" ]]; then
   case "$CALLER_FILTER" in
-    antigravity|manual) ;;
-    *) echo "error: unsupported --caller '$CALLER_FILTER' (expected antigravity|manual)" >&2; exit 2 ;;
+    antigravity|claude-code|manual) ;;
+    *) echo "error: unsupported --caller '$CALLER_FILTER' (expected antigravity|claude-code|manual)" >&2; exit 2 ;;
   esac
 fi
 
@@ -416,6 +417,8 @@ if [[ "$ACTION" == "serve" ]]; then
   done
   SCRIPT_DIR="$(CDPATH= cd -P -- "$(dirname -- "$SCRIPT_SOURCE")" && pwd -P)"
   VIEWER_HTML="$SCRIPT_DIR/audit_viewer.html"
+  # Lets the dashboard print copyable CLI commands for wherever this skill is installed.
+  export ACW_SERVE_SCRIPT="$SCRIPT_DIR/$(basename -- "$SCRIPT_SOURCE")"
   if [[ ! -f "$VIEWER_HTML" ]]; then
     echo "error: dashboard page not found next to this script: $VIEWER_HTML" >&2
     exit 1
@@ -1401,6 +1404,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "sessions_enabled": sessions_enabled,
                 "active_supported": True,
                 "server": "audit_codex.sh",
+                "script_path": os.environ.get("ACW_SERVE_SCRIPT", ""),
                 "runtime": "python3",
                 "api_version": 1,
             })
@@ -2305,6 +2309,7 @@ function handleRequest(req, res) {
       sessions_enabled: sessionsEnabled,
       active_supported: true,
       server: 'audit_codex.sh',
+      script_path: process.env.ACW_SERVE_SCRIPT || '',
       runtime: 'node',
       api_version: 1,
     }, headOnly);
@@ -2644,7 +2649,7 @@ if [[ ! -f "$AUDIT_FILE" ]]; then
   elif [[ "$ACTION" == "stats" && "$JSON_OUT" -eq 1 ]]; then
     ESC_AUDIT_DIR="${AUDIT_DIR//\\/\\\\}"
     ESC_AUDIT_DIR="${ESC_AUDIT_DIR//\"/\\\"}"
-    printf '{"audit_dir":"%s","matching_runs":0,"ok_runs":0,"failed_runs":0,"interrupted_runs":0,"unique_sessions":0,"resumed_runs":0,"l3_runs":0,"antigravity_runs":0,"manual_runs":0,"unique_conversations":0,"total_duration_ms":0,"avg_duration_ms":0,"deduped_tokens":0,"raw_tokens":0,"by_scene":{},"by_model":{},"by_repo":{}}\n' "$ESC_AUDIT_DIR"
+    printf '{"audit_dir":"%s","matching_runs":0,"ok_runs":0,"failed_runs":0,"interrupted_runs":0,"unique_sessions":0,"resumed_runs":0,"l3_runs":0,"antigravity_runs":0,"claude_code_runs":0,"manual_runs":0,"unique_conversations":0,"total_duration_ms":0,"avg_duration_ms":0,"deduped_tokens":0,"raw_tokens":0,"by_scene":{},"by_model":{},"by_repo":{}}\n' "$ESC_AUDIT_DIR"
     exit 0
   elif [[ "$JSON_OUT" -eq 1 ]]; then
     exit 0
@@ -2826,6 +2831,7 @@ if [[ "$ACTION" == "show" ]]; then
   fi
 
   R_RUN_ID="" R_STARTED="" R_FINISHED="" R_DUR="" R_CALLER="" R_CONV="" R_TRAJ="" R_PROJ=""
+  R_CC_SESSION="" R_CC_ENTRY=""
   R_MODE="" R_SCENE="" R_REQ_MODEL="" R_EFF_MODEL="" R_REQ_EFFORT="" R_EFF_EFFORT=""
   R_SANDBOX="" R_WORKTREE="" R_REVFLAG="" R_REPO="" R_CWD="" R_EFF_CWD="" R_BRANCH="" R_HEAD=""
   R_SESSION="" R_RESUMED="" R_STATUS="" R_EXIT="" R_TOKENS="" R_RUN_DIR="" R_PROMPT_FILE="" R_OUT_FILE="" R_LOG_FILE=""
@@ -2845,6 +2851,8 @@ if [[ "$ACTION" == "show" ]]; then
           antigravity_conversation_id) R_CONV="$v" ;;
           antigravity_trajectory_id) R_TRAJ="$v" ;;
           antigravity_project_id) R_PROJ="$v" ;;
+          claude_session_id) R_CC_SESSION="$v" ;;
+          claude_entrypoint) R_CC_ENTRY="$v" ;;
           mode) R_MODE="$v" ;;
           scene) R_SCENE="$v" ;;
           requested_model) R_REQ_MODEL="$v" ;;
@@ -2880,6 +2888,15 @@ if [[ "$ACTION" == "show" ]]; then
   [[ -n "$R_CONV" ]] && echo "antigravity    : conversation://$R_CONV"
   [[ -n "$R_TRAJ" ]] && echo "trajectory_id  : $R_TRAJ"
   [[ -n "$R_PROJ" ]] && echo "project_id     : $R_PROJ"
+  if [[ -n "$R_CC_SESSION" ]]; then
+    # Claude Code resolves --resume against the project directory it was started in.
+    if [[ -n "$R_REPO" ]]; then
+      echo "claude-code    : cd \"$R_REPO\" && claude --resume $R_CC_SESSION"
+    else
+      echo "claude-code    : claude --resume $R_CC_SESSION"
+    fi
+    [[ -n "$R_CC_ENTRY" ]] && echo "cc_entrypoint  : $R_CC_ENTRY"
+  fi
   echo "mode / scene   : $R_MODE / ${R_SCENE:--}"
   echo "model / effort : ${R_EFF_MODEL:--} (req: ${R_REQ_MODEL:--}) / ${R_EFF_EFFORT:--} (req: ${R_REQ_EFFORT:--})"
   echo "sandbox        : ${R_SANDBOX:--} (worktree: ${R_WORKTREE:-false})"
@@ -3178,7 +3195,7 @@ awk '
     total_ledger = 0
     match_count = 0
     ok_runs = 0; fail_runs = 0; int_runs = 0
-    resumed_runs = 0; l3_runs = 0; agy_runs = 0; man_runs = 0
+    resumed_runs = 0; l3_runs = 0; agy_runs = 0; cc_runs = 0; man_runs = 0
     tot_dur = 0; dedup_tok = 0; raw_tok = 0
   }
   {
@@ -3211,7 +3228,7 @@ awk '
     if (f_mode != "" && r["mode"] != f_mode) next
     if (f_status != "" && r["status"] != f_status) next
     if (f_caller != "" && r["caller"] != f_caller) next
-    if (f_conv != "" && r["antigravity_conversation_id"] != f_conv) next
+    if (f_conv != "" && r["antigravity_conversation_id"] != f_conv && r["claude_session_id"] != f_conv) next
     if (f_sess != "" && r["session_id"] != f_sess && r["resumed_session_id"] != f_sess) next
 
     if (f_repo != "") {
@@ -3232,6 +3249,10 @@ awk '
     }
 
     match_count++
+    # Host conversation id: prefer the Claude Code session when it is the caller
+    # (it is the innermost host when nested), otherwise the Antigravity conversation.
+    conv_id = ((r["caller"] == "claude-code" && r["claude_session_id"] != "") ? r["claude_session_id"] : r["antigravity_conversation_id"])
+    if (conv_id == "") conv_id = r["claude_session_id"]
     if (action == "recent") {
       m_raw[match_count] = $0
       m_rid[match_count] = r["run_id"]
@@ -3243,7 +3264,7 @@ awk '
       m_status[match_count] = r["status"]
       m_dur[match_count] = r["duration_ms"] + 0
       m_tok[match_count] = (has_tok ? tok_raw : "")
-      m_conv[match_count] = r["antigravity_conversation_id"]
+      m_conv[match_count] = conv_id
       m_prev[match_count] = r["prompt_preview"]
     } else {
       st = r["status"]
@@ -3255,8 +3276,9 @@ awk '
       if (r["mode"] == "resume") resumed_runs++
       if (r["scene"] == "review.l3") l3_runs++
       if (r["caller"] == "antigravity") agy_runs++
+      else if (r["caller"] == "claude-code") cc_runs++
       else man_runs++
-      if (r["antigravity_conversation_id"] != "") uniq_conv[r["antigravity_conversation_id"]] = 1
+      if (conv_id != "") uniq_conv[conv_id] = 1
 
       tot_dur += (r["duration_ms"] + 0)
       dedup_tok += delta_tok
@@ -3314,8 +3336,8 @@ awk '
     succ_pct = (match_count > 0 ? (ok_runs * 100.0 / match_count) : 0.0)
 
     if (json_out) {
-      printf "{\"audit_dir\":%s,\"matching_runs\":%d,\"ok_runs\":%d,\"failed_runs\":%d,\"interrupted_runs\":%d,\"unique_sessions\":%d,\"resumed_runs\":%d,\"l3_runs\":%d,\"antigravity_runs\":%d,\"manual_runs\":%d,\"unique_conversations\":%d,\"total_duration_ms\":%.0f,\"avg_duration_ms\":%.0f,\"deduped_tokens\":%.0f,\"raw_tokens\":%.0f,\"by_scene\":", \
-        jstr(audit_dir), match_count, ok_runs, fail_runs, int_runs, u_sess, resumed_runs, l3_runs, agy_runs, man_runs, u_conv, tot_dur, avg_dur, dedup_tok, raw_tok
+      printf "{\"audit_dir\":%s,\"matching_runs\":%d,\"ok_runs\":%d,\"failed_runs\":%d,\"interrupted_runs\":%d,\"unique_sessions\":%d,\"resumed_runs\":%d,\"l3_runs\":%d,\"antigravity_runs\":%d,\"claude_code_runs\":%d,\"manual_runs\":%d,\"unique_conversations\":%d,\"total_duration_ms\":%.0f,\"avg_duration_ms\":%.0f,\"deduped_tokens\":%.0f,\"raw_tokens\":%.0f,\"by_scene\":", \
+        jstr(audit_dir), match_count, ok_runs, fail_runs, int_runs, u_sess, resumed_runs, l3_runs, agy_runs, cc_runs, man_runs, u_conv, tot_dur, avg_dur, dedup_tok, raw_tok
       emit_group_json(sc_cnt, sc_ok, sc_tok)
       printf ",\"by_model\":"
       emit_group_json(md_cnt, md_ok, md_tok)
@@ -3331,8 +3353,8 @@ awk '
     printf "Matching runs   : %d (ok: %d, failed: %d, interrupted: %d; success rate: %.1f%%)\n", match_count, ok_runs, fail_runs, int_runs, succ_pct
     printf "Unique sessions : %d (resumed runs: %d)\n", u_sess, resumed_runs
     printf "Frontier L3 runs: %d\n", l3_runs
-    printf "Callers         : antigravity=%d, manual=%d\n", agy_runs, man_runs
-    printf "Antigravity conv: %d unique conversation(s)\n", u_conv
+    printf "Callers         : antigravity=%d, claude-code=%d, manual=%d\n", agy_runs, cc_runs, man_runs
+    printf "Conversations   : %d unique host conversation(s)\n", u_conv
     printf "Total duration  : %s (avg: %s)\n", fmt_dur(tot_dur), fmt_dur(avg_dur)
     printf "Tokens (deduped): %s (raw sum: %s)\n", fmt_commas(dedup_tok), fmt_commas(raw_tok)
 

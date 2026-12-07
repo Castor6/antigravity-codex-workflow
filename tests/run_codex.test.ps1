@@ -125,6 +125,10 @@ function Invoke-Wrapper {
   $psi.EnvironmentVariables.Remove('CODEX_WORKER_EFFORT')
   $psi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_RAW_LOG')
   $psi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_RETENTION_DAYS')
+  # Isolate caller detection from the host agent running this test (e.g. Claude Code or Antigravity).
+  foreach ($k in @('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID')) {
+    $psi.EnvironmentVariables.Remove($k)
+  }
 
   foreach ($k in $EnvOverrides.Keys) {
     $v = $EnvOverrides[$k]
