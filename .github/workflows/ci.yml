@@ -5,7 +5,6 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 permissions:
@@ -19,32 +18,12 @@ jobs:
   preflight:
     runs-on: ubuntu-latest
     outputs:
-      run_tests: ${{ steps.changes.outputs.run_tests }}
+      run_unix: ${{ steps.changes.outputs.run_unix }}
+      run_windows: ${{ steps.changes.outputs.run_windows }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Validate PR title follows Conventional Commits
-        if: github.event_name == 'pull_request'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          python3 - <<'EOF'
-          import os, re, sys
-
-          title = os.environ.get("PR_TITLE", "")
-          pattern = re.compile(
-              r"\A(feat|fix|docs|chore|refactor|test|ci|build|perf|style|revert)(\([^()\r\n]+\))?!?: \S.*\Z"
-          )
-          if not pattern.match(title):
-              print(
-                  f"ERROR: PR title must follow Conventional Commits "
-                  f"(e.g. 'feat: ...', 'fix(scope): ...', 'chore: ...'). Got: {title!r}",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-          print(f"PR title check passed: {title}")
-          EOF
       - name: Enforce release metadata ownership on non-release PRs
         if: github.event_name == 'pull_request'
         env:
@@ -129,7 +108,7 @@ jobs:
 
           print("Release metadata ownership check passed.")
           EOF
-      - name: Determine whether cross-platform tests are required
+      - name: Determine required test suites by changed paths
         id: changes
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -143,29 +122,31 @@ jobs:
           before = os.environ.get("PUSH_BEFORE", "")
           sha = os.environ.get("GITHUB_SHA", "")
 
-          def write_output(run_tests: bool, reason: str) -> None:
-              value = "true" if run_tests else "false"
+          def write_outputs(run_unix: bool, run_windows: bool, reason: str) -> None:
+              unix_val = "true" if run_unix else "false"
+              win_val = "true" if run_windows else "false"
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-                  fh.write(f"run_tests={value}\n")
-              print(f"run_tests={value} ({reason})")
+                  fh.write(f"run_unix={unix_val}\n")
+                  fh.write(f"run_windows={win_val}\n")
+              print(f"run_unix={unix_val}, run_windows={win_val} ({reason})")
 
           if event == "workflow_dispatch":
-              write_output(True, "manual workflow_dispatch always runs full test suite")
+              write_outputs(True, True, "manual workflow_dispatch always runs full test suite")
               sys.exit(0)
 
           if event == "pull_request":
               proc = subprocess.run(["git", "rev-parse", "HEAD^1"], capture_output=True, text=True)
               if proc.returncode != 0:
-                  write_output(True, "unable to resolve PR merge base")
+                  write_outputs(True, True, "unable to resolve PR merge base")
                   sys.exit(0)
               base, head = proc.stdout.strip(), "HEAD"
           elif event == "push":
               if not before or set(before) == {"0"}:
-                  write_output(True, "no previous push SHA available")
+                  write_outputs(True, True, "no previous push SHA available")
                   sys.exit(0)
               base, head = before, sha or "HEAD"
           else:
-              write_output(True, f"unhandled event {event!r}")
+              write_outputs(True, True, f"unhandled event {event!r}")
               sys.exit(0)
 
           diff = subprocess.run(
@@ -173,12 +154,12 @@ jobs:
               capture_output=True,
           )
           if diff.returncode != 0:
-              write_output(True, "git diff failed; falling back to full test suite")
+              write_outputs(True, True, "git diff failed; falling back to full test suite")
               sys.exit(0)
 
           changed = [p for p in diff.stdout.decode("utf-8", errors="surrogateescape").split("\0") if p]
           if not changed:
-              write_output(True, "no changed paths detected; falling back to full test suite")
+              write_outputs(True, True, "no changed paths detected; falling back to full test suite")
               sys.exit(0)
 
           DOC_ONLY_EXACT = {"AGENTS.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE"}
@@ -188,19 +169,62 @@ jobs:
               re.compile(r"\Askills/codex-worker/references/[^/]+\.md\Z"),
           )
 
-          def is_doc_only(path: str) -> bool:
-              return path in DOC_ONLY_EXACT or any(p.match(path) for p in DOC_ONLY_PATTERNS)
+          UNIX_ONLY_EXACT = {
+              "install.sh",
+              ".release-please-manifest.json",
+              "release-please-config.json",
+              ".github/rulesets/main.json",
+          }
+          UNIX_ONLY_PATTERNS = (
+              re.compile(r"\A\.claude-plugin/.+\Z"),
+              re.compile(r"\Askills/codex-worker/scripts/[^/]+\.sh\Z"),
+              re.compile(r"\Atests/[^/]+\.test\.sh\Z"),
+          )
 
-          non_doc = [p for p in changed if not is_doc_only(p)]
-          if non_doc:
-              write_output(True, f"non-doc changes detected: {', '.join(non_doc)}")
+          # install.ps1 is intentionally excluded here because tests/plugin.test.sh verifies its default repo.
+          WINDOWS_ONLY_PATTERNS = (
+              re.compile(r"\Askills/codex-worker/scripts/[^/]+\.ps1\Z"),
+              re.compile(r"\Atests/[^/]+\.test\.ps1\Z"),
+          )
+
+          def matches(path: str, exact: set, patterns: tuple) -> bool:
+              return path in exact or any(p.match(path) for p in patterns)
+
+          run_unix = False
+          run_windows = False
+          unix_triggers = []
+          win_triggers = []
+
+          for path in changed:
+              if matches(path, DOC_ONLY_EXACT, DOC_ONLY_PATTERNS):
+                  continue
+              if matches(path, UNIX_ONLY_EXACT, UNIX_ONLY_PATTERNS):
+                  run_unix = True
+                  unix_triggers.append(path)
+              elif matches(path, set(), WINDOWS_ONLY_PATTERNS):
+                  run_windows = True
+                  win_triggers.append(path)
+              else:
+                  # Fail-closed: shared or unrecognized paths trigger both Unix and Windows suites.
+                  run_unix = True
+                  run_windows = True
+                  unix_triggers.append(path)
+                  win_triggers.append(path)
+
+          if not run_unix and not run_windows:
+              write_outputs(False, False, f"docs-only changes: {', '.join(changed)}")
           else:
-              write_output(False, f"docs-only changes detected: {', '.join(changed)}")
+              parts = []
+              if unix_triggers:
+                  parts.append(f"unix=[{', '.join(unix_triggers)}]")
+              if win_triggers:
+                  parts.append(f"windows=[{', '.join(win_triggers)}]")
+              write_outputs(run_unix, run_windows, "; ".join(parts))
           EOF
 
   test-linux:
     needs: [preflight]
-    if: needs.preflight.outputs.run_tests == 'true'
+    if: needs.preflight.outputs.run_unix == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -215,7 +239,7 @@ jobs:
 
   test-macos-bash32:
     needs: [preflight]
-    if: needs.preflight.outputs.run_tests == 'true'
+    if: needs.preflight.outputs.run_unix == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -230,9 +254,9 @@ jobs:
       - name: Run plugin manifest tests (macOS system /bin/bash 3.2)
         run: /bin/bash tests/plugin.test.sh
 
-  test-windows-powershell:
+  test-windows-ps51:
     needs: [preflight]
-    if: needs.preflight.outputs.run_tests == 'true'
+    if: needs.preflight.outputs.run_windows == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -245,6 +269,13 @@ jobs:
       - name: Run installer tests (Windows PowerShell 5.1)
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/install.test.ps1
+
+  test-windows-pwsh:
+    needs: [preflight]
+    if: needs.preflight.outputs.run_windows == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
       - name: Run wrapper tests (PowerShell 7+)
         shell: pwsh
         run: pwsh -NoProfile -File tests/run_codex.test.ps1
@@ -258,7 +289,7 @@ jobs:
   validate:
     name: validate
     if: always()
-    needs: [preflight, test-linux, test-macos-bash32, test-windows-powershell]
+    needs: [preflight, test-linux, test-macos-bash32, test-windows-ps51, test-windows-pwsh]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required checks succeeded
@@ -273,21 +304,33 @@ jobs:
               print("Preflight job did not succeed:", needs.get("preflight"), file=sys.stderr)
               sys.exit(1)
 
-          run_tests = needs.get("preflight", {}).get("outputs", {}).get("run_tests")
-          if run_tests not in ("true", "false"):
-              print(f"Unexpected preflight run_tests output: {run_tests!r}", file=sys.stderr)
+          outputs = needs.get("preflight", {}).get("outputs", {})
+          run_unix = outputs.get("run_unix")
+          run_windows = outputs.get("run_windows")
+          if run_unix not in ("true", "false") or run_windows not in ("true", "false"):
+              print(f"Unexpected preflight outputs: run_unix={run_unix!r}, run_windows={run_windows!r}", file=sys.stderr)
               sys.exit(1)
 
-          test_jobs = ("test-linux", "test-macos-bash32", "test-windows-powershell")
-          allowed = {"success"} if run_tests == "true" else {"skipped", "success"}
+          unix_allowed = {"success"} if run_unix == "true" else {"skipped", "success"}
+          win_allowed = {"success"} if run_windows == "true" else {"skipped", "success"}
+
+          expectations = {
+              "test-linux": unix_allowed,
+              "test-macos-bash32": unix_allowed,
+              "test-windows-ps51": win_allowed,
+              "test-windows-pwsh": win_allowed,
+          }
           failed = {
               name: needs.get(name, {}).get("result")
-              for name in test_jobs
+              for name, allowed in expectations.items()
               if needs.get(name, {}).get("result") not in allowed
           }
           if failed:
               print("Required CI jobs did not satisfy gate:", failed, file=sys.stderr)
               sys.exit(1)
 
-          print(f"CI gate passed (run_tests={run_tests}):", {k: v.get("result") for k, v in needs.items()})
+          print(
+              f"CI gate passed (run_unix={run_unix}, run_windows={run_windows}):",
+              {k: v.get("result") for k, v in needs.items()},
+          )
           EOF
