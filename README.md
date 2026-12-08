@@ -6,13 +6,13 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-**An on-demand Agent Skill and zero-noise wrapper for pairing your coding agent — Google Antigravity, Claude Code, or any Agent Skills client — with local OpenAI Codex CLI, so both sides play to their strengths without getting in each other's way.**
+**An on-demand Agent Skill and cross-platform wrapper for pairing your coding agent — Google Antigravity, Claude Code, or any Agent Skills client — with local OpenAI Codex CLI, routing each task so both models play to their strengths.**
 
 ### Highlights
 
 - **Multi-host**: Ships as a one-command Antigravity installer, a skills-only Claude Code plugin (`codex-worker@castor6`), or a standalone skill (`--target`) for any Agent Skills client.
 - **Cross-platform native wrappers**: Feature-identical `run_codex.sh` (macOS/Linux Bash 3.2+) and `run_codex.ps1` (Windows PowerShell 5.1 / 7+) with zero runtime dependencies.
-- **6 disciplined guardrails**: Zero-noise log isolation, blind co-planning, FE/BE split + small-task threshold, anti-over-defense + test budget, L0–L3 read-only review with a 2-round breaker, and batched `imagegen`.
+- **6 disciplined guardrails**: Clean-output log isolation (protects your agent's context), blind co-planning, FE/BE split + small-task threshold, anti-over-defense + test budget, L0–L3 read-only review with a 2-round breaker, and batched `imagegen`.
 - **Per-scene quota config**: Optional `~/.codex-worker/config.toml` sets model and reasoning effort per scene (`plan`, `backend`, `review.l1`–`l3`, `imagegen`).
 - **Local audit ledger & visual dashboard**: Fail-open `~/.codex-worker/audit.jsonl` plus a read-only, Codex-style local browser UI (`audit_codex --serve`) with live session trace replay.
 - **Zero injection**: No hooks, no MCP servers, no always-on global rules, and no background daemons.
@@ -21,7 +21,7 @@ English | [简体中文](./README.zh-CN.md)
 
 If you use both a coordinator agent (Gemini in Antigravity, Claude in Claude Code) and Codex day to day, the pairing makes immediate sense: your coordinator excels at product feel, UI, and visual polish, while Codex excels at backend rigor and bug hunting. Yet calling raw `codex exec` directly quickly hits four headaches:
 
-1. **Noisy logs**: MCP and hook startup spam floods your coordinator's context window on every call.
+1. **Context pollution**: Verbose MCP/hook startup output and intermediate logs flood your coordinator's context window on every call.
 2. **Polite agreement**: Show Codex your draft plan first and it anchors on it instead of surfacing real structural flaws.
 3. **Defensive bloat & bad delegation**: Left unchecked, Codex pads internal helpers with redundant null-checks and mock-heavy tests — or you spend more time prompting and reviewing a 20-line edit than just making it locally.
 4. **Runaway reviews & quota surprises**: Code reviews either spiral into endless nitpick loops or silently burn your most expensive Frontier model.
@@ -129,7 +129,7 @@ No need to memorize terms like "anti-bloat guardrails" or "L2 audit", and no nee
 
 | # | Mechanism | What Headache It Eliminates | Reference |
 | :-: | :--- | :--- | :--- |
-| **01** | **Cross-Platform Zero-Noise Wrapper (`run_codex.sh` / `run_codex.ps1`)** | Auto-selects native Bash (macOS/Linux) or PowerShell (Windows): mechanically strips MCP/hook spam, prints only `-o` output, resolves `~/.codex-worker/config.toml`, validates strict UUID on `resume`, blocks nested re-entry (`CODEX_WORKER_ACTIVE=1`), supports `--worktree`, records a fail-open local audit ledger in `~/.codex-worker/audit.jsonl`, and terminates the entire child process group/tree before snapshotting dirty files. | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) / [`run_codex.ps1`](./skills/codex-worker/scripts/run_codex.ps1) |
+| **01** | **Cross-Platform Wrapper (`run_codex.sh` / `run_codex.ps1`)** | Auto-selects native Bash (macOS/Linux) or PowerShell (Windows): redirects MCP/hook startup spam to logs and returns only the clean `-o` final answer (protecting your coordinator's context), resolves `~/.codex-worker/config.toml`, validates strict UUID on `resume`, blocks nested re-entry (`CODEX_WORKER_ACTIVE=1`), supports `--worktree`, records a fail-open local audit ledger in `~/.codex-worker/audit.jsonl`, and terminates the entire child process group/tree before snapshotting dirty files. | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) / [`run_codex.ps1`](./skills/codex-worker/scripts/run_codex.ps1) |
 | **02** | **Blind Planning + Max 1-Round Critique** | Sends **only** your raw goal + repo pointers (never your agent's draft) so Codex challenges assumptions instead of agreeing. Runs at most 1 critique round only on material structural disagreement. | [`plan.md`](./skills/codex-worker/references/plan.md) |
 | **03** | **Role Split + Small-Task Threshold** | Your agent owns overall plan, API contracts, all UI/visuals, and diff review; Codex owns contract-locked backend & UI-free pure logic. Small or tightly coupled edits stay local so dispatch never costs more than the edit. | [`backend.md`](./skills/codex-worker/references/backend.md) |
 | **04** | **Anti-Over-Defense & Test Budget** | Enforces single-boundary validation, zero speculative abstractions, and proportional high-signal tests (`smoke-only` vs `high-signal`), backed by mandatory `git diff --stat` checks and `resume` trim passes. | [`backend.md`](./skills/codex-worker/references/backend.md) |
@@ -364,7 +364,7 @@ codex-worker/
 
 ## Credits, License & Disclaimer
 
-Originally forked from [jevonhou/antigravity-codex-workflow](https://github.com/jevonhou/antigravity-codex-workflow) — thank you to the upstream project for establishing the core dual-agent methodology (blind co-planning, anti-bloat guardrails, L0–L3 tiered review, and zero-noise wrapper design). This repository evolved independently as **codex-worker** with multi-host support, native Windows wrappers, per-scene configuration, and a local audit dashboard.
+Originally forked from [jevonhou/antigravity-codex-workflow](https://github.com/jevonhou/antigravity-codex-workflow) — thank you to the upstream project for establishing the core dual-agent methodology (blind co-planning, anti-bloat guardrails, L0–L3 tiered review, and clean-output wrapper design). This repository evolved independently as **codex-worker** with multi-host support, native Windows wrappers, per-scene configuration, and a local audit dashboard.
 
 Released under the [MIT License](./LICENSE).
 

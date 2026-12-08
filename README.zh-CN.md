@@ -6,13 +6,13 @@
 
 [English](./README.md) | 简体中文
 
-**一套按需加载的 Agent Skill 与零噪音封装脚本，用来把你的主编码 Agent（Google Antigravity、Claude Code 或其他兼容 Agent Skills 的客户端）与本地 OpenAI Codex CLI 搭配起来——装上之后，两边各司其职，不再互相添乱。**
+**一套按需加载的 Agent Skill 与跨平台封装脚本，用来把你的主编码 Agent（Google Antigravity、Claude Code 或其他兼容 Agent Skills 的客户端）与本地 OpenAI Codex CLI 搭配起来——按场景自动分工，让两边在各自擅长的环节发挥模型能力。**
 
 ### 核心特性
 
 - **多宿主支持**：提供 Antigravity 一行脚本安装、Claude Code 纯 Skill 插件（`codex-worker@castor6`），也支持 `--target` 装进其他兼容 Agent Skills 的客户端。
 - **跨平台零依赖封装**：功能完全对等的 `run_codex.sh`（macOS/Linux Bash 3.2+）与 `run_codex.ps1`（Windows PowerShell 5.1 / 7+），无需 Node.js 或额外运行环境。
-- **6 条开箱护栏**：零噪音日志隔离、双盲独立规划、前后端分工与小活不派阈值、防过度防御与测试预算、L0–L3 分级只读审查（2 轮熔断），以及统一批量 `imagegen` 出图。
+- **6 条开箱护栏**：隔离刷屏日志只回传干净终稿（省主 Agent 上下文）、双盲独立规划、前后端分工与小活不派阈值、防过度防御与测试预算、L0–L3 分级只读审查（2 轮熔断），以及统一批量 `imagegen` 出图。
 - **按场景配置额度**：可选的 `~/.codex-worker/config.toml` 统一管理各场景（`plan`、`backend`、`review.l1`–`l3`、`imagegen`）的模型与推理强度。
 - **本地审计账本与可视化面板**：每次调用自动静默记账到 `~/.codex-worker/audit.jsonl`，配套只读的 Codex 风格本地浏览器面板（`audit_codex --serve`），支持按会话实时回放 rollout 轨迹。
 - **零常驻注入**：不带 Hook、不启 MCP Server、不修改全局 Rules，也不留后台常驻进程。
@@ -21,7 +21,7 @@
 
 很多双工具用户都有类似体验：主控端 Agent（Antigravity 里的 Gemini、Claude Code 里的 Claude）擅长产品理解、前端界面与审美，Codex 擅长写硬核后端和挑代码毛病，但直接裸调 `codex exec` 很快就会踩到 4 个坑：
 
-1. **日志太吵**：一调 Codex，满屏 MCP 和 Hook 启动日志直接把主控 Agent 的上下文灌爆。
+1. **上下文刷屏**：一调 Codex，MCP/Hook 启动信息和过程输出会把主控 Agent 的上下文灌爆。
 2. **一给草稿就顺着说**：先把自己的设计发给 Codex 看，它经常客气附和，根本挑不出真正的结构硬伤。
 3. **写代码爱加戏**：让它写后端，动不动塞一堆多余判空和凑数的 Mock 测试；改几十行小活也派出去，写需求加审 Diff 比自己改还累。
 4. **审查容易跑偏**：要么为了风格细节来回拉扯死循环，要么一不留神直接烧掉最贵的旗舰档额度。
@@ -129,7 +129,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --link
 
 | # | 机制 | 实际帮你省什么心 | 对应文件 |
 | :-: | :--- | :--- | :--- |
-| **01** | **零噪音跨平台封装（`run_codex.sh` / `run_codex.ps1`）** | 按系统自动选择 Bash 或 Windows PowerShell 原生脚本：机械屏蔽 MCP/Hook 刷屏日志、只回传 `-o` 干净终稿、`resume` 严格校验 UUID、读取 `~/.codex-worker/config.toml`、通过 `CODEX_WORKER_ACTIVE=1` 阻止嵌套套娃、支持 `--worktree` 隔离、自动记账留痕到 `~/.codex-worker/audit.jsonl`，并在取消时清理整个子进程树/进程组后再输出工作树快照。 | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) / [`run_codex.ps1`](./skills/codex-worker/scripts/run_codex.ps1) |
+| **01** | **跨平台调用封装（`run_codex.sh` / `run_codex.ps1`）** | 按系统自动选择 Bash 或 Windows PowerShell 原生脚本：把 MCP/Hook 启动与过程刷屏截流到日志、只将 `-o` 干净终稿回传给主 Agent（省上下文）、`resume` 严格校验 UUID、读取 `~/.codex-worker/config.toml`、通过 `CODEX_WORKER_ACTIVE=1` 阻止嵌套套娃、支持 `--worktree` 隔离、自动记账留痕到 `~/.codex-worker/audit.jsonl`，并在取消时清理整个子进程树/进程组后再输出工作树快照。 | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) / [`run_codex.ps1`](./skills/codex-worker/scripts/run_codex.ps1) |
 | **02** | **双盲独立规划 + 至多 1 轮互批** | 只把你的原始需求和代码路径给 Codex（绝不给它看 Agent 自己的草稿），避免客气附和；两边大方向真打架时才互挑 1 轮刺，绝不吵个没完。 | [`plan.md`](./skills/codex-worker/references/plan.md) |
 | **03** | **前后端分工 + 小活不派** | Agent 管整体方案、接口契约、全部前端界面和 Diff 验收；Codex 专攻后端与无 UI 纯逻辑。几十行小改或紧耦合联调直接自己干，省得派活比干活还慢。 | [`backend.md`](./skills/codex-worker/references/backend.md) |
 | **04** | **防过度防御 + 测试预算** | 约束 Codex 只在外层入口做参数校验，内部代码直来直去、不乱加无用抽象和水测试；交付必查 `git diff --stat`，臃肿就直接裁剪或续跑返修。 | [`backend.md`](./skills/codex-worker/references/backend.md) |
@@ -364,7 +364,7 @@ codex-worker/
 
 ## 致谢、开源协议与免责声明
 
-本项目最初 fork 自 [jevonhou/antigravity-codex-workflow](https://github.com/jevonhou/antigravity-codex-workflow)，感谢上游项目奠定了双盲规划、防过度防御、L0–L3 分级审查与零噪音封装的核心协作理念；在此基础上本项目独立演进并更名为 **codex-worker**，扩展了多宿主支持、Windows 原生封装、按场景配置与本地审计面板。
+本项目最初 fork 自 [jevonhou/antigravity-codex-workflow](https://github.com/jevonhou/antigravity-codex-workflow)，感谢上游项目奠定了双盲规划、防过度防御、L0–L3 分级审查与洁净输出封装的核心协作理念；在此基础上本项目独立演进并更名为 **codex-worker**，扩展了多宿主支持、Windows 原生封装、按场景配置与本地审计面板。
 
 本项目基于 [MIT 协议](./LICENSE)开源。
 
