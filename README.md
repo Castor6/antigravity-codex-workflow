@@ -1,47 +1,42 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-en-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="./assets/hero-en-light.svg" />
-    <img alt="antigravity-codex-workflow: Focused dual-tool Agent Skill for Google Antigravity and OpenAI Codex CLI" src="./assets/hero-en-light.svg" width="100%" />
-  </picture>
+  <img alt="codex-worker: Pair Google Antigravity, Claude Code, and any coding agent with OpenAI Codex CLI" src="./assets/hero.png" width="100%" />
 </p>
 
 # codex-worker
 
 English | [简体中文](./README.zh-CN.md)
 
-**A focused Agent Skill for people who pair a coding agent — Google Antigravity (Gemini) or Claude Code — with OpenAI Codex CLI, so the two actually complement each other instead of getting in each other's way.**
+**An on-demand Agent Skill and zero-noise wrapper for pairing your coding agent — Google Antigravity, Claude Code, or any Agent Skills client — with local OpenAI Codex CLI, so both sides play to their strengths without getting in each other's way.**
 
-If you use both day to day, you already know the pairing makes sense: your coordinator agent (Gemini in Antigravity, Claude in Claude Code) is great at product feel, UI, and visual polish; Codex is great at backend rigor and catching bugs. Yet calling raw `codex exec` from your agent quickly runs into four familiar headaches:
-1. **Noisy logs**: MCP and hook startup spam floods your agent's context window on every call.
+### Highlights
+
+- **Multi-host**: Ships as a one-command Antigravity installer, a skills-only Claude Code plugin (`codex-worker@castor6`), or a standalone skill (`--target`) for any Agent Skills client.
+- **Cross-platform native wrappers**: Feature-identical `run_codex.sh` (macOS/Linux Bash 3.2+) and `run_codex.ps1` (Windows PowerShell 5.1 / 7+) with zero runtime dependencies.
+- **6 disciplined guardrails**: Zero-noise log isolation, blind co-planning, FE/BE split + small-task threshold, anti-over-defense + test budget, L0–L3 read-only review with a 2-round breaker, and batched `imagegen`.
+- **Per-scene quota config**: Optional `~/.codex-worker/config.toml` sets model and reasoning effort per scene (`plan`, `backend`, `review.l1`–`l3`, `imagegen`).
+- **Local audit ledger & visual dashboard**: Fail-open `~/.codex-worker/audit.jsonl` plus a read-only, Codex-style local browser UI (`audit_codex --serve`) with live session trace replay.
+- **Zero injection**: No hooks, no MCP servers, no always-on global rules, and no background daemons.
+
+### Why Not Raw `codex exec`?
+
+If you use both a coordinator agent (Gemini in Antigravity, Claude in Claude Code) and Codex day to day, the pairing makes immediate sense: your coordinator excels at product feel, UI, and visual polish, while Codex excels at backend rigor and bug hunting. Yet calling raw `codex exec` directly quickly hits four headaches:
+
+1. **Noisy logs**: MCP and hook startup spam floods your coordinator's context window on every call.
 2. **Polite agreement**: Show Codex your draft plan first and it anchors on it instead of surfacing real structural flaws.
-3. **Defensive bloat & bad delegation**: Left unchecked, Codex pads internal helpers with redundant null-checks and mock-heavy tests — or you waste more time prompting and reviewing a 20-line edit than just making it locally.
-4. **Runaway reviews & quota surprises**: Code reviews either spiral into endless nitpick loops or silently burn your most expensive frontier model.
+3. **Defensive bloat & bad delegation**: Left unchecked, Codex pads internal helpers with redundant null-checks and mock-heavy tests — or you spend more time prompting and reviewing a 20-line edit than just making it locally.
+4. **Runaway reviews & quota surprises**: Code reviews either spiral into endless nitpick loops or silently burn your most expensive Frontier model.
 
-This repo is **not** a heavy multi-agent framework and injects **nothing** into global rules or background daemons. It packages one on-demand `SKILL.md` (shipped as a skills-only Claude Code plugin, or installed into Antigravity by script) and zero-dependency native wrappers (`run_codex.sh` for macOS/Linux Bash and `run_codex.ps1` for Windows PowerShell) to solve those exact friction points cleanly.
+`codex-worker` solves those exact friction points with one on-demand `SKILL.md`, four focused reference guides, and zero-dependency native scripts.
 
 ---
 
 ## Quick Start (One Command to Install & Update)
 
-**Prerequisites**: [Google Antigravity](https://antigravity.google/) or [Claude Code](https://claude.com/claude-code), plus a locally installed and signed-in [OpenAI Codex CLI](https://github.com/openai/codex) (`codex --version`; wrappers tested on macOS system `/bin/bash 3.2`, Linux GNU Bash 5+, Windows PowerShell 5.1 / 7+, and Codex CLI `0.172.x` exec/resume/review flag contracts).
+**Prerequisites**: [Google Antigravity](https://antigravity.google/) or [Claude Code](https://claude.com/claude-code) (or another Agent Skills–compatible client), plus a locally installed and signed-in [OpenAI Codex CLI](https://github.com/openai/codex) (`codex --version`; wrappers tested on macOS system `/bin/bash 3.2`, Linux GNU Bash 5+, Windows PowerShell 5.1 / 7+, and Codex CLI `0.172.x` `exec`/`resume`/`review` flag contracts).
 
-### Claude Code (plugin)
+### Antigravity & Other Clients (Installer)
 
-Inside Claude Code, add this repo as a plugin marketplace and install the plugin (skills only: no hooks, MCP servers, or always-on rules):
-
-```text
-/plugin marketplace add Castor6/codex-worker
-/plugin install codex-worker@castor6
-```
-
-Recent Claude Code versions can also do it in one step: `/plugin install codex-worker --marketplace Castor6/codex-worker`. From a terminal, the same works as `claude plugin marketplace add Castor6/codex-worker && claude plugin install codex-worker@castor6`. Update later with `claude plugin update codex-worker@castor6` (or from the `/plugin` menu), and remove it with `claude plugin uninstall codex-worker@castor6`; `~/.codex-worker/config.toml` and the audit ledger are kept either way.
-
-Prefer a plain skill without the plugin system? Use the installer below with `--target ~/.claude/skills/codex-worker`.
-
-### Antigravity (installer)
-
-No `git clone` or Node.js required — run the OS-matching command below. It downloads the skill archive, runs the zero-token offline self-test first, and installs directly into `~/.gemini/config/skills/codex-worker` (never touching `~/.agents`). **Re-run the exact same command anytime to update in place** (existing non-managed directories are never overwritten without `--force`, and `~/.codex-worker/config.toml` is always preserved):
+No `git clone` or Node.js required — run the OS-matching command below. It downloads the skill archive, runs the zero-token offline self-test first, and installs into `~/.gemini/config/skills/codex-worker` (never touching `~/.agents`). Pass `--target <dir>` to install into another Agent Skills client. **Re-run the exact same command anytime to update in place** — existing installs from before the rename upgrade seamlessly, unmanaged directories are never overwritten without `--force`, and `~/.codex-worker/config.toml` is always preserved:
 
 **macOS / Linux:**
 
@@ -55,23 +50,8 @@ curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.s
 irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1 | iex
 ```
 
-### How to Use It (You Don't Even Need to Mention "Codex")
-
-No need to memorize terms like "anti-bloat guardrails" or "L2 audit", and no need to keep reminding your agent to call Codex or assign frontend vs backend. Once installed, just talk normally — your agent (Antigravity or Claude Code) automatically decides when to involve Codex and when to handle small work locally (while staying cleanly composable with refactoring or UX skills like [`coding-to-craft`](https://github.com/jevonhou/coding-to-craft)):
-
-- **Unsure about a new design**: *"I want to add offline sync, not sure on the best architecture yet — let's plan before coding."*
-  *(Automatically runs a blind parallel Codex pass without showing your agent's draft, caps cross-critique at 1 round, and merges verified trade-offs for you.)*
-- **Ask for a real feature**: *"Add subscription billing and invoice history to the app."*
-  *(No need to mention frontend/backend: your agent locks the contract and owns all UI/visuals, delegates the independent backend with anti-bloat guardrails — or skips dispatch if it's just a small edit.)*
-- **Pre-commit sanity check**: *"Just finished a big batch of changes — check carefully for real bugs before we commit."*
-  *(Automatically picks the right L0–L3 tier, enforces read-only review, verifies every finding against source code, and caps reviews at 2 rounds.)*
-- **Need page illustrations**: *"The landing page still needs a few hero and feature illustrations — generate and wire them in."*
-  *(Your agent sets art direction, ratios, and negative space, batches all raster assets in one Codex `imagegen` call, and inspects them before wiring up — falling back cleanly if unavailable or if you prefer the native generator.)*
-- **Audit past Codex calls**: *"Audit my Codex usage from the past week and check whether any prompts leaked drafts or over-delegated small edits."*
-  *(Your agent summarizes locally via `audit_codex` without dumping raw logs into context, spot-checks specific `prompt.txt` / `output.md` snapshots, and links straight back to each originating chat: clickable `conversation://` links in Antigravity, `claude --resume <id>` commands in Claude Code.)*
-
 <details>
-<summary>More Antigravity install options (pin version, uninstall, local clone / --link, or ask Antigravity)</summary>
+<summary>More installer options (pin version, uninstall, local clone / --link, or ask your agent)</summary>
 
 **Pin a tag/branch or uninstall:**
 
@@ -115,14 +95,42 @@ Please install the codex-worker skill from https://github.com/Castor6/codex-work
 
 </details>
 
+### Claude Code (Plugin)
+
+Inside Claude Code, add this repository as a plugin marketplace and install the plugin (skills only: no hooks, MCP servers, or always-on rules):
+
+```text
+/plugin marketplace add Castor6/codex-worker
+/plugin install codex-worker@castor6
+```
+
+Recent Claude Code versions also support one-step install: `/plugin install codex-worker --marketplace Castor6/codex-worker`. From a terminal, run `claude plugin marketplace add Castor6/codex-worker && claude plugin install codex-worker@castor6`. Update later with `claude plugin update codex-worker@castor6` (or the `/plugin` menu), and remove with `claude plugin uninstall codex-worker@castor6`; `~/.codex-worker/config.toml` and your audit ledger are always preserved.
+
+Prefer a plain skill without the plugin system? Use the installer above with `--target ~/.claude/skills/codex-worker`.
+
+### How to Use It (You Don't Even Need to Mention "Codex")
+
+No need to memorize terms like "anti-bloat guardrails" or "L2 audit", and no need to keep reminding your agent to call Codex or split frontend vs backend. Once installed, just talk normally — your agent automatically decides when to involve Codex and when to handle small work locally (while staying cleanly composable with your other refactoring, architecture, or UX skills):
+
+- **Unsure about a new design**: *"I want to add offline sync, not sure on the best architecture yet — let's plan before coding."*
+  *(Runs a blind parallel Codex pass without showing your agent's draft, caps cross-critique at 1 round, and merges verified trade-offs for you.)*
+- **Ask for a real feature**: *"Add subscription billing and invoice history to the app."*
+  *(Your agent locks the contract and owns all UI/visuals, delegates the independent backend with anti-bloat guardrails — or skips dispatch if it's just a small edit.)*
+- **Pre-commit sanity check**: *"Just finished a big batch of changes — check carefully for real bugs before we commit."*
+  *(Picks the right L0–L3 tier, enforces read-only review, verifies every finding against source code, and caps reviews at 2 rounds.)*
+- **Need page illustrations**: *"The landing page still needs a few hero and feature illustrations — generate and wire them in."*
+  *(Your agent sets art direction, ratios, and negative space, batches all raster assets in one Codex `imagegen` call, and inspects them before wiring up — falling back cleanly if unavailable or if you prefer the native generator.)*
+- **Audit past Codex calls**: *"Audit my Codex usage from the past week and check whether any prompts leaked drafts or over-delegated small edits."*
+  *(Summarizes locally via `audit_codex` without dumping raw logs into context, spot-checks specific `prompt.txt` / `output.md` snapshots, and links back to each originating chat via `conversation://` in Antigravity or `claude --resume <id>` in Claude Code.)*
+
 ---
 
 ## The 6 Guardrails Handled Under the Hood
 
 | # | Mechanism | What Headache It Eliminates | Reference |
 | :-: | :--- | :--- | :--- |
-| **01** | **Cross-Platform Zero-Noise Wrapper (`run_codex.sh` / `run_codex.ps1`)** | Automatically selects native Bash (macOS/Linux) or PowerShell (Windows): mechanically strips MCP/hook spam, prints only `-o` output, resolves `~/.codex-worker/config.toml`, validates strict UUID on `resume`, blocks nested re-entry (`CODEX_WORKER_ACTIVE=1`), supports `--worktree`, records a fail-open local audit ledger in `~/.codex-worker/audit.jsonl`, and terminates the entire child process group/tree before snapshotting dirty files. | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) / [`run_codex.ps1`](./skills/codex-worker/scripts/run_codex.ps1) |
-| **02** | **Blind Planning + Max 1-Round Critique** | Sends **only** your raw goal + repo pointers (never your agent's draft) so Codex challenges assumptions instead of agreeing. Runs at most 1 critique round only on real structural disagreement. | [`plan.md`](./skills/codex-worker/references/plan.md) |
+| **01** | **Cross-Platform Zero-Noise Wrapper (`run_codex.sh` / `run_codex.ps1`)** | Auto-selects native Bash (macOS/Linux) or PowerShell (Windows): mechanically strips MCP/hook spam, prints only `-o` output, resolves `~/.codex-worker/config.toml`, validates strict UUID on `resume`, blocks nested re-entry (`CODEX_WORKER_ACTIVE=1`), supports `--worktree`, records a fail-open local audit ledger in `~/.codex-worker/audit.jsonl`, and terminates the entire child process group/tree before snapshotting dirty files. | [`run_codex.sh`](./skills/codex-worker/scripts/run_codex.sh) / [`run_codex.ps1`](./skills/codex-worker/scripts/run_codex.ps1) |
+| **02** | **Blind Planning + Max 1-Round Critique** | Sends **only** your raw goal + repo pointers (never your agent's draft) so Codex challenges assumptions instead of agreeing. Runs at most 1 critique round only on material structural disagreement. | [`plan.md`](./skills/codex-worker/references/plan.md) |
 | **03** | **Role Split + Small-Task Threshold** | Your agent owns overall plan, API contracts, all UI/visuals, and diff review; Codex owns contract-locked backend & UI-free pure logic. Small or tightly coupled edits stay local so dispatch never costs more than the edit. | [`backend.md`](./skills/codex-worker/references/backend.md) |
 | **04** | **Anti-Over-Defense & Test Budget** | Enforces single-boundary validation, zero speculative abstractions, and proportional high-signal tests (`smoke-only` vs `high-signal`), backed by mandatory `git diff --stat` checks and `resume` trim passes. | [`backend.md`](./skills/codex-worker/references/backend.md) |
 | **05** | **L0–L3 Tiered Review + 2-Round Breaker** | Skips trivial diffs (`L0`), scales effort to real risk (`L1 high`, `L2 xhigh/max`), always asks before using Frontier `L3`, verifies every finding in source first, and hard-caps reviews at 2 rounds. | [`review.md`](./skills/codex-worker/references/review.md) |
@@ -132,7 +140,7 @@ Please install the codex-worker skill from https://github.com/Castor6/codex-work
 
 ## Per-Scene Configuration & Quota Discipline (`~/.codex-worker/config.toml`)
 
-All operating systems share a unified optional config file at **`~/.codex-worker/config.toml`** (Windows: `%USERPROFILE%\.codex-worker\config.toml`; template: [`config.example.toml`](./skills/codex-worker/config.example.toml)). **Every field is optional** — leave any key empty or omit the file completely to fall back automatically:
+All operating systems share one optional config file at **`~/.codex-worker/config.toml`** (Windows: `%USERPROFILE%\.codex-worker\config.toml`; template: [`config.example.toml`](./skills/codex-worker/config.example.toml)). **Every field is optional** — leave any key empty or omit the file completely to fall back automatically:
 
 ```toml
 # ~/.codex-worker/config.toml (all fields optional; leave empty to fall back)
@@ -176,7 +184,7 @@ Resolution priority:
 - **Model**: CLI `--model` > `[scene].model` > `$CODEX_WORKER_MODEL` > `[default].model` > `~/.codex/config.toml`
 - **Effort**: CLI `--effort` > `[scene].effort` > `$CODEX_WORKER_EFFORT` > `[default].effort` > built-in scene default > `~/.codex/config.toml`
 
-> **Enforcement boundary**: Both `run_codex.sh` and `run_codex.ps1` mechanically enforce argument/UUID validation, `~/.codex-worker/config.toml` scene resolution, explicit `-s read-only` in `review`, `review_model` override whenever a model is resolved, output collision safety, nested re-entry blocking, and process-group/tree cleanup on cancel. L3 approval gating, review round caps, file ownership isolation, and diff/image verification are workflow rules enforced by the coordinator agent (Antigravity or Claude Code).
+> **Enforcement boundary**: Both `run_codex.sh` and `run_codex.ps1` mechanically enforce argument/UUID validation, `~/.codex-worker/config.toml` scene resolution, explicit `-s read-only` in `review`, `review_model` override whenever a model is resolved, output collision safety, nested re-entry blocking, and process-group/tree cleanup on cancel. L3 approval gating, review round caps, file ownership isolation, and diff/image verification are workflow rules enforced by the coordinator agent.
 
 | Scene (`--scene`) | Recommended Tier | Built-in Default Effort | Typical Use & Policy |
 | :--- | :--- | :--- | :--- |
@@ -256,7 +264,7 @@ export CODEX_WORKER_EFFORT="high"
 
 ---
 
-## Local Audit Ledger & Review (`audit_codex.sh` / `audit_codex.ps1`)
+## Local Audit Ledger & Visual Dashboard (`audit_codex.sh` / `audit_codex.ps1`)
 
 Every wrapper invocation (whether `ok`, `failed`, or `interrupted`) appends a lightweight local record under `~/.codex-worker/` (**never touching the target repository**, Unix `0700`/`0600` permissions, fail-open so audit I/O errors never affect the main run):
 
@@ -282,7 +290,7 @@ skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 
 ### Visual Dashboard (`--serve`)
 
-Prefer a browser? Start the local dashboard (the paths below are for the Antigravity installer; with the Claude Code plugin, ask Claude Code for the `codex-worker` skill directory or just ask it to start the dashboard; from a local clone, use `skills/codex-worker/scripts/`):
+Prefer browsing visually? Launch the local Codex-style dashboard (paths below are for the Antigravity installer; with the Claude Code plugin, ask Claude Code to launch the dashboard or show the `codex-worker` skill path; from a local clone, use `skills/codex-worker/scripts/`):
 
 ```bash
 # macOS / Linux (uses python3, or falls back automatically to node)
@@ -294,28 +302,22 @@ Prefer a browser? Start the local dashboard (the paths below are for the Antigra
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\skills\codex-worker\scripts\audit_codex.ps1" --serve
 ```
 
-It opens `http://127.0.0.1:47815/` (when the default port range is already in use by a dashboard with the same audit directory and `--no-sessions` setting, it reuses that instance; use `--port <N>` to pin a port, `--no-open` to skip launching the browser, `--no-sessions` to restrict reads strictly to the audit directory and disable session traces) with:
+It opens `http://127.0.0.1:47815/` with four main views:
 
-- **Codex-style session sidebar**: `run_codex.sh` / `run_codex.ps1` calls are grouped by Codex `session_id`, so a first run and its `resume` follow-ups show up as one session, listed under **Recent** and under per-repo **Projects** (collapsible, with "Show more"). Press `/` or Ctrl/⌘+K to open a search palette that matches title (prompt preview), repo path, branch, model, scene, run_id, session_id, Antigravity conversation id, or Claude Code session id; space-separated words must all match, and each result shows which field matched. The filter button opens a dialog that narrows the sidebar by status (including running), caller, last activity (24h / 7d / 30d), scene, or model; it applies on **Apply** and is remembered. A session's title is the first run's prompt preview, with any generic leading heading and Markdown markers removed. A running session shows a spinning refresh icon where its relative time would be. Running sessions come from `~/.codex-worker/active/` and are checked against a live PID.
-- **Chat view**: selecting a session replays it turn by turn from its Codex rollout under `$CODEX_HOME/sessions`, slimmed and loaded incrementally.
-  - The prompt appears as a bubble. Reasoning summaries, updates, and tool calls fold into one "Worked for 3m12s · 8 tool call(s)" line, and the final answer renders as Markdown.
-  - The running turn stays expanded and, while **Auto refresh** is on, follows new steps every 2.5s as long as the tab is in the foreground. Only the open session is polled, and nothing else is read.
-  - If no rollout is readable, the view falls back to each run's saved `prompt.txt` / `output.md`, or to the live `raw.log` while it waits for a `session_id`.
-  - A read-only footer shows the repo, sandbox, model, token breakdown, and the `--mode resume --session` id.
-- **Details panel (ⓘ)**: lists the session's runs and, for the selected run:
-  - full metadata plus a copyable `conversation://` link (Antigravity) or `claude --resume` command (Claude Code)
-  - `--show` / `--session` CLI commands
-  - the `output.md`, `prompt.txt`, and `raw.log` snapshots
+- **Codex-style session sidebar**: Groups initial runs and `resume` follow-ups by Codex `session_id` under **Recent** and collapsible per-repo **Projects**. Active calls from `~/.codex-worker/active/` (verified against live PIDs) display a spinning status icon, with multi-term search (`/` or `Ctrl/⌘+K`) and persistent filters (status, caller, recency, scene, model).
+- **Live rollout chat view**: Incrementally replays turns from `$CODEX_HOME/sessions`, rendering prompts as bubbles, folding reasoning & tool calls into compact summaries (`Worked for 3m12s · 8 tool calls`), and live-following an open active turn every 2.5s while **Auto refresh** is enabled (falling back cleanly to saved `prompt.txt` / `output.md` or live `raw.log`).
+- **Details panel (`ⓘ`)**: Inspects per-run metadata, copyable host links (`conversation://` for Antigravity, `claude --resume` for Claude Code), ready-to-run `--show` / `--session` commands, and raw `output.md` / `prompt.txt` / `raw.log` snapshots.
+- **Overview analytics**: KPI cards (runs, success rate, session-deduplicated tokens, duration, L3 count, caller breakdown), stacked daily runs/tokens chart, clickable scene/model/repo bars, and a filterable, sortable run table — with light/dark themes, English/Chinese UI, and a top-bar **Auto refresh** toggle.
 
-  Use `j`/`k` to switch sessions. `Esc` closes the panel, and a second `Esc` goes back to the overview. Old `#run=<id>` links open the matching session.
-- **Overview** (shown when no session is selected):
-  - KPI cards: run count, success rate, session-deduplicated tokens, total/average duration, Codex sessions & resumes, Frontier L3 count, and Antigravity / Claude Code / manual callers.
-  - Activity chart: runs per day stacked by status, or deduplicated tokens per day.
-  - Breakdowns by scene / model / repo: click any bar to filter.
-  - Filterable, sortable run table: filter by time range, repo, scene, model, status, or caller, plus full-text search. Clicking a row opens its session.
-- Light/dark themes, English/Chinese UI, and one **Auto refresh** switch in the top bar (on by default): it re-reads the ledger every 15s and live-follows the open running session; turn it off to freeze the page and refresh by hand. The overview also shows which ledger file is being read.
+<details>
+<summary>Dashboard flags, keyboard shortcuts & security model</summary>
 
-The dashboard is **read-only and bound to `127.0.0.1` only**. It rejects foreign `Host` headers (DNS-rebinding guard), never sends CORS headers, only serves snapshot files inside the audit directory, and (unless `--no-sessions` is passed) only reads `rollout-*-<session_id>.jsonl` files inside `$CODEX_HOME/sessions` (`~/.codex/sessions`) whose UUID belongs to a recorded or active `run_codex` run (rejecting symlinks/path traversal and stripping bulky `encrypted_content`/`world_state` fields). The page itself is a single self-contained file (`scripts/audit_viewer.html`, no CDN or build step). You can also open it directly and drop in an `audit.jsonl` for offline viewing.
+- **Server options**: Reuses an existing dashboard instance on the default port range when the audit directory and `--no-sessions` setting match. Pass `--port <N>` to pin a port, `--no-open` to skip launching the browser, or `--no-sessions` to restrict reads strictly to the audit directory and disable rollout traces.
+- **Keyboard shortcuts & deep links**: `/` or `Ctrl/⌘+K` opens the search palette; `j`/`k` switches sessions; `Esc` closes the details panel (press again to return to Overview); legacy `#run=<id>` URLs jump straight to the matching session.
+- **Offline single-file mode**: The entire UI lives in one self-contained file ([`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html), no CDN or build step) — open it directly in a browser and drop in any `audit.jsonl` for offline viewing.
+- **Read-only security boundary**: Binds strictly to `127.0.0.1`, rejects foreign `Host` headers (DNS-rebinding guard), sends no CORS headers, serves snapshot files only inside the audit directory, and (unless `--no-sessions` is set) reads only `rollout-*-<session_id>.jsonl` files inside `$CODEX_HOME/sessions` matching recorded or active `run_codex` UUIDs — rejecting symlinks/path traversal and stripping bulky `encrypted_content`/`world_state` fields.
+
+</details>
 
 ---
 
@@ -327,8 +329,8 @@ codex-worker/
 │   ├── plugin.json
 │   └── marketplace.json
 ├── assets/
-│   ├── hero-en-light.svg / hero-en-dark.svg
-│   ├── hero-zh-light.svg / hero-zh-dark.svg
+│   ├── hero.png
+│   ├── logo.svg
 │   └── social-preview.png
 ├── skills/
 │   └── codex-worker/
@@ -360,7 +362,9 @@ codex-worker/
 └── LICENSE
 ```
 
-## License & Disclaimer
+## Credits, License & Disclaimer
+
+Originally forked from [jevonhou/antigravity-codex-workflow](https://github.com/jevonhou/antigravity-codex-workflow) — thank you to the upstream project for establishing the core dual-agent methodology (blind co-planning, anti-bloat guardrails, L0–L3 tiered review, and zero-noise wrapper design). This repository evolved independently as **codex-worker** with multi-host support, native Windows wrappers, per-scene configuration, and a local audit dashboard.
 
 Released under the [MIT License](./LICENSE).
 

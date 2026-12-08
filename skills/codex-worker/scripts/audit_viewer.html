@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Codex Worker Audit</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2064%2064%27%20fill%3D%27none%27%3E%3Cpath%20d%3D%27M32%205.2C36.68%205.2%2039.12%2012.55%2042.2%2014.33C45.28%2016.11%2052.87%2014.55%2055.21%2018.6C57.55%2022.65%2052.4%2028.44%2052.4%2032C52.4%2035.56%2057.55%2041.35%2055.21%2045.4C52.87%2049.45%2045.28%2047.89%2042.2%2049.67C39.12%2051.45%2036.68%2058.8%2032%2058.8C27.32%2058.8%2024.88%2051.45%2021.8%2049.67C18.72%2047.89%2011.13%2049.45%208.79%2045.4C6.45%2041.35%2011.6%2035.56%2011.6%2032C11.6%2028.44%206.45%2022.65%208.79%2018.6C11.13%2014.55%2018.72%2016.11%2021.8%2014.33C24.88%2012.55%2027.32%205.2%2032%205.2Z%27%20fill%3D%27%23ffffff%27%20stroke%3D%27%23111827%27%20stroke-width%3D%274.8%27%20stroke-linejoin%3D%27round%27%2F%3E%3Cpath%20d%3D%27M22%2024L30.5%2032L22%2040%27%20stroke%3D%27%23111827%27%20stroke-width%3D%275.2%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%2F%3E%3Cpath%20d%3D%27M34%2040L42.5%2040%27%20stroke%3D%27%23111827%27%20stroke-width%3D%275.2%27%20stroke-linecap%3D%27round%27%2F%3E%3C%2Fsvg%3E">
 <!--
   Zero-dependency local dashboard for codex-worker audit records.
   Served by `audit_codex.sh --serve` / `audit_codex.ps1 --serve` (read-only API on 127.0.0.1).
@@ -60,7 +61,8 @@ body.sb-collapsed #sidebar { display: none; }
 [hidden] { display: none !important; }
 .sb-brand { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 650; overflow: hidden; white-space: nowrap; }
 .sb-brand > span:last-child { overflow: hidden; text-overflow: ellipsis; }
-.logo { width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0; background: linear-gradient(135deg, var(--accent), var(--tok)); }
+.logo { width: 24px; height: 24px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--text); }
+.logo svg { width: 100%; height: 100%; display: block; }
 .sb-nav { padding: 2px 8px 4px; }
 .sb-item, .sb-row {
   display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; cursor: pointer;
@@ -421,7 +423,7 @@ body.ins-open #inspector { display: flex; }
 <div class="shell">
   <aside id="sidebar">
     <div class="sb-head">
-      <div class="sb-brand" id="sbBrand"><span class="logo"></span><span data-i18n="title">Codex Worker Audit</span></div>
+      <div class="sb-brand" id="sbBrand"><span class="logo"><svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><path d="M32 5.2C36.68 5.2 39.12 12.55 42.2 14.33C45.28 16.11 52.87 14.55 55.21 18.6C57.55 22.65 52.4 28.44 52.4 32C52.4 35.56 57.55 41.35 55.21 45.4C52.87 49.45 45.28 47.89 42.2 49.67C39.12 51.45 36.68 58.8 32 58.8C27.32 58.8 24.88 51.45 21.8 49.67C18.72 47.89 11.13 49.45 8.79 45.4C6.45 41.35 11.6 35.56 11.6 32C11.6 28.44 6.45 22.65 8.79 18.6C11.13 14.55 18.72 16.11 21.8 14.33C24.88 12.55 27.32 5.2 32 5.2Z" stroke="currentColor" stroke-width="4.8" stroke-linejoin="round"/><path d="M22 24L30.5 32L22 40" stroke="currentColor" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M34 40L42.5 40" stroke="currentColor" stroke-width="5.2" stroke-linecap="round"/></svg></span><span data-i18n="title">Codex Worker Audit</span></div>
       <button class="icon-btn" id="sbFilterBtn" data-i18n-title="filter"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg></button>
       <button class="icon-btn" id="sbSearchBtn" data-i18n-title="search_threads"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg></button>
     </div>

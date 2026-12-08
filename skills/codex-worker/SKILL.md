@@ -18,7 +18,7 @@ description: >-
 
 Pair your **coordinator agent** (e.g., Gemini in Antigravity, Claude in Claude Code) with **OpenAI Codex CLI** through explicit role ownership, a zero-noise wrapper script, anti-bloat guardrails, and strict diff gatekeeping — with zero always-on rules or daemon injection.
 
-> **Composable & non-intrusive by design**: This skill runs on the **coordinator agent** side only (`run_codex.sh` mechanically blocks nested re-entry via `CODEX_WORKER_ACTIVE=1`). It respects the user's existing local rules, budgets, and workflows, and never hijacks refactoring, UX polish, or preflight skills (such as `craft-architecture` or `craft-ux-motion`). If another active workflow already schedules an equivalent independent planning or review pass, reuse that pass instead of running a duplicate Codex turn.
+> **Composable & non-intrusive by design**: This skill runs on the **coordinator agent** side only (`run_codex.sh` mechanically blocks nested re-entry via `CODEX_WORKER_ACTIVE=1`). It respects the user's existing local rules, budgets, and workflows, and never hijacks refactoring, UX polish, or preflight skills. If another active workflow already schedules an equivalent independent planning or review pass, reuse that pass instead of running a duplicate Codex turn.
 
 > **OS-based wrapper selection (`<wrapper>`)**: Select the native wrapper matching the active OS relative to this skill's installed directory (typically `~/.gemini/config/skills/codex-worker`, `~/.claude/skills/codex-worker`, or `~/.agents/skills/codex-worker` for global installs, `.agents/skills/codex-worker` for project-local installs, or the plugin directory Claude Code reports as this skill's base directory):
 > - **macOS / Linux (Bash)**: `<skill_dir>/scripts/run_codex.sh`

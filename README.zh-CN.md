@@ -1,47 +1,42 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-zh-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="./assets/hero-zh-light.svg" />
-    <img alt="antigravity-codex-workflow：面向 Google Antigravity 与 OpenAI Codex CLI 的双工具协作 Skill" src="./assets/hero-zh-light.svg" width="100%" />
-  </picture>
+  <img alt="codex-worker：让 Google Antigravity、Claude Code 及其他编码 Agent 与 OpenAI Codex CLI 高效配合的协作 Skill" src="./assets/hero.png" width="100%" />
 </p>
 
 # codex-worker
 
 [English](./README.md) | 简体中文
 
-**专门给把编码 Agent（Google Antigravity 的 Gemini 或 Claude Code）和 OpenAI Codex CLI 搭配使用的人做的一套 Skill——装上之后，两边真能配合着干活，不再互相添乱。**
+**一套按需加载的 Agent Skill 与零噪音封装脚本，用来把你的主编码 Agent（Google Antigravity、Claude Code 或其他兼容 Agent Skills 的客户端）与本地 OpenAI Codex CLI 搭配起来——装上之后，两边各司其职，不再互相添乱。**
 
-很多双工具用户都有过类似体验：协调端 Agent（Antigravity 里的 Gemini、Claude Code 里的 Claude）擅长产品理解、前端界面和审美，Codex 擅长写硬核后端和挑代码毛病，但直接把 `codex exec` 接进来，很快就会踩一连串坑：
-1. **日志太吵**：一调 Codex，满屏 MCP 和 Hook 启动日志直接把 Agent 的上下文灌爆。
-2. **一给草稿就顺着说**：把自己的设计发给 Codex 看，它经常客气附和，根本挑不出真正的结构硬伤。
+### 核心特性
+
+- **多宿主支持**：提供 Antigravity 一行脚本安装、Claude Code 纯 Skill 插件（`codex-worker@castor6`），也支持 `--target` 装进其他兼容 Agent Skills 的客户端。
+- **跨平台零依赖封装**：功能完全对等的 `run_codex.sh`（macOS/Linux Bash 3.2+）与 `run_codex.ps1`（Windows PowerShell 5.1 / 7+），无需 Node.js 或额外运行环境。
+- **6 条开箱护栏**：零噪音日志隔离、双盲独立规划、前后端分工与小活不派阈值、防过度防御与测试预算、L0–L3 分级只读审查（2 轮熔断），以及统一批量 `imagegen` 出图。
+- **按场景配置额度**：可选的 `~/.codex-worker/config.toml` 统一管理各场景（`plan`、`backend`、`review.l1`–`l3`、`imagegen`）的模型与推理强度。
+- **本地审计账本与可视化面板**：每次调用自动静默记账到 `~/.codex-worker/audit.jsonl`，配套只读的 Codex 风格本地浏览器面板（`audit_codex --serve`），支持按会话实时回放 rollout 轨迹。
+- **零常驻注入**：不带 Hook、不启 MCP Server、不修改全局 Rules，也不留后台常驻进程。
+
+### 为什么不直接调 `codex exec`？
+
+很多双工具用户都有类似体验：主控端 Agent（Antigravity 里的 Gemini、Claude Code 里的 Claude）擅长产品理解、前端界面与审美，Codex 擅长写硬核后端和挑代码毛病，但直接裸调 `codex exec` 很快就会踩到 4 个坑：
+
+1. **日志太吵**：一调 Codex，满屏 MCP 和 Hook 启动日志直接把主控 Agent 的上下文灌爆。
+2. **一给草稿就顺着说**：先把自己的设计发给 Codex 看，它经常客气附和，根本挑不出真正的结构硬伤。
 3. **写代码爱加戏**：让它写后端，动不动塞一堆多余判空和凑数的 Mock 测试；改几十行小活也派出去，写需求加审 Diff 比自己改还累。
 4. **审查容易跑偏**：要么为了风格细节来回拉扯死循环，要么一不留神直接烧掉最贵的旗舰档额度。
 
-这个仓库**不做**大而全的多 Agent 框架，也不往全局 Rules 或后台塞任何常驻进程——就靠一套按需加载的 Skill（Claude Code 以只含 Skill 的插件形式安装，Antigravity 用脚本安装）和零依赖原生封装脚本（macOS/Linux 用 Bash `run_codex.sh`，Windows 用 PowerShell `run_codex.ps1`），把上面的坑一次性堵住。
+`codex-worker` 用一份按需加载的 `SKILL.md`、四份精简场景指引和跨平台原生封装脚本，把这 4 个痛点一次性堵住。
 
 ---
 
 ## 快速开始（一行命令安装与更新）
 
-**前置条件**：已安装 [Google Antigravity](https://antigravity.google/) 或 [Claude Code](https://claude.com/claude-code)，且本地终端能直接跑通已登录的 [OpenAI Codex CLI](https://github.com/openai/codex)（`codex --version`；封装脚本已实测兼容 macOS 系统 `/bin/bash 3.2`、Linux Bash 5+、Windows PowerShell 5.1 / 7+ 及 Codex CLI `0.172.x` 的 `exec`/`resume`/`review` 参数契约）。
+**前置条件**：已安装 [Google Antigravity](https://antigravity.google/) 或 [Claude Code](https://claude.com/claude-code)（或其他兼容 Agent Skills 的客户端），且本地终端能直接跑通已登录的 [OpenAI Codex CLI](https://github.com/openai/codex)（`codex --version`；封装脚本已实测兼容 macOS 系统 `/bin/bash 3.2`、Linux Bash 5+、Windows PowerShell 5.1 / 7+ 及 Codex CLI `0.172.x` 的 `exec`/`resume`/`review` 参数契约）。
 
-### Claude Code（插件）
+### Antigravity 及其他客户端（安装脚本）
 
-在 Claude Code 里把本仓库添加为插件市场，再安装插件（只含 Skill，不带 Hook、MCP 或任何常驻规则）：
-
-```text
-/plugin marketplace add Castor6/codex-worker
-/plugin install codex-worker@castor6
-```
-
-较新的 Claude Code 也可以一步完成：`/plugin install codex-worker --marketplace Castor6/codex-worker`。在终端里对应的命令是 `claude plugin marketplace add Castor6/codex-worker && claude plugin install codex-worker@castor6`。之后用 `claude plugin update codex-worker@castor6`（或 `/plugin` 菜单）更新，用 `claude plugin uninstall codex-worker@castor6` 卸载；无论哪种操作，`~/.codex-worker/config.toml` 和审计账本都会保留。
-
-不想用插件系统、只装成普通 Skill？用下面的安装脚本并加上 `--target ~/.claude/skills/codex-worker` 即可。
-
-### Antigravity（安装脚本）
-
-无需克隆仓库，也不需要 Node.js / `git`——在终端执行对应系统的命令即可：脚本会自动下载归档包、先在临时目录跑完零 Token 离线自测，通过后再装到 Antigravity 专属全局目录 `~/.gemini/config/skills/codex-worker`（**绝不碰 `~/.agents`**）。**以后想更新时，重新执行同一条命令即可无痛原地升级**（未托管的同名目录默认拒绝覆盖，用户的 `~/.codex-worker/config.toml` 始终保留）：
+无需克隆仓库，也不需要 Node.js / `git`——在终端执行对应系统的命令即可：脚本会自动下载归档包、先在临时目录跑完零 Token 离线自测，通过后再装到 Antigravity 专属全局目录 `~/.gemini/config/skills/codex-worker`（**绝不碰 `~/.agents`**）；如需装到其他客户端，加上 `--target <目录>` 即可。**以后想更新（或从改名前的旧安装迁移），直接重跑同一条命令即可无痛原地升级**（未托管的同名目录默认拒绝覆盖，`~/.codex-worker/config.toml` 与审计记录始终保留）：
 
 **macOS / Linux：**
 
@@ -55,23 +50,8 @@ curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.s
 irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1 | iex
 ```
 
-### 装完怎么用？（全程不用提 “Codex” 两个字）
-
-不用背什么“双盲”“L2”“防过度防御”，也不用每次开口都提醒“叫上 Codex”或手动分活——装好 Skill 后，你照常提需求，Agent（Antigravity 或 Claude Code）会自己判断什么时候该拉 Codex 出手、什么时候留在本地直接做（也不会抢重构、UI 打磨等其他 Skill 的活，和 [`coding-to-craft`](https://github.com/jevonhou/coding-to-craft) 可无缝叠加）：
-
-- **新方案拿不准**：*“想给应用加离线同步，但拿不准怎么设计靠谱，先别写代码。”*
-  *(Agent 自动拉 Codex 并行双盲出方案——不给草稿防附和，真有大方向分歧才互批 1 轮，最后对照源码合并给你拍板。)*
-- **直接提产品需求**：*“帮我加上会员订阅和账单管理。”*
-  *(不用你提“前后端”：Agent 自动定契约、包揽界面与视觉，把独立后端带着防过度防御护栏派给 Codex；要是发现只是几十行小改，直接本地顺手做完不折腾。)*
-- **改完一大片怕有坑**：*“刚改完一大片代码，提交前帮我仔细查查有没有坑。”*
-  *(按改动风险自动挑 L0–L3 强度、锁死只读审查，逐条对照源码验真，最多 2 轮熔断不套娃。)*
-- **页面缺配图**：*“首页还差几张配图，帮我一起画出来放上去。”*
-  *(Agent 定好风格、比例和留白，自动打包一次 Codex `imagegen` 落盘并实看验收；若你明确指定原生生图或账号未开通则平滑回退。)*
-- **事后审计复盘**：*“帮我审计回顾一下最近一周调用 Codex 的记录。”*
-  *(Agent 自动通过 `audit_codex` 在本地聚合统计，再定点抽查 `prompt.txt` / `output.md`——绝不把整本原始日志灌进上下文，并在复盘报告里附上跳回原对话的入口：Antigravity 是可点击的 `conversation://` 链接，Claude Code 是 `claude --resume <id>` 命令。)*
-
 <details>
-<summary>更多 Antigravity 安装方式（锁定版本、卸载、本地克隆 / --link、或交给 Antigravity 帮装）</summary>
+<summary>更多安装方式（锁定版本、卸载、本地克隆 / --link、或交给 Agent 帮装）</summary>
 
 **锁定标签/分支或干净卸载：**
 
@@ -114,6 +94,34 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --link
 ```
 
 </details>
+
+### Claude Code（插件）
+
+在 Claude Code 里把本仓库添加为插件市场，再安装插件（只含 Skill，不带 Hook、MCP 或任何常驻规则）：
+
+```text
+/plugin marketplace add Castor6/codex-worker
+/plugin install codex-worker@castor6
+```
+
+较新的 Claude Code 也支持一步安装：`/plugin install codex-worker --marketplace Castor6/codex-worker`。在终端里对应的命令是 `claude plugin marketplace add Castor6/codex-worker && claude plugin install codex-worker@castor6`。后续用 `claude plugin update codex-worker@castor6`（或 `/plugin` 菜单）更新，用 `claude plugin uninstall codex-worker@castor6` 卸载；无论哪种操作，`~/.codex-worker/config.toml` 和历史审计账本都会保留。
+
+不想走插件系统、只想装成普通 Skill？使用上面的安装脚本并加上 `--target ~/.claude/skills/codex-worker` 即可。
+
+### 装完怎么用？（全程不用提 “Codex” 两个字）
+
+不用背什么“双盲”“L2”“防过度防御”，也不用每次开口都提醒“叫上 Codex”或手动分活——装好 Skill 后，照常提需求，Agent 会自己判断什么时候该拉 Codex 出手、什么时候留在本地直接做（也不会抢重构、架构或 UI 打磨等其他 Skill 的活，可无缝叠加使用）：
+
+- **新方案拿不准**：*“想给应用加离线同步，但拿不准怎么设计靠谱，先别写代码。”*
+  *(自动拉 Codex 并行双盲出方案——不给草稿防附和，真有大方向分歧才互批 1 轮，最后对照源码合并给你拍板。)*
+- **直接提产品需求**：*“帮我加上会员订阅和账单管理。”*
+  *(不用提“前后端”：Agent 自动定契约、包揽界面与视觉，把独立后端带着防过度防御护栏派给 Codex；要是发现只是几十行小改，直接本地顺手做完不折腾。)*
+- **改完一大片怕有坑**：*“刚改完一大片代码，提交前帮我仔细查查有没有坑。”*
+  *(按改动风险自动挑 L0–L3 强度、锁死只读审查，逐条对照源码验真，最多 2 轮熔断不套娃。)*
+- **页面缺配图**：*“首页还差几张配图，帮我一起画出来放上去。”*
+  *(Agent 定好风格、比例和留白，自动打包一次 Codex `imagegen` 落盘并实看验收；若你明确指定原生生图或账号未开通则平滑回退。)*
+- **事后审计复盘**：*“帮我审计回顾一下最近一周调用 Codex 的记录。”*
+  *(通过 `audit_codex` 在本地聚合统计，再定点抽查 `prompt.txt` / `output.md`——绝不把整本原始日志灌进上下文，并在复盘报告里附上跳回原对话的入口：Antigravity 为 `conversation://` 链接，Claude Code 为 `claude --resume <id>` 命令。)*
 
 ---
 
@@ -176,7 +184,7 @@ dir = ""                  # 留空默认 ~/.codex-worker
 - **模型**：命令行 `--model` ＞ `[场景].model` ＞ 环境变量 `CODEX_WORKER_MODEL` ＞ `[default].model` ＞ `~/.codex/config.toml`
 - **强度**：命令行 `--effort` ＞ `[场景].effort` ＞ 环境变量 `CODEX_WORKER_EFFORT` ＞ `[default].effort` ＞ 场景内置默认 ＞ `~/.codex/config.toml`
 
-> **强制边界说明**：参数与 UUID 校验、`~/.codex-worker/config.toml` 场景解析、`review` 模式强制 `-s read-only`、模型生效时同步覆盖 `review_model`、输出路径碰撞保护、防嵌套重入和取消时进程树/进程组清理均由封装脚本 **机械强制执行**；L3 旗舰审批、2 轮审查熔断、文件所有权隔离和 Diff/图片验收由协调端 Agent（Antigravity 或 Claude Code）按 Skill 规范执行。
+> **强制边界说明**：参数与 UUID 校验、`~/.codex-worker/config.toml` 场景解析、`review` 模式强制 `-s read-only`、模型生效时同步覆盖 `review_model`、输出路径碰撞保护、防嵌套重入和取消时进程树/进程组清理均由封装脚本 **机械强制执行**；L3 旗舰审批、2 轮审查熔断、文件所有权隔离和 Diff/图片验收由协调端 Agent 按 Skill 规范执行。
 
 | `--scene` 场景 | 推荐模型档 | 内置默认强度 | 怎么用、什么时候要问你 |
 | :--- | :--- | :--- | :--- |
@@ -256,11 +264,11 @@ export CODEX_WORKER_EFFORT="high"
 
 ---
 
-## 本地审计账本与回顾（`audit_codex.sh` / `audit_codex.ps1`）
+## 本地审计账本与可视化面板（`audit_codex.sh` / `audit_codex.ps1`）
 
 每次通过封装脚本调用 Codex（包含正常完成、报错或被中断）都会静默写入用户目录 `~/.codex-worker/`（**绝不污染业务仓库的 `git status`**，Unix 权限 `0700`/`0600`，写入失败时 fail-open 绝不阻塞主任务）：
 
-- **`~/.codex-worker/audit.jsonl`**：每行一条结构化索引记录，自动捕获调用方（`antigravity`、`claude-code` 或 `manual` 手动调用）及其 `ANTIGRAVITY_CONVERSATION_ID` / `CLAUDE_CODE_SESSION_ID`、项目与分支、`scene`、请求/实际生效 `model` 与 `effort`、耗时、Codex `session_id`、Token 消耗和 Prompt 摘要。
+- **`~/.codex-worker/audit.jsonl`**：每行一条结构化索引记录，自动捕获调用方（`antigravity`、`claude-code` 或 `manual`）及其 `ANTIGRAVITY_CONVERSATION_ID` / `CLAUDE_CODE_SESSION_ID`、项目与分支、`scene`、请求/实际生效 `model` 与 `effort`、耗时、Codex `session_id`、Token 消耗和 Prompt 摘要。
 - **`~/.codex-worker/runs/YYYY-MM/<run_id>/`**：默认保存完整 `prompt.txt` 和 `output.md`（失败/中断时附带 `raw.log`），默认不自动删除（`retention_days = 0`）。
 
 配套的零依赖查询脚本（Windows 替换为 `audit_codex.ps1`）：
@@ -282,7 +290,7 @@ skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 
 ### 可视化面板（`--serve`）
 
-想在浏览器里看？启动本地面板（下面的路径对应 Antigravity 安装脚本；用 Claude Code 插件时，可以问 Claude Code `codex-worker` Skill 的目录，或直接让它帮你启动面板；从本地克隆仓库运行时，把前缀换成 `skills/codex-worker/scripts/` 即可）：
+想在浏览器里直观回顾？启动本地 Codex 风格面板（下面路径对应 Antigravity 安装脚本；使用 Claude Code 插件时可直接让 Claude Code 帮你启动或告知 Skill 目录；本地克隆仓库则把前缀换成 `skills/codex-worker/scripts/`）：
 
 ```bash
 # macOS / Linux（优先用 python3，未安装时自动回退到 node）
@@ -294,28 +302,22 @@ skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\skills\codex-worker\scripts\audit_codex.ps1" --serve
 ```
 
-启动后会自动打开 `http://127.0.0.1:47815/`（默认端口段遇到同一审计目录且 `--no-sessions` 设置一致的已有面板时自动复用；`--port <N>` 指定端口，`--no-open` 不自动开浏览器，`--no-sessions` 禁止读取 `$CODEX_HOME/sessions` 并关闭「过程」时间线），面板包含：
+启动后自动打开 `http://127.0.0.1:47815/`，提供 4 个核心视图：
 
-- **Codex 式会话侧栏**：通过 `run_codex.sh` / `run_codex.ps1` 的调用按 Codex `session_id` 合并，首跑和后续的 `resume` 续跑算同一个会话。会话列在「最近」和按仓库分组的「项目」下（可折叠、可「展开显示」）。按 `/` 或 Ctrl/⌘+K 打开搜索面板，可搜标题（Prompt 摘要）、仓库路径、分支、模型、场景、run_id、session_id、Antigravity 会话 ID、Claude Code 会话 ID，多个词用空格分开、需全部命中，每条结果会标出命中的字段。筛选按钮打开筛选弹窗，可按状态（含进行中）、调用方、最近活动（24 小时 / 7 天 / 30 天）、场景、模型过滤侧栏，点「应用」后生效并会被记住。标题取首次调用的 Prompt 摘要，去掉开头的通用标题和 Markdown 符号。正在运行的会话在原本放相对时间的位置显示旋转的刷新图标；进行中的任务登记在 `~/.codex-worker/active/`，按存活 PID 过滤。
-- **对话流**：点开会话后，按 `session_id` 增量瘦身读取 `$CODEX_HOME/sessions` 下的 Codex 原生 rollout，逐轮回放。
-  - Prompt 显示为气泡；思考摘要、阶段说明和工具调用折叠成一行「已处理 3m12s · 8 次工具调用」；最终回复用 Markdown 渲染。
-  - 进行中的轮次自动展开；开启「自动刷新」时，前台每 2.5 秒增量跟随。只轮询当前打开的这一个会话，其余不读任何文件。
-  - 读不到 rollout 时，改为按每次调用展示保存的 `prompt.txt` / `output.md`；还没拿到 `session_id` 时先显示实时 `raw.log`。
-  - 底部只读信息条显示仓库、沙箱、模型、细分 Token，以及 `--mode resume --session` 所需的 id。
-- **详情面板（ⓘ）**：列出本会话的每次调用，并展示选中调用的：
-  - 完整元数据，以及可复制的 `conversation://` 链接（Antigravity）或 `claude --resume` 命令（Claude Code）
-  - `--show` / `--session` CLI 命令
-  - `output.md`、`prompt.txt`、`raw.log` 快照
+- **Codex 风格会话侧栏**：按 Codex `session_id` 自动合并首跑与后续 `resume`，分「最近」与可折叠的「项目」列表展示；来自 `~/.codex-worker/active/` 的进行中任务（按存活 PID 校验）会显示旋转图标，并支持多词搜索（`/` 或 `Ctrl/⌘+K`）与持久化多维筛选（状态、调用方、最近活动、场景、模型）。
+- **实时 Rollout 对话流**：增量瘦身读取 `$CODEX_HOME/sessions` 中的 Codex 原生轨迹，Prompt 以气泡展示、思考摘要与工具调用折叠为紧凑进度条（如「已处理 3m12s · 8 次工具调用」），开启「自动刷新」时每 2.5 秒跟随进行中的轮次（无 rollout 时自动回退到 `prompt.txt` / `output.md` 或实时 `raw.log`）。
+- **详情与快照面板（ⓘ）**：查看每次调用的完整元数据、可一键复制的宿主回跳入口（Antigravity `conversation://` 链接 / Claude Code `claude --resume` 命令）、`--show` / `--session` 命令行，以及 `output.md`、`prompt.txt`、`raw.log` 原始快照。
+- **全局统计概览**：包含核心指标卡片（调用量、成功率、按 session 去重 Token、耗时、L3 次数、调用方占比）、每日堆叠趋势图、可点击下钻的场景/模型/项目分布，以及可排序检索的调用明细表——支持浅/深色主题、中英文切换与顶栏「自动刷新」总开关。
 
-  `j`/`k` 切换会话；`Esc` 先关闭面板，再按一次回到概览。旧的 `#run=<id>` 链接会打开对应会话。
-- **概览**（未选会话时显示）：
-  - 指标卡片：调用次数、成功率、按 session 去重的 Token、总/平均耗时、Codex 会话与续跑数、旗舰 L3 次数、Antigravity / Claude Code / 手动调用占比。
-  - 趋势图：每日调用次数（按状态堆叠），可切换为每日去重 Token。
-  - 按场景 / 模型 / 仓库分布：点击任意一行即可筛选。
-  - 可筛选、可排序的调用表：支持全文搜索；点击一行会打开它所在的会话。
-- 浅色/深色主题、中英文界面；顶栏只有一个「自动刷新」开关（默认开启）：每 15 秒重新读取账本，并实时跟随打开的进行中会话；关闭后页面不再自动变化，需手动刷新。概览页顶部会显示当前读取的账本文件。
+<details>
+<summary>面板参数、快捷键与安全边界</summary>
 
-面板**只读，且只监听 `127.0.0.1`**：会拒绝非本机的 `Host` 头（防 DNS rebinding）、不返回任何 CORS 头、只读取审计目录内的快照文件，并在未传 `--no-sessions` 时仅按已登记/活跃任务的 `session_id` UUID 精确只读 `$CODEX_HOME/sessions`（`~/.codex/sessions`）内对应的 `rollout-*-<session_id>.jsonl`（拒绝符号链接与路径越界，后端自动剔除 `encrypted_content`/`world_state` 等大字段）。页面本身是一个独立的单文件（`scripts/audit_viewer.html`），不依赖 CDN，也不需要构建；直接用浏览器打开并拖入 `audit.jsonl` 也能离线查看。
+- **启动参数与复用**：默认端口段遇到同一审计目录且 `--no-sessions` 设置一致的已有实例会自动复用；可用 `--port <N>` 指定端口、`--no-open` 跳过自动打开浏览器、`--no-sessions` 禁止读取 `$CODEX_HOME/sessions` 并关闭轨迹时间线。
+- **快捷键与直达链接**：`/` 或 `Ctrl/⌘+K` 打开搜索面板；`j`/`k` 切换会话；`Esc` 先关闭详情抽屉、再按一次返回概览；兼容旧的 `#run=<id>` 链接直达对应会话。
+- **单文件离线查看**：整个页面打包在单文件 [`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html)（无 CDN、无需构建），直接用浏览器打开并拖入 `audit.jsonl` 即可离线浏览。
+- **只读与安全隔离**：仅监听 `127.0.0.1`，拒绝非本机 `Host` 头（防 DNS rebinding）、不返回任何 CORS 头、只读取审计目录内的快照文件，并在未传 `--no-sessions` 时仅按已登记/活跃任务的 `session_id` UUID 精确只读 `$CODEX_HOME/sessions` 中对应的 `rollout-*-<session_id>.jsonl`（拒绝符号链接与路径越界，自动剔除 `encrypted_content`/`world_state` 等大字段）。
+
+</details>
 
 ---
 
@@ -327,8 +329,8 @@ codex-worker/
 │   ├── plugin.json
 │   └── marketplace.json
 ├── assets/
-│   ├── hero-en-light.svg / hero-en-dark.svg
-│   ├── hero-zh-light.svg / hero-zh-dark.svg
+│   ├── hero.png
+│   ├── logo.svg
 │   └── social-preview.png
 ├── skills/
 │   └── codex-worker/
@@ -360,7 +362,9 @@ codex-worker/
 └── LICENSE
 ```
 
-## 开源协议与免责声明
+## 致谢、开源协议与免责声明
+
+本项目最初 fork 自 [jevonhou/antigravity-codex-workflow](https://github.com/jevonhou/antigravity-codex-workflow)，感谢上游项目奠定了双盲规划、防过度防御、L0–L3 分级审查与零噪音封装的核心协作理念；在此基础上本项目独立演进并更名为 **codex-worker**，扩展了多宿主支持、Windows 原生封装、按场景配置与本地审计面板。
 
 本项目基于 [MIT 协议](./LICENSE)开源。
 
