@@ -79,6 +79,7 @@ print("true" if rp_cfg.get("include-component-in-tag") is False else "false")
 print("true" if has_plugin_extra else "false")
 print("true" if has_skill_extra else "false")
 print("true" if "validate" in checks else "false")
+print("true" if "pr-title" in checks else "false")
 EOF
   elif command -v node >/dev/null 2>&1; then
     node -e '
@@ -113,6 +114,7 @@ console.log([
   hasPluginExtra ? "true" : "false",
   hasSkillExtra ? "true" : "false",
   checks.includes("validate") ? "true" : "false",
+  checks.includes("pr-title") ? "true" : "false",
 ].join("\n"));
 ' "$PLUGIN_JSON" "$MARKET_JSON" "$RP_MANIFEST" "$RP_CONFIG" "$RULESET_JSON"
   else
@@ -137,6 +139,7 @@ RP_NO_COMP="$(sed -n 9p <<<"$FIELDS")"
 RP_HAS_PLUGIN="$(sed -n 10p <<<"$FIELDS")"
 RP_HAS_SKILL="$(sed -n 11p <<<"$FIELDS")"
 RULESET_HAS_VALIDATE="$(sed -n 12p <<<"$FIELDS")"
+RULESET_HAS_PR_TITLE="$(sed -n 13p <<<"$FIELDS")"
 
 assert_eq "$P_NAME" "codex-worker" "plugin.json name is codex-worker"
 if [[ "$P_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: plugin.json version '$P_VERSION' is not MAJOR.MINOR.PATCH" >&2; fi
@@ -149,6 +152,7 @@ assert_eq "$RP_NO_COMP" "true" "release-please omits component prefix from tags"
 assert_eq "$RP_HAS_PLUGIN" "true" "release-please updates .claude-plugin/plugin.json version"
 assert_eq "$RP_HAS_SKILL" "true" "release-please updates skills/codex-worker/SKILL.md version"
 assert_eq "$RULESET_HAS_VALIDATE" "true" "main branch ruleset requires validate check"
+assert_eq "$RULESET_HAS_PR_TITLE" "true" "main branch ruleset requires pr-title check"
 
 # 2. The plugin repository URL matches the installers' default GitHub repo.
 DEFAULT_REPO="$(sed -n 's/^DEFAULT_REPO="\(.*\)"$/\1/p' "$ROOT_DIR/install.sh")"

@@ -1,0 +1,39 @@
+name: PR Title
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    name: pr-title
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate PR title follows Conventional Commits
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 - <<'EOF'
+          import os, re, sys
+
+          title = os.environ.get("PR_TITLE", "")
+          pattern = re.compile(
+              r"\A(feat|fix|docs|chore|refactor|test|ci|build|perf|style|revert)(\([^()\r\n]+\))?!?: \S.*\Z"
+          )
+          if not pattern.match(title):
+              print(
+                  f"ERROR: PR title must follow Conventional Commits "
+                  f"(e.g. 'feat: ...', 'fix(scope): ...', 'chore: ...'). Got: {title!r}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          print(f"PR title check passed: {title}")
+          EOF
