@@ -16,20 +16,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test-linux:
+  preflight:
     runs-on: ubuntu-latest
+    outputs:
+      run_tests: ${{ steps.changes.outputs.run_tests }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Run wrapper tests (Linux Bash)
-        run: bash tests/run_codex.test.sh
-      - name: Run audit tests (Linux Bash)
-        run: bash tests/audit_codex.test.sh
-      - name: Run installer tests (Linux Bash)
-        run: bash tests/install.test.sh
-      - name: Run plugin manifest tests (Linux Bash)
-        run: bash tests/plugin.test.sh
       - name: Validate PR title follows Conventional Commits
         if: github.event_name == 'pull_request'
         env:
@@ -104,7 +98,7 @@ jobs:
               print("Bootstrap PR detected (.release-please-manifest.json not yet on base); skipping ownership guard.")
               sys.exit(0)
 
-          changed = [p for p in git("diff", "--name-only", base, "HEAD").splitlines() if p]
+          changed = [p for p in git("diff", "--name-only", "--no-renames", base, "HEAD").splitlines() if p]
           errors = []
 
           if ".release-please-manifest.json" in changed:
@@ -135,8 +129,93 @@ jobs:
 
           print("Release metadata ownership check passed.")
           EOF
+      - name: Determine whether cross-platform tests are required
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'EOF'
+          import os, re, subprocess, sys
+
+          event = os.environ.get("EVENT_NAME", "")
+          before = os.environ.get("PUSH_BEFORE", "")
+          sha = os.environ.get("GITHUB_SHA", "")
+
+          def write_output(run_tests: bool, reason: str) -> None:
+              value = "true" if run_tests else "false"
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                  fh.write(f"run_tests={value}\n")
+              print(f"run_tests={value} ({reason})")
+
+          if event == "workflow_dispatch":
+              write_output(True, "manual workflow_dispatch always runs full test suite")
+              sys.exit(0)
+
+          if event == "pull_request":
+              proc = subprocess.run(["git", "rev-parse", "HEAD^1"], capture_output=True, text=True)
+              if proc.returncode != 0:
+                  write_output(True, "unable to resolve PR merge base")
+                  sys.exit(0)
+              base, head = proc.stdout.strip(), "HEAD"
+          elif event == "push":
+              if not before or set(before) == {"0"}:
+                  write_output(True, "no previous push SHA available")
+                  sys.exit(0)
+              base, head = before, sha or "HEAD"
+          else:
+              write_output(True, f"unhandled event {event!r}")
+              sys.exit(0)
+
+          diff = subprocess.run(
+              ["git", "diff", "--name-only", "--no-renames", "-z", base, head],
+              capture_output=True,
+          )
+          if diff.returncode != 0:
+              write_output(True, "git diff failed; falling back to full test suite")
+              sys.exit(0)
+
+          changed = [p for p in diff.stdout.decode("utf-8", errors="surrogateescape").split("\0") if p]
+          if not changed:
+              write_output(True, "no changed paths detected; falling back to full test suite")
+              sys.exit(0)
+
+          DOC_ONLY_EXACT = {"AGENTS.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE"}
+          DOC_ONLY_PATTERNS = (
+              re.compile(r"\AREADME(\.[A-Za-z0-9_-]+)?\.md\Z"),
+              re.compile(r"\A(assets|docs)/.+\Z"),
+              re.compile(r"\Askills/codex-worker/references/[^/]+\.md\Z"),
+          )
+
+          def is_doc_only(path: str) -> bool:
+              return path in DOC_ONLY_EXACT or any(p.match(path) for p in DOC_ONLY_PATTERNS)
+
+          non_doc = [p for p in changed if not is_doc_only(p)]
+          if non_doc:
+              write_output(True, f"non-doc changes detected: {', '.join(non_doc)}")
+          else:
+              write_output(False, f"docs-only changes detected: {', '.join(changed)}")
+          EOF
+
+  test-linux:
+    needs: [preflight]
+    if: needs.preflight.outputs.run_tests == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run wrapper tests (Linux Bash)
+        run: bash tests/run_codex.test.sh
+      - name: Run audit tests (Linux Bash)
+        run: bash tests/audit_codex.test.sh
+      - name: Run installer tests (Linux Bash)
+        run: bash tests/install.test.sh
+      - name: Run plugin manifest tests (Linux Bash)
+        run: bash tests/plugin.test.sh
 
   test-macos-bash32:
+    needs: [preflight]
+    if: needs.preflight.outputs.run_tests == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -152,6 +231,8 @@ jobs:
         run: /bin/bash tests/plugin.test.sh
 
   test-windows-powershell:
+    needs: [preflight]
+    if: needs.preflight.outputs.run_tests == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -177,7 +258,7 @@ jobs:
   validate:
     name: validate
     if: always()
-    needs: [test-linux, test-macos-bash32, test-windows-powershell]
+    needs: [preflight, test-linux, test-macos-bash32, test-windows-powershell]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required checks succeeded
@@ -188,9 +269,25 @@ jobs:
           import json, os, sys
 
           needs = json.loads(os.environ["NEEDS_JSON"])
-          failed = {name: info.get("result") for name, info in needs.items() if info.get("result") != "success"}
-          if failed:
-              print("Required CI jobs did not succeed:", failed, file=sys.stderr)
+          if needs.get("preflight", {}).get("result") != "success":
+              print("Preflight job did not succeed:", needs.get("preflight"), file=sys.stderr)
               sys.exit(1)
-          print("All required CI jobs passed:", list(needs.keys()))
+
+          run_tests = needs.get("preflight", {}).get("outputs", {}).get("run_tests")
+          if run_tests not in ("true", "false"):
+              print(f"Unexpected preflight run_tests output: {run_tests!r}", file=sys.stderr)
+              sys.exit(1)
+
+          test_jobs = ("test-linux", "test-macos-bash32", "test-windows-powershell")
+          allowed = {"success"} if run_tests == "true" else {"skipped", "success"}
+          failed = {
+              name: needs.get(name, {}).get("result")
+              for name in test_jobs
+              if needs.get(name, {}).get("result") not in allowed
+          }
+          if failed:
+              print("Required CI jobs did not satisfy gate:", failed, file=sys.stderr)
+              sys.exit(1)
+
+          print(f"CI gate passed (run_tests={run_tests}):", {k: v.get("result") for k, v in needs.items()})
           EOF
