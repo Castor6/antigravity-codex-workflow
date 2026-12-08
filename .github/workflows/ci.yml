@@ -4,12 +4,23 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test-linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Run wrapper tests (Linux Bash)
         run: bash tests/run_codex.test.sh
       - name: Run audit tests (Linux Bash)
@@ -18,6 +29,90 @@ jobs:
         run: bash tests/install.test.sh
       - name: Run plugin manifest tests (Linux Bash)
         run: bash tests/plugin.test.sh
+      - name: Enforce release metadata ownership on non-release PRs
+        if: github.event_name == 'pull_request'
+        env:
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CURRENT_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, re, subprocess, sys
+
+          # Release-please PRs from the same repository are allowed to update version metadata and CHANGELOG.md.
+          if (
+              os.environ.get("PR_HEAD_REPO") == os.environ.get("CURRENT_REPO")
+              and os.environ.get("PR_HEAD_REF", "").startswith("release-please--branches--main")
+          ):
+              print("Release PR detected; version updates are allowed.")
+              sys.exit(0)
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True)
+
+          def git_show(rev, path):
+              proc = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True, text=True)
+              return proc.stdout if proc.returncode == 0 else None
+
+          def skill_version(text):
+              if not text:
+                  return None
+              lines = text.splitlines()
+              if not lines or lines[0].strip() != "---":
+                  return None
+              in_meta = False
+              for line in lines[1:]:
+                  if line.strip() == "---":
+                      break
+                  if re.match(r"^metadata:\s*$", line):
+                      in_meta = True
+                      continue
+                  if in_meta:
+                      if line and not line[0].isspace():
+                          in_meta = False
+                          continue
+                      m = re.match(r"^\s+version:\s*[\"']?([0-9]+\.[0-9]+\.[0-9]+)[\"']?", line)
+                      if m:
+                          return m.group(1)
+              return None
+
+          base = git("rev-parse", "HEAD^1").strip()
+          # Allow bootstrap PRs when release-please metadata does not yet exist on main.
+          if git_show(base, ".release-please-manifest.json") is None:
+              print("Bootstrap PR detected (.release-please-manifest.json not yet on base); skipping ownership guard.")
+              sys.exit(0)
+
+          changed = [p for p in git("diff", "--name-only", base, "HEAD").splitlines() if p]
+          errors = []
+
+          if ".release-please-manifest.json" in changed:
+              errors.append("Only release-please PRs may update .release-please-manifest.json")
+          if "CHANGELOG.md" in changed:
+              errors.append("Only release-please PRs may update CHANGELOG.md")
+
+          base_plugin = json.loads(git_show(base, ".claude-plugin/plugin.json") or "{}")
+          head_plugin = json.loads(open(".claude-plugin/plugin.json", encoding="utf-8").read())
+          if base_plugin.get("version") != head_plugin.get("version"):
+              errors.append(
+                  f"Only release-please PRs may change .claude-plugin/plugin.json version "
+                  f"({base_plugin.get('version')} -> {head_plugin.get('version')})"
+              )
+
+          base_skill_ver = skill_version(git_show(base, "skills/codex-worker/SKILL.md"))
+          head_skill_ver = skill_version(open("skills/codex-worker/SKILL.md", encoding="utf-8").read())
+          if base_skill_ver != head_skill_ver:
+              errors.append(
+                  f"Only release-please PRs may change skills/codex-worker/SKILL.md metadata.version "
+                  f"({base_skill_ver} -> {head_skill_ver})"
+              )
+
+          if errors:
+              for err in errors:
+                  print(f"ERROR: {err}", file=sys.stderr)
+              sys.exit(1)
+
+          print("Release metadata ownership check passed.")
+          EOF
 
   test-macos-bash32:
     runs-on: macos-latest
@@ -56,3 +151,24 @@ jobs:
       - name: Run installer tests (PowerShell 7+)
         shell: pwsh
         run: pwsh -NoProfile -File tests/install.test.ps1
+
+  validate:
+    name: validate
+    if: always()
+    needs: [test-linux, test-macos-bash32, test-windows-powershell]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all required checks succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          failed = {name: info.get("result") for name, info in needs.items() if info.get("result") != "success"}
+          if failed:
+              print("Required CI jobs did not succeed:", failed, file=sys.stderr)
+              sys.exit(1)
+          print("All required CI jobs passed:", list(needs.keys()))
+          EOF
