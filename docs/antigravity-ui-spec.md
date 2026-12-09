@@ -8,7 +8,7 @@
 
 | Path | Owner / Role | Notes |
 | :--- | :--- | :--- |
-| `audit-app/ui/src/**` | **Primary frontend workspace** | Edit freely: React 19 + TypeScript + Tailwind CSS v4 + `lucide-react`. |
+| `audit-app/ui/src/**` | **Primary frontend workspace** | Edit/replace freely (`App.tsx` is intentionally a blank connectivity stub with no preset layout): React 19 + TypeScript + Tailwind CSS v4 + `lucide-react`. |
 | `audit-app/ui/index.html` | App HTML entry | Keep `<title>Codex Worker Audit</title>` (asserted by `--serve` tests once unified). |
 | `audit-app/shared/types.ts` | Shared data contract | Keep MCP server (`mcp/`) and UI (`ui/`) strictly type-synced. |
 | `audit-app/ui/src/lib/host.ts` | Antigravity MCP Apps bridge | Handles `App.connect()`, host theme sync, capabilities, and Antigravity host extensions. |
