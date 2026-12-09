@@ -1,6 +1,6 @@
 # Codex Worker Audit UI — Frontend & Antigravity MCP App Spec
 
-> **Purpose**: Hand-off specification for designing and iterating on the modernized Audit UI (e.g., with Claude Code) while keeping it 100% compatible with **Antigravity MCP Apps** (`aux_pane` + `global`), standalone **`audit_codex --serve`** HTTP mode, and offline **`file://`** mode.
+> **Purpose**: Hand-off specification for designing and iterating on the modernized Audit UI (e.g., with Claude Code) while keeping it 100% compatible with **Antigravity MCP Apps** (`aux_pane` + `global`) and standalone **`audit_codex --serve`** HTTP mode. Opening the page directly from disk (`file://`) only shows a notice explaining how to open it; the offline drag-and-drop mode is gone.
 
 ---
 
@@ -8,12 +8,13 @@
 
 | Path | Owner / Role | Notes |
 | :--- | :--- | :--- |
-| `audit-app/ui/src/**` | **Primary frontend workspace** | Edit/replace freely (`App.tsx` is intentionally a blank connectivity stub with no preset layout): React 19 + TypeScript + Tailwind CSS v4 + `lucide-react`. |
+| `audit-app/ui/src/**` | **Primary frontend workspace** | React 19 + TypeScript + Tailwind CSS v4 + `lucide-react`. `App.tsx` wires host, data, filters and layout; pure logic lives in `lib/` (`model`, `grouping`, `trace`, `polling`, `markdown`, `format`, `i18n`), views in `components/{layout,sessions,inspector,stats,config,palette,common}/`. |
 | `audit-app/ui/index.html` | App HTML entry | Keep `<title>Codex Worker Audit</title>` (asserted by `--serve` tests once unified). |
 | `audit-app/shared/types.ts` | Shared data contract | Keep MCP server (`mcp/`) and UI (`ui/`) strictly type-synced. |
+| `audit-app/shared/worker-config.ts` | Shared config logic | Parser, validator and comment-preserving line editor for `~/.codex-worker/config.toml`, plus effective-value resolution. Must stay semantically identical to the `run_codex.sh` / `run_codex.ps1` parsers. |
 | `audit-app/ui/src/lib/host.ts` | Antigravity MCP Apps bridge | Handles `App.connect()`, host theme sync, capabilities, and Antigravity host extensions. |
-| `audit-app/ui/src/lib/adapter.ts` | Unified `AuditDataSource` | Abstracts `mcp-app`, `http` (`--serve`), and `file` (offline drop) behind one API. |
-| `audit-app/mcp/**` | MCP Server source (currently read-only) | Change when adding/changing app-only tools, data fields, or future persisted UI preferences/actions (follow Section 2.3). |
+| `audit-app/ui/src/lib/adapter.ts` | Unified `AuditDataSource` | Abstracts `mcp-app` and `http` (`--serve`) behind one API. |
+| `audit-app/mcp/**` | MCP Server source | Read-only audit tools plus the UI-only `worker_config_save` writer. Follow Section 2.3 for any new mutating tool. |
 | `scripts/audit-app.html` | **Generated single-file UI** | Produced by `npm run build:ui` inside `audit-app/`; served by Antigravity MCP server. |
 | `scripts/mcp-server.mjs` | **Generated single-file MCP server** | Produced by `npm run build:mcp` inside `audit-app/`; zero runtime `node_modules`. |
 | `.antigravity-plugin/plugin.json` & `mcp_config.json` | Antigravity plugin shell | Do not break manifest schema or `${PLUGIN_ROOT}` paths; version stays synced via `release-please`. |
@@ -53,7 +54,7 @@ Inside Antigravity, the frontend renders in a **sandboxed, isolated iframe** loa
 
 When redesigning the UI to auto-refresh seamlessly without manual refresh buttons or refresh-interval settings, follow these Antigravity MCP App constraints:
 
-1. **Transport**: Under Antigravity's `default-src 'none'` CSP, WebSocket, SSE (`EventSource`), and direct `fetch()` are blocked. Auto-refresh **must** run through `AuditDataSource` (`app.callServerTool()` in `mcp-app` mode; `fetch` in `http` mode; disabled in `file` mode).
+1. **Transport**: Under Antigravity's `default-src 'none'` CSP, WebSocket, SSE (`EventSource`), and direct `fetch()` are blocked. Auto-refresh **must** run through `AuditDataSource` (`app.callServerTool()` in `mcp-app` mode; `fetch` in `http` mode).
 2. **Zero Model Token Cost**: `audit_get_overview`, `audit_get_run`, and `audit_get_trace` all declare `_meta: { ui: { visibility: ['app'] } }`, so background polling communicates directly between the iframe and local MCP server without entering conversation history or spending model tokens.
 3. **Sequential Adaptive Loop (No Overlapping `setInterval`)**:
    - Always schedule the next poll via `setTimeout` **after** the current `await` settles (never overlap concurrent in-flight requests against Antigravity's concurrency cap).
@@ -64,6 +65,21 @@ When redesigning the UI to auto-refresh seamlessly without manual refresh button
    - Antigravity aborts in-flight `tools/call` calls silently when the panel closes or reloads (with no teardown event). Swallow abort/disconnect errors during background polling rather than flashing transient error banners.
    - Merge updated overview/detail snapshots smoothly without setting a full-pane loading skeleton, resetting scroll position, or dropping the active selection/tab.
    - `AuditStore.readLedgerRecords()` caches parsed `audit.jsonl` entries keyed on file `size + mtimeNs + ctimeNs + ino`, so idle polling incurs near-zero CPU overhead.
+5. **Implemented policy** (`audit-app/ui/src/lib/polling.ts`, constants in `POLL`). There is no refresh button and no interval setting; the sidebar shows a small live dot whose tooltip says when data was last updated.
+
+   | Target | Condition | Cadence |
+   | :--- | :--- | :--- |
+   | Overview | any active run | 2s |
+   | Overview | idle | 5s; 15s after 10 minutes without changes; back to fast on any change, focus or visibility |
+   | Selected run detail + trace | `active && alive` | 1.5s, trace fetched incrementally by offset |
+   | Selected run | just finished | one final refresh, then stop |
+   | Elapsed timers / relative times | local only | 1s / 30s, no requests |
+   | Config page | — | no polling; loads on open and on window focus, etag detects outside edits |
+   | Any | page hidden | paused; immediate refresh when visible again |
+   | Any | request failed | silent backoff 2s → 4s → … → 30s; "reconnecting" appears after 3 consecutive failures |
+
+   At most two loops run at once (overview + selected run), well under the 4-call limit.
+6. **Incremental overview**: `audit_get_overview` accepts `ledger_cursor` (returned by the previous call). The response's `ledger_mode` is `unchanged` (no records, only active runs), `append` (only new records) or `full` (ledger rewritten, e.g. by pruning). In `http` mode the adapter polls `/api/meta` + `/api/active` and re-downloads `/api/ledger` only when `ledger_bytes` changes. Both adapters return the same `records` array instance when nothing changed, so the UI can skip regrouping.
 
 ### 2.2 Antigravity Plugin Runtime Environment (Empirically Verified)
 
@@ -72,9 +88,9 @@ When redesigning the UI to auto-refresh seamlessly without manual refresh button
 - Instead, `run_codex.sh` and `run_codex.ps1` (which run in the agent's shell, where `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are available) safely query `http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/GetConversation` (loopback-only validation, proxies disabled, 1s timeout, fail-open) at start for `active/<run_id>.json`, and retry once before final `audit.jsonl` write if start only observed a fallback `state.summary` instead of an official `annotations.title`.
 - On non-Antigravity hosts (Claude Code, manual CLI), the lookup is skipped cleanly with zero network traffic and records `antigravity_conversation_title: ""`.
 
-### 2.3 Guidelines for Future Write-Capable Tools & Persisted UI State
+### 2.3 Guidelines for Write-Capable Tools & Persisted UI State
 
-The MCP server is currently read-only, but if future UI iterations add persisted UI preferences (e.g. `ui-prefs.json`) or interactive actions (e.g. stopping an active run, editing config):
+The only mutating tool today is `worker_config_save` (Section 3.3). Follow these rules for it and for any future persisted UI preferences (e.g. `ui-prefs.json`) or interactive actions (e.g. stopping an active run):
 
 1. **Persisted UI Preferences (`ui-prefs.json`)**:
    - Because Antigravity iframes discard `localStorage`, persist preferences eagerly on every change through `visibility: ['app']` tools (e.g. `audit_get_prefs` / `audit_save_prefs`) — never defer saves to unload/teardown.
@@ -83,7 +99,7 @@ The MCP server is currently read-only, but if future UI iterations add persisted
    - Every UI-only mutating tool **must** set `_meta: { ui: { visibility: ['app'] } }`, honest `annotations` (`readOnlyHint: false`, `destructiveHint: true` for stop/delete actions), and strict server-side input validation.
    - **Important**: Non-UI clients such as Antigravity CLI (`agy`) currently ignore `_meta.ui.visibility` and expose all listed tools to the model. Keep mutating tool names/descriptions explicit and add strict server-side guards:
      - **Future Stop Task**: record and verify wrapper process start-time alongside PID to prevent PID-reuse mis-kills, and support both POSIX process groups and Windows PowerShell process trees.
-     - **Future Visual Config**: treat `~/.codex-worker/config.toml` as the single source of truth shared with `run_codex.sh` / `run_codex.ps1`, using atomic temp-file + rename writes.
+     - **Visual Config (implemented)**: `~/.codex-worker/config.toml` stays the single source of truth shared with `run_codex.sh` / `run_codex.ps1`. Writes are etag-guarded (sha256 of the file bytes), whitelisted per section/key, value-validated, and atomic (same-directory temp file `0600` + fsync + rename).
 
 ---
 
@@ -95,13 +111,18 @@ All UI components should consume data exclusively through `AuditDataSource`:
 
 | Method | Antigravity MCP Tool (`visibility: ["app"]`) | Standalone HTTP (`audit_codex --serve`) | Return Type (`shared/types.ts`) |
 | :--- | :--- | :--- | :--- |
-| `getOverview(limit?)` | `audit_get_overview` | `GET /api/meta` + `/api/ledger` + `/api/active` | `AuditOverviewResponse` |
+| `getOverview()` | `audit_get_overview` (with `ledger_cursor`) | `GET /api/meta` + `/api/active`, `/api/ledger` only when it changed | `AuditOverviewResponse` |
 | `getRunDetail(runId)` | `audit_get_run` | `GET /api/run?id=<runId>` | `AuditRunDetail` |
 | `getTraceChunk(runId, offset?)` | `audit_get_trace` | `GET /api/trace?id=<runId>&offset=<offset>` | `AuditTraceChunk` |
+| `getConfig()` | `worker_config_get` | `GET /api/config` (not served yet) | `WorkerConfigSnapshot` |
+| `saveConfig(req)` | `worker_config_save` | `POST /api/config` with `X-CW-Write-Token` (not served yet) | `WorkerConfigSnapshot` |
+
+The config page appears only when `meta.config_supported` is true. The MCP server sets it; `audit_codex --serve` does not yet, so the page is hidden in standalone mode until `/api/config` is added there.
 
 Notes on titles, labels, and incremental polling:
 - **Run task label (`record.label`)**: Optional short human-readable task label passed by any host agent via `run_codex --label "..."` (single-line, sanitized, max 120 chars; works across Antigravity, Claude Code, and manual runs). Note that `codex exec` does **not** auto-generate Codex session titles, so `label` is the primary concise task name. Recommended run title fallback: `record.label || record.prompt_preview || record.scene || record.mode || 'exec'`.
-- **Antigravity conversation title (`record.antigravity_conversation_title`)**: Captured at run time from Antigravity's `ConversationService/GetConversation` (`annotations.title`, falling back to `state.summary`; single-line, max 120 chars; empty for non-Antigravity or older historical records). When grouping runs by `antigravity_conversation_id`, pick the latest non-empty `antigravity_conversation_title` in the group, falling back to repository basename or `id.slice(0, 8)`.
+- **Antigravity conversation title (`record.antigravity_conversation_title`)**: Captured at run time from Antigravity's `ConversationService/GetConversation` (`annotations.title`, falling back to `state.summary`; single-line, max 120 chars; empty for non-Antigravity or older historical records).
+- **Claude Code session title (`record.claude_session_title`)**: Optional. The UI already reads it when present; the wrappers do not write it yet.
 - **Live / active runs**: `overview.active_runs` lists runs currently executing (`status: "running"`), including `label` and `antigravity_conversation_title` captured at launch. Follow the sequential adaptive auto-refresh pattern in Section 2.1 when polling `getOverview`, `getRunDetail`, and `getTraceChunk`.
 - **Trace pagination**: `AuditTraceChunk` returns `{ offset, size, reset, unchanged, has_more, events, usage }`. If `reset === true`, clear cached events before appending; if `has_more === true`, request the next chunk with `offset`.
 - **Adding new backend data**: If UI design requires a new read-only query or persisted preference tool, add the types in `audit-app/shared/types.ts`, implement in `audit-app/mcp/audit-store.ts` + `audit-app/mcp/server.ts` (keep `_meta: { ui: { visibility: ['app'] } }`), mirror in `adapter.ts`, and rebuild with `npm run build`.
@@ -110,10 +131,49 @@ Notes on titles, labels, and incremental polling:
 
 `useAuditHost()` already exposes typed progressive enhancements:
 
-- `host.initialFilter`: `{ run_id?, repo?, days? }` populated when an agent invokes `open_audit_viewer` with filter arguments.
+- `host.initialFilter`: `{ run_id?, repo?, days?, caller?, conversation_id? }` populated when an agent invokes `open_audit_viewer` with filter arguments. `host.initialFilterVersion` increments on every new filter so the UI re-applies it.
+- `host.surface`: `aux_pane` (has `message` / `updateModelContext`), `global`, or `standalone`. Layout is driven by container width, not by surface.
 - `host.attachRunContext(label, text)`: attaches a human-labeled context pill to the user's next chat message (`aux_pane` only; gate on `host.capabilities.updateModelContext`).
 - `host.sendFollowupMessage(text, targetNew?)`: posts a follow-up prompt into the current conversation or starts a new background conversation (`aux_pane` only; gate on `host.capabilities.message`).
 - `host.openWorkspaceFile(absPath)`: opens a workspace file directly in an Antigravity side-panel tab via `com.google.antigravity/toggle-aux-pane` (returns `false` on `global` or unsupported hosts).
+
+### 3.3 UI Information Architecture
+
+**Hosts.** `record.caller` is mapped to three kinds: `antigravity`, `claude-code` and `other`. Any other value, including an empty one, counts as `other`. A host switcher (`AG | CC | Other | All`, with counts) filters the list. It defaults to `antigravity` inside Antigravity and to `all` in `--serve`; `open_audit_viewer({ caller })` overrides it. When the chosen host has no runs, the empty state offers "show all hosts (N)".
+
+**Hierarchy.** Runs are filtered first (host, project, time range, scene/model facets, search) and then grouped, so a conversation that spans projects only shows the runs of the selected project.
+- **Host conversation card**: Antigravity runs group by `antigravity_conversation_id`, Claude Code runs by `claude_session_id`. The title is the latest non-empty host title in the group, then the first run's label or prompt preview, then `<project> · <id prefix>`.
+- **Codex thread** inside a card: `session_id || resumed_session_id`, so an exec and its resumes form one thread. Threads show a scene chain such as `plan → backend → review.l1`.
+- **Run**: one wrapper invocation.
+- A card with one thread lists its runs directly, and a thread with one run is shown as a run row.
+- `other` runs are not grouped by conversation: each Codex thread becomes its own card.
+- A Claude Code run that also carries an `antigravity_conversation_id` (CC launched from inside Antigravity) gets a "via Antigravity" badge.
+- Running cards sort first, then by latest activity. The most recent card and every card with a running task start expanded. Cards load 30 at a time.
+
+**Projects.** `normPath(repo_root || effective_cwd || cwd)`. The project list is a sidebar on wide layouts and a dropdown on narrow ones. Its counts respect the host filter but not the project filter.
+
+**Layout** (container width):
+- ≥1100px: sidebar, session list and run inspector side by side.
+- 720–1099px: sidebar and list, with the inspector as an overlay drawer.
+- <720px (side panel): compact top bar and list; opening a run shows the inspector full screen with a back button.
+
+**Inspector.** Tabs: Trace (per turn, scoped to this run or the whole thread), Output (rendered or raw), Prompt, Log, Details.
+- Attach to chat: shown only when `updateModelContext` is available.
+- Ask the agent to follow up: shown only when `message` is available.
+- Open output in editor: `aux_pane` only.
+- Copy actions: the `run_codex --mode resume` command, and either the `conversation://` link or `claude --resume`.
+
+**Model config page.**
+- One card per scene (`[default]` plus the six workflow scenes), each with:
+  - a model picker: inherit, the Codex catalog from `$CODEX_HOME/models_cache.json` (models with visibility `list`), models seen in the ledger, or a custom slug;
+  - an effort picker limited to the levels the model supports;
+  - the effective value and its source (scene / `[default]` / built-in / Codex default);
+  - last-30-day usage from the ledger.
+- `[audit]` `mode`, `raw_log` and `retention_days` are editable; `dir` is read-only.
+- Saving shows a change count. On an etag conflict the page reloads the file and keeps the unsaved edits.
+- When `CODEX_WORKER_CONFIG` is set to an empty string, the page is read-only.
+
+**Keyboard and deep links.** `⌘K` / `Ctrl+K` / `/` opens search, `j` / `k` move between runs, and `Esc` closes the inspector. In `--serve`, `#run=<id>` and `#thread=<session_id>` deep-link to a run, and the host, project and range filters plus theme and language are saved in `localStorage`. Inside Antigravity they stay in memory.
 
 ---
 
@@ -129,7 +189,7 @@ When designing the upgraded frontend, use the legacy viewer (`skills/codex-worke
   - Token usage breakdown (`input`, `cached_input`, `output`, `reasoning_output`, `total`, `ctx_window`).
   - Full `prompt.txt`, `output.md`, and `raw.log` tabs with copy buttons and truncation notices.
   - Host conversation cross-links (Antigravity `conversation://<id>` & Claude Code `claude --resume <id>`).
-- **Offline Support**: Drag-and-drop `audit.jsonl` when opened directly as `file://`.
+- ~~**Offline Support**: Drag-and-drop `audit.jsonl` when opened directly as `file://`.~~ Intentionally dropped in the new UI.
 
 ---
 
@@ -174,6 +234,7 @@ When designing the upgraded frontend, use the legacy viewer (`skills/codex-worke
 npm run typecheck
 npm run build
 npm run test:mcp
+npm run test:ui   # pure UI/shared logic: grouping, model, config editor
 ```
 
 ### Future Cutover to Unify `--serve` and Antigravity
