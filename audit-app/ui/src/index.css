@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+/*
+ * Semantic theme tokens backed by MCP Apps host CSS variables (applied by
+ * applyHostStyleVariables). Always keep fallbacks because hosts may omit tokens,
+ * and standalone HTTP / file:// modes rely on these defaults.
+ */
+:root {
+  color-scheme: light dark;
+  --cw-bg-primary: var(--color-background-primary, #ffffff);
+  --cw-bg-secondary: var(--color-background-secondary, #f5f6f8);
+  --cw-bg-tertiary: var(--color-background-tertiary, #eceef2);
+  --cw-text-primary: var(--color-text-primary, #1b1f24);
+  --cw-text-secondary: var(--color-text-secondary, #59636e);
+  --cw-text-tertiary: var(--color-text-tertiary, #818b98);
+  --cw-border-primary: var(--color-border-primary, #d8dee4);
+  --cw-border-secondary: var(--color-border-secondary, #e6ebf1);
+  --cw-accent: var(--color-text-info, #3b5bdb);
+  --cw-accent-bg: var(--color-background-info, rgba(59, 91, 219, 0.1));
+  --cw-success: var(--color-text-success, #1a7f37);
+  --cw-success-bg: var(--color-background-success, rgba(26, 127, 55, 0.12));
+  --cw-warning: var(--color-text-warning, #9a6700);
+  --cw-warning-bg: var(--color-background-warning, rgba(154, 103, 0, 0.12));
+  --cw-danger: var(--color-text-danger, #cf222e);
+  --cw-danger-bg: var(--color-background-danger, rgba(207, 34, 46, 0.12));
+  --cw-font-sans: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif);
+  --cw-font-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --cw-bg-primary: var(--color-background-primary, #0d1117);
+  --cw-bg-secondary: var(--color-background-secondary, #161b22);
+  --cw-bg-tertiary: var(--color-background-tertiary, #1f2630);
+  --cw-text-primary: var(--color-text-primary, #e6edf3);
+  --cw-text-secondary: var(--color-text-secondary, #9198a1);
+  --cw-text-tertiary: var(--color-text-tertiary, #6e7681);
+  --cw-border-primary: var(--color-border-primary, #30363d);
+  --cw-border-secondary: var(--color-border-secondary, #21262d);
+  --cw-accent: var(--color-text-info, #7c93ff);
+  --cw-accent-bg: var(--color-background-info, rgba(124, 147, 255, 0.16));
+  --cw-success: var(--color-text-success, #3fb950);
+  --cw-success-bg: var(--color-background-success, rgba(63, 185, 80, 0.16));
+  --cw-warning: var(--color-text-warning, #d29922);
+  --cw-warning-bg: var(--color-background-warning, rgba(210, 153, 34, 0.16));
+  --cw-danger: var(--color-text-danger, #f85149);
+  --cw-danger-bg: var(--color-background-danger, rgba(248, 81, 73, 0.16));
+}
+
+@theme inline {
+  --color-surface: var(--cw-bg-primary);
+  --color-surface-muted: var(--cw-bg-secondary);
+  --color-surface-subtle: var(--cw-bg-tertiary);
+  --color-ink: var(--cw-text-primary);
+  --color-ink-muted: var(--cw-text-secondary);
+  --color-ink-subtle: var(--cw-text-tertiary);
+  --color-line: var(--cw-border-primary);
+  --color-line-subtle: var(--cw-border-secondary);
+  --color-accent: var(--cw-accent);
+  --color-accent-soft: var(--cw-accent-bg);
+  --color-ok: var(--cw-success);
+  --color-ok-soft: var(--cw-success-bg);
+  --color-warn: var(--cw-warning);
+  --color-warn-soft: var(--cw-warning-bg);
+  --color-err: var(--cw-danger);
+  --color-err-soft: var(--cw-danger-bg);
+  --font-sans: var(--cw-font-sans);
+  --font-mono: var(--cw-font-mono);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--cw-bg-primary);
+  color: var(--cw-text-primary);
+  font-family: var(--cw-font-sans);
+  -webkit-font-smoothing: antialiased;
+}

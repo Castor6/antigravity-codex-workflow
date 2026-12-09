@@ -1,0 +1,36 @@
+{
+  "name": "codex-worker-audit-app",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "MCP App server and single-file React frontend for the Codex Worker audit viewer",
+  "scripts": {
+    "dev": "vite --config ui/vite.config.ts",
+    "build": "npm run build:mcp && npm run build:ui",
+    "build:mcp": "node mcp/build.mjs",
+    "build:ui": "node ui/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:mcp": "node --test mcp/audit-store.test.mjs",
+    "sync:local": "node scripts/sync-local-plugin.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.3.0",
+    "vite-plugin-singlefile": "^2.2.0"
+  }
+}
