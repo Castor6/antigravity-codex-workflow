@@ -16,6 +16,7 @@ await build({
   format: 'esm',
   target: 'node20',
   minify: false,
+  loader: { '.toml': 'text' },
   banner: {
     js: [
       '#!/usr/bin/env node',

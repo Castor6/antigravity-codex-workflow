@@ -13,6 +13,8 @@ import type {
   TraceEvent,
   TraceUsage,
 } from '../shared/types.js';
+import { parseWorkerConfig } from '../shared/worker-config.js';
+import { resolveWorkerConfigPath } from './worker-config-store.js';
 
 const SNAPSHOT_MAX = 2_097_152;
 const LOG_TAIL_MAX = 262_144;
@@ -63,49 +65,17 @@ function expandTilde(input: string): string {
 }
 
 /**
- * Minimal TOML lookup for `[audit] dir = "..."` in `~/.codex-worker/config.toml`
- * so the MCP server mirrors `audit_codex.sh` / `audit_codex.ps1` without extra deps.
+ * Reads `[audit] dir` from the worker config (honoring `CODEX_WORKER_CONFIG`) with the
+ * same line-based semantics as `run_codex.sh` / `audit_codex.sh`.
  */
 function readConfiguredAuditDir(): string {
-  const cfgPath = path.join(os.homedir(), '.codex-worker', 'config.toml');
-  if (!isFile(cfgPath)) return '';
-  let text = '';
+  const { path: cfgPath } = resolveWorkerConfigPath();
+  if (!cfgPath || !isFile(cfgPath)) return '';
   try {
-    text = fs.readFileSync(cfgPath, 'utf8');
+    return parseWorkerConfig(fs.readFileSync(cfgPath, 'utf8')).audit.dir;
   } catch {
     return '';
   }
-  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  let section = '';
-  for (const rawLine of text.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const secMatch = /^\[([^\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
-    if (secMatch) {
-      section = secMatch[1].trim().toLowerCase();
-      continue;
-    }
-    if (section !== 'audit') continue;
-    const kv = /^dir\s*=\s*(.+)$/.exec(trimmed);
-    if (!kv) continue;
-    const rawVal = kv[1].trim();
-    if (rawVal.startsWith('"')) {
-      const m = /^"((?:[^"\\]|\\.)*)"/.exec(rawVal);
-      if (m) {
-        try {
-          return JSON.parse(`"${m[1]}"`);
-        } catch {
-          return m[1];
-        }
-      }
-    } else if (rawVal.startsWith("'")) {
-      const m = /^'([^']*)'/.exec(rawVal);
-      if (m) return m[1];
-    } else {
-      return rawVal.split('#')[0].trim();
-    }
-  }
-  return '';
 }
 
 function uncShareRoot(p: string): string {
@@ -618,6 +588,7 @@ export class AuditStore {
       script_path: this.scriptPath,
       runtime: 'node',
       api_version: 1,
+      config_supported: true,
     };
   }
 
@@ -918,14 +889,54 @@ export class AuditStore {
     return '';
   }
 
-  getOverview(limit = DEFAULT_OVERVIEW_LIMIT): AuditOverviewResponse {
+  private currentLedgerCursor(records: AuditRecord[]): string {
+    const c = this.ledgerCache;
+    if (!c) return `v1:none:0:0:${records.length}:`;
+    const last = records.length > 0 ? records[records.length - 1].run_id : '';
+    return `v1:${c.ino}:${c.size}:${c.mtimeNs}:${records.length}:${encodeURIComponent(last)}`;
+  }
+
+  /**
+   * Returns the overview. With `ledgerCursor` from a previous response, the ledger part
+   * becomes incremental (`unchanged` / `append`) so frequent polling stays tiny.
+   */
+  getOverview(limit = DEFAULT_OVERVIEW_LIMIT, ledgerCursor?: string): AuditOverviewResponse {
     const meta = this.getMeta();
     const allRecords = this.readLedgerRecords();
     const doneIds = new Set(allRecords.map((r) => r.run_id));
     const active = this.listActiveRuns(doneIds);
     const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.min(Math.trunc(limit), 5_000) : DEFAULT_OVERVIEW_LIMIT;
     const total = allRecords.length;
-    const records = total > safeLimit ? allRecords.slice(total - safeLimit) : allRecords;
+    const cursor = this.currentLedgerCursor(allRecords);
+
+    let mode: AuditOverviewResponse['ledger_mode'] = 'full';
+    let records = total > safeLimit ? allRecords.slice(total - safeLimit) : allRecords;
+    if (ledgerCursor && ledgerCursor === cursor) {
+      mode = 'unchanged';
+      records = [];
+    } else if (ledgerCursor && this.ledgerCache) {
+      const parts = ledgerCursor.split(':');
+      if (parts.length === 6 && parts[0] === 'v1' && parts[1] === String(this.ledgerCache.ino)) {
+        const prevSize = Number(parts[2]);
+        const prevCount = Number(parts[4]);
+        let prevLast = '';
+        try {
+          prevLast = decodeURIComponent(parts[5]);
+        } catch {
+          prevLast = '\u0000';
+        }
+        const sizeGrew = Number.isFinite(prevSize) && BigInt(Math.trunc(prevSize)) < this.ledgerCache.size;
+        const prefixMatches =
+          Number.isInteger(prevCount) &&
+          prevCount >= 0 &&
+          prevCount <= total &&
+          (prevCount === 0 ? prevLast === '' : allRecords[prevCount - 1]?.run_id === prevLast);
+        if (sizeGrew && prefixMatches && total - prevCount <= safeLimit) {
+          mode = 'append';
+          records = allRecords.slice(prevCount);
+        }
+      }
+    }
     return {
       meta,
       records,
@@ -934,7 +945,9 @@ export class AuditStore {
       server_time: active.server_time,
       total_records: total,
       returned_records: records.length,
-      has_more: total > records.length,
+      has_more: total > safeLimit,
+      ledger_cursor: cursor,
+      ledger_mode: mode,
     };
   }
 

@@ -116,6 +116,8 @@ test('bundled MCP server exposes ui resource, entrypoints, visibility, and read-
       'audit_get_run',
       'audit_get_trace',
       'open_audit_viewer',
+      'worker_config_get',
+      'worker_config_save',
     ]);
 
     const openTool = byName.get('open_audit_viewer');
@@ -126,9 +128,21 @@ test('bundled MCP server exposes ui resource, entrypoints, visibility, and read-
       { type: 'global', title: 'Codex Worker' },
     ]);
 
-    for (const appOnlyName of ['audit_get_overview', 'audit_get_run', 'audit_get_trace']) {
+    for (const appOnlyName of [
+      'audit_get_overview',
+      'audit_get_run',
+      'audit_get_trace',
+      'worker_config_get',
+      'worker_config_save',
+    ]) {
       assert.deepEqual(byName.get(appOnlyName)?._meta?.ui?.visibility, ['app']);
     }
+    for (const readOnlyName of ['open_audit_viewer', 'audit_get_overview', 'audit_get_run', 'audit_get_trace', 'worker_config_get']) {
+      assert.equal(byName.get(readOnlyName)?.annotations?.readOnlyHint, true);
+    }
+    const saveTool = byName.get('worker_config_save');
+    assert.equal(saveTool?.annotations?.readOnlyHint, false);
+    assert.equal(saveTool?.annotations?.destructiveHint, true);
 
     // 2. Verify UI resource MIME type and HTML content.
     const { resources } = await client.listResources();
@@ -175,6 +189,25 @@ test('bundled MCP server exposes ui resource, entrypoints, visibility, and read-
       })}\n`,
       'utf8',
     );
+    // 4c. Incremental polling: unchanged cursor returns no records; append returns only the new tail.
+    const cursor1 = overviewRes.structuredContent.ledger_cursor;
+    assert.equal(overviewRes.structuredContent.ledger_mode, 'full');
+    assert.equal(typeof cursor1, 'string');
+    const appendRes = await client.callTool({ name: 'audit_get_overview', arguments: { ledger_cursor: cursor1 } });
+    assert.equal(appendRes.structuredContent.ledger_mode, 'append');
+    assert.deepEqual(appendRes.structuredContent.records.map((r) => r.run_id), ['20261209T101200Z_appended']);
+    assert.equal(appendRes.structuredContent.total_records, 3);
+    const unchangedRes = await client.callTool({
+      name: 'audit_get_overview',
+      arguments: { ledger_cursor: appendRes.structuredContent.ledger_cursor },
+    });
+    assert.equal(unchangedRes.structuredContent.ledger_mode, 'unchanged');
+    assert.equal(unchangedRes.structuredContent.records.length, 0);
+    assert.equal(unchangedRes.structuredContent.active_runs.length, 1);
+    const staleCursorRes = await client.callTool({ name: 'audit_get_overview', arguments: { ledger_cursor: 'v1:bogus:0:0:0:' } });
+    assert.equal(staleCursorRes.structuredContent.ledger_mode, 'full');
+    assert.equal(staleCursorRes.structuredContent.records.length, 3);
+
     const overviewRes2 = await client.callTool({ name: 'audit_get_overview', arguments: {} });
     assert.equal(overviewRes2.structuredContent.records.length, 3);
     assert.equal(overviewRes2.structuredContent.records[2].run_id, '20261209T101200Z_appended');
@@ -222,6 +255,173 @@ test('bundled MCP server exposes ui resource, entrypoints, visibility, and read-
     assert.equal(trace2.structuredContent.events.length, 0);
   } finally {
     await client.close();
+    fs.rmSync(fx.tmpRoot, { recursive: true, force: true });
+  }
+});
+
+function makeConfigFixture() {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-mcp-config-'));
+  const auditDir = path.join(tmpRoot, 'audit');
+  const codexHome = path.join(tmpRoot, 'codex');
+  fs.mkdirSync(auditDir, { recursive: true });
+  fs.mkdirSync(codexHome, { recursive: true });
+  const configPath = path.join(tmpRoot, 'cw', 'config.toml');
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  fs.writeFileSync(
+    configPath,
+    [
+      '# my notes',
+      '[default]',
+      'model = ""',
+      'effort = ""',
+      '',
+      '[plan]',
+      'model = "gpt-old"   # keep this comment',
+      'effort = ""       # built-in default: xhigh',
+      '',
+      '[audit]',
+      'mode = "full"',
+      '',
+    ].join('\r\n'),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(codexHome, 'config.toml'),
+    'model = "gpt-6.2-astra"\nmodel_reasoning_effort = "medium"\n[tui]\nmodel = "ignored"\n',
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(codexHome, 'models_cache.json'),
+    JSON.stringify({
+      fetched_at: '2026-12-07T15:51:03Z',
+      models: [
+        {
+          slug: 'gpt-6.2-sol',
+          display_name: 'GPT-6.2-Sol',
+          description: 'Fast',
+          default_reasoning_level: 'low',
+          visibility: 'list',
+          supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'ultra' }],
+        },
+        { slug: 'hidden-model', visibility: 'hide', supported_reasoning_levels: [] },
+      ],
+    }),
+    'utf8',
+  );
+  return { tmpRoot, auditDir, codexHome, configPath };
+}
+
+async function withServer(args, fn) {
+  const transport = new StdioClientTransport({ command: process.execPath, args: [serverBundle, ...args] });
+  const client = new Client({ name: 'mcp-config-test-client', version: '1.0.0' });
+  try {
+    await client.connect(transport);
+    await fn(client);
+  } finally {
+    await client.close();
+  }
+}
+
+test('worker config tools read catalog and save with comment-preserving, etag-guarded edits', async () => {
+  const fx = makeConfigFixture();
+  try {
+    await withServer(
+      ['--dir', fx.auditDir, '--no-sessions', '--config', fx.configPath, '--codex-home', fx.codexHome],
+      async (client) => {
+        const getRes = await client.callTool({ name: 'worker_config_get', arguments: {} });
+        assert.notEqual(getRes.isError, true);
+        const snap = getRes.structuredContent;
+        assert.equal(snap.exists, true);
+        assert.equal(snap.writable, true);
+        assert.equal(snap.scenes.plan.model, 'gpt-old');
+        assert.equal(snap.audit.mode, 'full');
+        assert.equal(snap.builtin_effort.plan, 'xhigh');
+        assert.deepEqual(snap.codex_defaults.model, 'gpt-6.2-astra');
+        assert.deepEqual(snap.codex_defaults.effort, 'medium');
+        assert.deepEqual(snap.models.map((m) => m.slug), ['gpt-6.2-sol']);
+        assert.deepEqual(snap.models[0].efforts, ['low', 'high', 'ultra']);
+
+        const conflict = await client.callTool({
+          name: 'worker_config_save',
+          arguments: { base_etag: 'stale', changes: [{ section: 'plan', key: 'effort', value: 'max' }] },
+        });
+        assert.equal(conflict.isError, true);
+        assert.match(conflict.content[0].text, /CONFLICT/);
+
+        const invalid = await client.callTool({
+          name: 'worker_config_save',
+          arguments: { base_etag: snap.etag, changes: [{ section: 'plan', key: 'effort', value: 'turbo' }] },
+        });
+        assert.equal(invalid.isError, true);
+
+        const quoteInjection = await client.callTool({
+          name: 'worker_config_save',
+          arguments: { base_etag: snap.etag, changes: [{ section: 'plan', key: 'model', value: 'x"\n[audit]' }] },
+        });
+        assert.equal(quoteInjection.isError, true);
+
+        const saved = await client.callTool({
+          name: 'worker_config_save',
+          arguments: {
+            base_etag: snap.etag,
+            changes: [
+              { section: 'plan', key: 'model', value: 'gpt-6.2-sol' },
+              { section: 'plan', key: 'effort', value: 'max' },
+              { section: 'review.l1', key: 'effort', value: 'medium' },
+              { section: 'audit', key: 'retention_days', value: '30' },
+            ],
+          },
+        });
+        assert.notEqual(saved.isError, true, JSON.stringify(saved.content));
+        assert.equal(saved.structuredContent.scenes.plan.model, 'gpt-6.2-sol');
+        assert.equal(saved.structuredContent.scenes['review.l1'].effort, 'medium');
+        assert.notEqual(saved.structuredContent.etag, snap.etag);
+
+        const text = fs.readFileSync(fx.configPath, 'utf8');
+        assert.ok(text.includes('# my notes'));
+        assert.ok(text.includes('model = "gpt-6.2-sol"   # keep this comment'));
+        assert.ok(text.includes('effort = "max"       # built-in default: xhigh'));
+        assert.ok(text.includes('[review.l1]\r\neffort = "medium"'));
+        assert.ok(text.includes('mode = "full"\r\nretention_days = 30'));
+        assert.ok(!/[^\r]\n/.test(text), 'CRLF line endings are preserved');
+        if (process.platform !== 'win32') {
+          assert.equal(fs.statSync(fx.configPath).mode & 0o777, 0o600);
+        }
+      },
+    );
+
+    // Missing config file is created from the bundled template.
+    const freshPath = path.join(fx.tmpRoot, 'fresh', 'config.toml');
+    await withServer(
+      ['--dir', fx.auditDir, '--no-sessions', '--config', freshPath, '--codex-home', fx.codexHome],
+      async (client) => {
+        const getRes = await client.callTool({ name: 'worker_config_get', arguments: {} });
+        assert.equal(getRes.structuredContent.exists, false);
+        assert.equal(getRes.structuredContent.etag, 'missing');
+        const saved = await client.callTool({
+          name: 'worker_config_save',
+          arguments: { base_etag: 'missing', changes: [{ section: 'backend', key: 'model', value: 'gpt-6.2-sol' }] },
+        });
+        assert.notEqual(saved.isError, true, JSON.stringify(saved.content));
+        const text = fs.readFileSync(freshPath, 'utf8');
+        assert.match(text, /Resolution priority/);
+        assert.match(text, /\[backend\]\nmodel = "gpt-6.2-sol"\neffort = ""/);
+      },
+    );
+
+    // An explicitly empty config path mirrors CODEX_WORKER_CONFIG="" (disabled, read-only).
+    await withServer(['--dir', fx.auditDir, '--no-sessions', '--config=', '--codex-home', fx.codexHome], async (client) => {
+      const getRes = await client.callTool({ name: 'worker_config_get', arguments: {} });
+      assert.equal(getRes.structuredContent.disabled, true);
+      assert.equal(getRes.structuredContent.writable, false);
+      const saved = await client.callTool({
+        name: 'worker_config_save',
+        arguments: { base_etag: 'missing', changes: [{ section: 'plan', key: 'effort', value: 'max' }] },
+      });
+      assert.equal(saved.isError, true);
+      assert.match(saved.content[0].text, /DISABLED/);
+    });
+  } finally {
     fs.rmSync(fx.tmpRoot, { recursive: true, force: true });
   }
 });

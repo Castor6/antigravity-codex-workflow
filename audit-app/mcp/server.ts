@@ -10,6 +10,8 @@ import {
 } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { AuditStore, AuditStoreError } from './audit-store.js';
+import { WorkerConfigError, WorkerConfigStore } from './worker-config-store.js';
+import { WORKER_CONFIG_SCENES } from '../shared/worker-config.js';
 import type { OpenAuditViewerPayload } from '../shared/types.js';
 
 const APP_RESOURCE_URI = 'ui://codex-worker/audit-viewer.html';
@@ -20,6 +22,8 @@ interface CliConfig {
   sessionsDir?: string;
   sessionsEnabled?: boolean;
   htmlPath?: string;
+  configPath?: string;
+  codexHome?: string;
 }
 
 function parseCliArgs(argv: string[]): CliConfig {
@@ -40,6 +44,14 @@ function parseCliArgs(argv: string[]): CliConfig {
       cfg.htmlPath = arg.slice('--html='.length);
     } else if (arg === '--no-sessions') {
       cfg.sessionsEnabled = false;
+    } else if (arg === '--config' && i + 1 < argv.length) {
+      cfg.configPath = argv[++i];
+    } else if (arg.startsWith('--config=')) {
+      cfg.configPath = arg.slice('--config='.length);
+    } else if (arg === '--codex-home' && i + 1 < argv.length) {
+      cfg.codexHome = argv[++i];
+    } else if (arg.startsWith('--codex-home=')) {
+      cfg.codexHome = arg.slice('--codex-home='.length);
     }
   }
   return cfg;
@@ -74,9 +86,11 @@ function toolError(err: unknown) {
   const message =
     err instanceof AuditStoreError
       ? err.message
-      : err instanceof Error
-        ? err.message
-        : String(err);
+      : err instanceof WorkerConfigError
+        ? `${err.code}: ${err.message}`
+        : err instanceof Error
+          ? err.message
+          : String(err);
   return {
     isError: true,
     content: [{ type: 'text' as const, text: message }],
@@ -96,6 +110,7 @@ export function createAuditMcpServer(cli: CliConfig = {}) {
     sessionsEnabled: cli.sessionsEnabled,
     scriptPath,
   });
+  const configStore = new WorkerConfigStore({ configPath: cli.configPath, codexHome: cli.codexHome });
 
   const server = new McpServer({
     name: 'codex-worker-audit',
@@ -141,6 +156,16 @@ export function createAuditMcpServer(cli: CliConfig = {}) {
         run_id: z.string().min(1).max(128).optional().describe('Optional run_id to focus on open.'),
         repo: z.string().min(1).max(256).optional().describe('Optional repository name or path filter.'),
         days: z.number().int().positive().max(3650).optional().describe('Optional rolling day window filter.'),
+        caller: z
+          .enum(['antigravity', 'claude-code', 'other', 'all'])
+          .optional()
+          .describe('Optional host filter (defaults to antigravity inside Antigravity).'),
+        conversation_id: z
+          .string()
+          .min(1)
+          .max(128)
+          .optional()
+          .describe('Optional host conversation/session id to focus on open.'),
       },
       annotations: {
         readOnlyHint: true,
@@ -172,6 +197,8 @@ export function createAuditMcpServer(cli: CliConfig = {}) {
             ...(args?.run_id ? { run_id: args.run_id } : {}),
             ...(args?.repo ? { repo: args.repo } : {}),
             ...(args?.days ? { days: args.days } : {}),
+            ...(args?.caller ? { caller: args.caller } : {}),
+            ...(args?.conversation_id ? { conversation_id: args.conversation_id } : {}),
           },
           meta,
           summary: {
@@ -204,6 +231,11 @@ export function createAuditMcpServer(cli: CliConfig = {}) {
       description: 'Read local audit metadata, recent ledger records, and currently active runs.',
       inputSchema: {
         limit: z.number().int().positive().max(5000).optional().describe('Maximum number of most recent records to return (default 2000).'),
+        ledger_cursor: z
+          .string()
+          .max(512)
+          .optional()
+          .describe('Cursor from a previous response; when given, only ledger changes are returned.'),
       },
       annotations: {
         readOnlyHint: true,
@@ -219,8 +251,8 @@ export function createAuditMcpServer(cli: CliConfig = {}) {
     },
     async (args) => {
       try {
-        const overview = store.getOverview(args?.limit);
-        const summary = `Loaded ${overview.returned_records}/${overview.total_records} records and ${overview.active_runs.length} active runs from ${overview.meta.audit_dir}.`;
+        const overview = store.getOverview(args?.limit, args?.ledger_cursor);
+        const summary = `Loaded ${overview.returned_records}/${overview.total_records} records (${overview.ledger_mode}) and ${overview.active_runs.length} active runs from ${overview.meta.audit_dir}.`;
         return {
           content: [{ type: 'text' as const, text: summary }],
           structuredContent: asRecord(overview),
@@ -295,6 +327,89 @@ export function createAuditMcpServer(cli: CliConfig = {}) {
         return {
           content: [{ type: 'text' as const, text: summary }],
           structuredContent: asRecord(chunk),
+        };
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  registerAppTool(
+    server,
+    'worker_config_get',
+    {
+      title: 'Get Codex Worker Config',
+      description:
+        'UI-only: read per-scene model/effort settings from ~/.codex-worker/config.toml plus the local Codex model catalog.',
+      inputSchema: {},
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async () => {
+      try {
+        const snapshot = configStore.getSnapshot();
+        return {
+          content: [{ type: 'text' as const, text: `Config ${snapshot.path || '(disabled)'}: exists=${snapshot.exists}.` }],
+          structuredContent: asRecord(snapshot),
+        };
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  const sectionEnum = z.enum(['audit', ...WORKER_CONFIG_SCENES] as [string, ...string[]]);
+  registerAppTool(
+    server,
+    'worker_config_save',
+    {
+      title: 'Save Codex Worker Config',
+      description:
+        'UI-only settings editor action: OVERWRITES selected model/effort/audit keys in the user\'s ~/.codex-worker/config.toml. ' +
+        'Do not call this from a model; it exists for the Codex Worker settings page and requires the base_etag from worker_config_get.',
+      inputSchema: {
+        base_etag: z.string().min(1).max(128).describe('etag from worker_config_get; the save is rejected if the file changed since.'),
+        changes: z
+          .array(
+            z.object({
+              section: sectionEnum,
+              key: z.enum(['model', 'effort', 'mode', 'raw_log', 'retention_days']),
+              value: z.string().max(64),
+            }),
+          )
+          .min(1)
+          .max(32),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async ({ base_etag, changes }) => {
+      try {
+        const snapshot = configStore.save({
+          base_etag,
+          changes: changes as Parameters<WorkerConfigStore['save']>[0]['changes'],
+        });
+        return {
+          content: [{ type: 'text' as const, text: `Saved ${changes.length} change(s) to ${snapshot.path}.` }],
+          structuredContent: asRecord(snapshot),
         };
       } catch (err) {
         return toolError(err);

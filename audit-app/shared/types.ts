@@ -3,6 +3,9 @@
  * and the single-file frontend (MCP App, HTTP `--serve`, and offline file drop).
  */
 
+/** Coordinating host agent recorded by the wrappers in `record.caller`. */
+export type HostKind = 'antigravity' | 'claude-code' | 'other';
+
 export interface AuditMeta {
   audit_dir: string;
   ledger_file: string;
@@ -14,6 +17,10 @@ export interface AuditMeta {
   script_path: string;
   runtime: string;
   api_version: number;
+  /** True when the server can read/write `~/.codex-worker/config.toml`. */
+  config_supported?: boolean;
+  /** Per-process write token for `POST /api/config` (standalone `--serve` only). */
+  write_token?: string;
 }
 
 export interface AuditRecord {
@@ -30,6 +37,7 @@ export interface AuditRecord {
   antigravity_conversation_id?: string;
   antigravity_conversation_title?: string;
   claude_session_id?: string;
+  claude_session_title?: string;
   session_id?: string;
   resumed_session_id?: string;
   repo_root?: string;
@@ -60,6 +68,14 @@ export interface ActiveRunsResponse {
   server_time: string;
 }
 
+/**
+ * How `records` relates to the caller's previous `ledger_cursor`:
+ * - `full`: `records` is the complete (limit-trimmed) recent ledger window.
+ * - `append`: `records` holds only entries appended since the cursor.
+ * - `unchanged`: the ledger did not change; `records` is empty.
+ */
+export type LedgerDeltaMode = 'full' | 'append' | 'unchanged';
+
 export interface AuditOverviewResponse {
   meta: AuditMeta;
   records: AuditRecord[];
@@ -69,6 +85,9 @@ export interface AuditOverviewResponse {
   total_records: number;
   returned_records: number;
   has_more: boolean;
+  /** Opaque cursor to pass back as `ledger_cursor` for incremental polling (MCP only). */
+  ledger_cursor?: string;
+  ledger_mode?: LedgerDeltaMode;
 }
 
 export interface TextSnapshot {
@@ -140,6 +159,8 @@ export interface InitialAuditFilter {
   run_id?: string;
   repo?: string;
   days?: number;
+  caller?: HostKind | 'all';
+  conversation_id?: string;
 }
 
 export interface OpenAuditViewerPayload {
@@ -151,4 +172,71 @@ export interface OpenAuditViewerPayload {
     latest_run_id: string | null;
     latest_started_at: string | null;
   };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Worker configuration (`~/.codex-worker/config.toml`)                      */
+/* ------------------------------------------------------------------------ */
+
+export type WorkerConfigScene =
+  | 'default'
+  | 'plan'
+  | 'backend'
+  | 'review.l1'
+  | 'review.l2'
+  | 'review.l3'
+  | 'imagegen';
+
+export type WorkerConfigWorkflowScene = Exclude<WorkerConfigScene, 'default'>;
+
+export interface WorkerSceneConfig {
+  model: string;
+  effort: string;
+}
+
+export interface WorkerAuditConfig {
+  mode: string;
+  raw_log: string;
+  retention_days: string;
+  dir: string;
+}
+
+export interface CodexModelInfo {
+  slug: string;
+  display_name: string;
+  description: string;
+  default_effort: string;
+  efforts: string[];
+}
+
+export interface WorkerConfigSnapshot {
+  /** Absolute config path, or empty when disabled via `CODEX_WORKER_CONFIG=""`. */
+  path: string;
+  exists: boolean;
+  /** True when `CODEX_WORKER_CONFIG` is set to an empty string (wrappers ignore the file). */
+  disabled: boolean;
+  writable: boolean;
+  /** sha256 of the raw file bytes, or `missing` when the file does not exist. */
+  etag: string;
+  scenes: Record<WorkerConfigScene, WorkerSceneConfig>;
+  audit: WorkerAuditConfig;
+  builtin_effort: Record<WorkerConfigWorkflowScene, string>;
+  codex_defaults: { model: string; effort: string; config_path: string; found: boolean };
+  models: CodexModelInfo[];
+  models_source: string;
+  models_fetched_at: string | null;
+  allowed_efforts: string[];
+}
+
+export type WorkerConfigKey = 'model' | 'effort' | 'mode' | 'raw_log' | 'retention_days';
+
+export interface WorkerConfigChange {
+  section: WorkerConfigScene | 'audit';
+  key: WorkerConfigKey;
+  value: string;
+}
+
+export interface WorkerConfigSaveRequest {
+  base_etag: string;
+  changes: WorkerConfigChange[];
 }

@@ -11,6 +11,7 @@
     "build:ui": "node ui/build.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:mcp": "node --test mcp/audit-store.test.mjs",
+    "test:ui": "node scripts/run-unit-tests.mjs",
     "sync:local": "node scripts/sync-local-plugin.mjs"
   },
   "dependencies": {
