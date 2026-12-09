@@ -24,7 +24,7 @@ AUDIT_DIR="$TMP_ROOT/audit-home"
 mkdir -p -- "$RUN_TMP" "$FAKE_BIN" "$REPO_A/subdir" "$REPO_B"
 
 # Isolate caller detection from the host agent running this test (e.g. Claude Code or Antigravity).
-unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_PROJECT_ID 2>/dev/null || true
+unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_PROJECT_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN 2>/dev/null || true
 
 # Isolate git commands from any caller GIT_DIR/GIT_WORK_TREE/signing/hook environment.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT 2>/dev/null || true
@@ -1229,6 +1229,205 @@ RJSONL
     fi
     stop_serve_pid "$REUSE_PID"
   fi
+
+  # 15. Antigravity conversation title lookup (loopback ConversationService) and --label persistence.
+  TITLE_AUDIT="$TMP_ROOT/audit-title-label"
+  LS_PORT="$(pick_free_port)"
+  LS_LOG="$TMP_ROOT/mock-ls-calls.log"
+  : >"$LS_LOG"
+  if [[ -n "$TEST_NODE" ]]; then
+    "$TEST_NODE" -e '
+      const fs = require("fs");
+      const http = require("http");
+      const port = Number(process.argv[1]);
+      const logFile = process.argv[2];
+      const counts = new Map();
+      const server = http.createServer((req, res) => {
+        if (req.method !== "POST" || req.url !== "/product.v1.ConversationService/GetConversation") {
+          res.writeHead(404); res.end("{}"); return;
+        }
+        const token = req.headers["x-antigravity-csrf-token"] || "";
+        const proto = req.headers["connect-protocol-version"] || "";
+        let body = "";
+        req.on("data", (c) => { body += c; });
+        req.on("end", () => {
+          let cid = "";
+          try { cid = JSON.parse(body).conversationId || ""; } catch {}
+          const n = (counts.get(cid) || 0) + 1;
+          counts.set(cid, n);
+          fs.appendFileSync(logFile, `${cid}|${token}|${proto}|${n}\n`);
+          if (token !== "test-csrf-secret") {
+            res.writeHead(403, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ code: "permission_denied" }));
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          if (cid === "conv-immediate-1111") {
+            res.end(JSON.stringify({
+              id: cid,
+              annotations: { title: "Billing API Refactor" },
+              state: { summary: "Fallback prompt summary" }
+            }));
+          } else if (cid === "conv-upgrade-2222") {
+            if (n === 1) {
+              res.end(JSON.stringify({
+                id: cid,
+                annotations: { title: "" },
+                state: { summary: "First turn raw prompt summary" }
+              }));
+            } else {
+              res.end(JSON.stringify({
+                id: cid,
+                annotations: { title: "Final Upgraded Title" },
+                state: { summary: "First turn raw prompt summary" }
+              }));
+            }
+          } else {
+            res.writeHead(404, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ code: "not_found" }));
+          }
+        });
+      });
+      server.listen(port, "127.0.0.1", () => console.log("READY"));
+    ' "$LS_PORT" "$LS_LOG" >"$TMP_ROOT/mock-ls.out" 2>&1 &
+  else
+    "$TEST_PYTHON" -I -u -c '
+import http.server, json, sys
+port = int(sys.argv[1])
+log_file = sys.argv[2]
+counts = {}
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_POST(self):
+        if self.path != "/product.v1.ConversationService/GetConversation":
+            self.send_response(404); self.end_headers(); return
+        nbytes = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(nbytes).decode("utf-8", "replace")
+        token = self.headers.get("x-antigravity-csrf-token", "")
+        proto = self.headers.get("Connect-Protocol-Version", "")
+        try: cid = json.loads(body).get("conversationId", "")
+        except Exception: cid = ""
+        n = counts.get(cid, 0) + 1
+        counts[cid] = n
+        with open(log_file, "a", encoding="utf-8") as f:
+            f.write(f"{cid}|{token}|{proto}|{n}\n")
+        if token != "test-csrf-secret":
+            self.send_response(403); self.end_headers(); return
+        if cid == "conv-immediate-1111":
+            payload = {"id": cid, "annotations": {"title": "Billing API Refactor"}, "state": {"summary": "Fallback prompt summary"}}
+        elif cid == "conv-upgrade-2222":
+            title = "" if n == 1 else "Final Upgraded Title"
+            payload = {"id": cid, "annotations": {"title": title}, "state": {"summary": "First turn raw prompt summary"}}
+        else:
+            self.send_response(404); self.end_headers(); return
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+srv = http.server.HTTPServer(("127.0.0.1", port), H)
+print("READY", flush=True)
+srv.serve_forever()
+' "$LS_PORT" "$LS_LOG" >"$TMP_ROOT/mock-ls.out" 2>&1 &
+  fi
+  LS_PID=$!
+  track_serve_pid "$LS_PID"
+  LS_READY=0
+  for _ in $(seq 1 50); do
+    if grep -q "READY" "$TMP_ROOT/mock-ls.out" 2>/dev/null; then
+      LS_READY=1
+      break
+    fi
+    sleep 0.1
+  done
+  assert_eq "$LS_READY" "1" "mock ConversationService starts on loopback"
+
+  if [[ "$LS_READY" -eq 1 ]]; then
+    # 15a. Official annotations.title fetched at start (no redundant second call on finish) + CJK --label
+    TITLE_OUT_1="$(
+      PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+      CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$TITLE_AUDIT" \
+      ANTIGRAVITY_AGENT="1" ANTIGRAVITY_CONVERSATION_ID="conv-immediate-1111" \
+      ANTIGRAVITY_LS_ADDRESS="127.0.0.1:$LS_PORT" ANTIGRAVITY_CSRF_TOKEN="test-csrf-secret" \
+      bash "$WRAPPER" --scene backend --label $'Backend:\n  账单服务重构' --cwd "$REPO_A" --prompt "Refactor billing"
+    )"
+    TITLE_RUN_1="$(grep -m1 '^run_id:' <<<"$TITLE_OUT_1" | sed 's/^run_id:[[:space:]]*//')"
+    assert_contains "$TITLE_OUT_1" "label: Backend: 账单服务重构" "wrapper report prints sanitized UTF-8 label"
+    TITLE_LINE_1="$(grep -F "\"run_id\":\"$TITLE_RUN_1\"" "$TITLE_AUDIT/audit.jsonl")"
+    assert_contains "$TITLE_LINE_1" '"antigravity_conversation_title":"Billing API Refactor"' "audit.jsonl stores official annotations.title"
+    assert_contains "$TITLE_LINE_1" '"label":"Backend: 账单服务重构"' "audit.jsonl stores sanitized --label"
+    IMM_CALLS="$(grep -c '^conv-immediate-1111|test-csrf-secret|1|' "$LS_LOG" || true)"
+    assert_eq "$IMM_CALLS" "1" "ConversationService is only queried once when start already got official title"
+
+    # 15b. First-turn upgrade: start sees fallback state.summary in active/*.json, finish upgrades to annotations.title
+    UPGRADE_GATE="$TMP_ROOT/upgrade.gate"
+    UPGRADE_OUT_FILE="$TMP_ROOT/upgrade.out"
+    (
+      PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+      CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$TITLE_AUDIT" \
+      ANTIGRAVITY_AGENT="1" ANTIGRAVITY_CONVERSATION_ID="conv-upgrade-2222" \
+      ANTIGRAVITY_LS_ADDRESS="127.0.0.1:$LS_PORT" ANTIGRAVITY_CSRF_TOKEN="test-csrf-secret" \
+      MOCK_CODEX_GATE_FILE="$UPGRADE_GATE" \
+      bash "$WRAPPER" --scene plan --label "Plan: title upgrade check" --cwd "$REPO_A" --prompt "First turn prompt" \
+        >"$UPGRADE_OUT_FILE" 2>&1
+    ) &
+    UPGRADE_WRAP_PID=$!
+    ACTIVE_SEEN=""
+    for _ in $(seq 1 80); do
+      for f in "$TITLE_AUDIT/active"/*.json; do
+        [[ -f "$f" ]] || continue
+        ACTIVE_SEEN="$(cat "$f" 2>/dev/null || true)"
+        [[ -n "$ACTIVE_SEEN" ]] && break
+      done
+      [[ -n "$ACTIVE_SEEN" ]] && break
+      sleep 0.05
+    done
+    : >"$UPGRADE_GATE"
+    wait "$UPGRADE_WRAP_PID"
+    UPGRADE_OUT="$(cat "$UPGRADE_OUT_FILE")"
+    UPGRADE_RUN_ID="$(grep -m1 '^run_id:' <<<"$UPGRADE_OUT" | sed 's/^run_id:[[:space:]]*//')"
+    assert_contains "$ACTIVE_SEEN" '"antigravity_conversation_title":"First turn raw prompt summary"' "active record captures fallback state.summary at start"
+    assert_contains "$ACTIVE_SEEN" '"label":"Plan: title upgrade check"' "active record captures --label at start"
+    UPGRADE_LINE="$(grep -F "\"run_id\":\"$UPGRADE_RUN_ID\"" "$TITLE_AUDIT/audit.jsonl")"
+    assert_contains "$UPGRADE_LINE" '"antigravity_conversation_title":"Final Upgraded Title"' "final audit.jsonl upgrades fallback summary to official annotations.title"
+    UPG_CALLS="$(grep -c '^conv-upgrade-2222|test-csrf-secret|1|' "$LS_LOG" || true)"
+    assert_eq "$UPG_CALLS" "2" "ConversationService retries once on exit when start only saw fallback summary"
+
+    # 15c. audit_codex --show and --grep surface agy_title and label
+    SHOW_UPG="$(bash "$AUDITOR" --dir "$TITLE_AUDIT" --show "$UPGRADE_RUN_ID")"
+    assert_contains "$SHOW_UPG" "agy_title      : Final Upgraded Title" "--show prints Antigravity conversation title"
+    assert_contains "$SHOW_UPG" "label          : Plan: title upgrade check" "--show prints task label"
+    GREP_BY_TITLE="$(bash "$AUDITOR" --dir "$TITLE_AUDIT" --recent 10 --grep "Final Upgraded Title" --json)"
+    assert_contains "$GREP_BY_TITLE" "\"run_id\":\"$UPGRADE_RUN_ID\"" "--grep matches antigravity_conversation_title"
+    GREP_BY_LABEL="$(bash "$AUDITOR" --dir "$TITLE_AUDIT" --recent 10 --grep "账单服务重构" --json)"
+    assert_contains "$GREP_BY_LABEL" "\"run_id\":\"$TITLE_RUN_1\"" "--grep matches --label"
+
+    # 15d. Security loopback guard rejects non-loopback ANTIGRAVITY_LS_ADDRESS fail-open; Claude Code skips AGY lookup
+    NONLOOP_OUT="$(
+      PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+      CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$TITLE_AUDIT" \
+      ANTIGRAVITY_AGENT="1" ANTIGRAVITY_CONVERSATION_ID="conv-remote-3333" \
+      ANTIGRAVITY_LS_ADDRESS="example.com:80" ANTIGRAVITY_CSRF_TOKEN="never-leak-token" \
+      bash "$WRAPPER" --scene backend --cwd "$REPO_A" --prompt "Loopback guard"
+    )"
+    NONLOOP_RUN_ID="$(grep -m1 '^run_id:' <<<"$NONLOOP_OUT" | sed 's/^run_id:[[:space:]]*//')"
+    NONLOOP_LINE="$(grep -F "\"run_id\":\"$NONLOOP_RUN_ID\"" "$TITLE_AUDIT/audit.jsonl")"
+    assert_contains "$NONLOOP_LINE" '"antigravity_conversation_title":""' "non-loopback ANTIGRAVITY_LS_ADDRESS is rejected fail-open"
+
+    CC_LABEL_OUT="$(
+      PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+      CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$TITLE_AUDIT" \
+      CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="cc-label-sess-1" \
+      bash "$WRAPPER" --scene review.l1 --label "Review: auth guard" --cwd "$REPO_A" --prompt "Claude Code label"
+    )"
+    CC_LABEL_RUN_ID="$(grep -m1 '^run_id:' <<<"$CC_LABEL_OUT" | sed 's/^run_id:[[:space:]]*//')"
+    CC_LABEL_LINE="$(grep -F "\"run_id\":\"$CC_LABEL_RUN_ID\"" "$TITLE_AUDIT/audit.jsonl")"
+    assert_contains "$CC_LABEL_LINE" '"caller":"claude-code"' "Claude Code run keeps claude-code caller"
+    assert_contains "$CC_LABEL_LINE" '"label":"Review: auth guard"' "Claude Code run records --label"
+    assert_contains "$CC_LABEL_LINE" '"antigravity_conversation_title":""' "Claude Code run leaves antigravity_conversation_title empty"
+  fi
+  stop_serve_pid "$LS_PID"
 else
   echo "SKIP: --serve tests (neither python3 nor node available)"
 fi

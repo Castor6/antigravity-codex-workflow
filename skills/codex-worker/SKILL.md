@@ -74,13 +74,14 @@ Standard calls pass `--scene <name>` and omit `--model`/`--effort` so user confi
 
 ## Quick Wrapper Usage
 
-Replace `<wrapper>` with `<skill_dir>/scripts/run_codex.sh` (macOS/Linux) or `powershell -NoProfile -ExecutionPolicy Bypass -File <skill_dir>\scripts\run_codex.ps1` (Windows). Standard calls pass `--scene` so `~/.codex-worker/config.toml` and built-in scene defaults apply automatically:
+Replace `<wrapper>` with `<skill_dir>/scripts/run_codex.sh` (macOS/Linux) or `powershell -NoProfile -ExecutionPolicy Bypass -File <skill_dir>\scripts\run_codex.ps1` (Windows). Standard calls pass `--scene` so `~/.codex-worker/config.toml` and built-in scene defaults apply automatically, and may pass an optional short `--label "<task summary>"` (3–8 words, e.g. `"Backend: billing service"`) so audit lists and monitor panels stay scannable:
 
 ```bash
 # 0. Blind independent planning (read-only; built-in xhigh, add --effort max for irreversible core migrations/auth/sync)
 <wrapper> \
   --mode exec \
   --scene plan \
+  --label "Plan: subscription billing architecture" \
   --sandbox read-only \
   --cwd /path/to/repo \
   --prompt "..."
@@ -88,6 +89,7 @@ Replace `<wrapper>` with `<skill_dir>/scripts/run_codex.sh` (macOS/Linux) or `po
 # 1. Standard backend / pure-logic task (built-in high; add --effort xhigh for hard concurrency/architecture)
 <wrapper> \
   --scene backend \
+  --label "Backend: billing service" \
   --cwd /path/to/repo \
   --sandbox workspace-write \
   --prompt "..."
@@ -135,7 +137,7 @@ Everything above applies to any coordinator agent; host-specific mechanics live 
   - The wrapper records `caller: "claude-code"` plus `CLAUDE_CODE_SESSION_ID` as `claude_session_id`. In audit reports, link a run back as `claude --resume <claude_session_id>` (run from the recorded `repo_root`); the transcript is `~/.claude/projects/<project-slug>/<claude_session_id>.jsonl`.
   - When installed as a plugin, `<skill_dir>` is the base directory Claude Code reports when it loads this skill; never hard-code a versioned plugin cache path for the user.
 - **Antigravity**
-  - The wrapper records `caller: "antigravity"` plus `ANTIGRAVITY_CONVERSATION_ID`. Link runs back with `[<label>](conversation://<antigravity_conversation_id>)`.
+  - The wrapper records `caller: "antigravity"`, `ANTIGRAVITY_CONVERSATION_ID` as `antigravity_conversation_id`, and (fail-open via loopback `ConversationService/GetConversation` when `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are present) `antigravity_conversation_title`. Link runs back with `[<title_or_label>](conversation://<antigravity_conversation_id>)`.
 - **Other agents**: runs are recorded as `caller: "manual"`; the workflow is otherwise identical.
 
 ## Audit & Review (`audit_codex.sh` / `audit_codex.ps1`)

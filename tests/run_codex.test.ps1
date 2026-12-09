@@ -126,7 +126,7 @@ function Invoke-Wrapper {
   $psi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_RAW_LOG')
   $psi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_RETENTION_DAYS')
   # Isolate caller detection from the host agent running this test (e.g. Claude Code or Antigravity).
-  foreach ($k in @('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID')) {
+  foreach ($k in @('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CSRF_TOKEN')) {
     $psi.EnvironmentVariables.Remove($k)
   }
 
@@ -645,6 +645,19 @@ exit /b 0
   $rawForwarded = [System.IO.File]::ReadAllBytes($stdinBomPrompt)
   $expectedForwarded = $utf8NoBom.GetBytes('BOM prefixed prompt')
   Assert-Eq ([BitConverter]::ToString($rawForwarded)) ([BitConverter]::ToString($expectedForwarded)) 'leading UTF-8 BOM stripped cleanly without re-adding BOM'
+
+  # 10e. --label is sanitized to a single line, printed in wrapper report, and not forwarded to codex
+  $argsLabel = Join-Path $TmpRoot 'args_label.txt'
+  $resLabel = Invoke-Wrapper -EnvOverrides @{
+    PATH = $testPath
+    MOCK_CODEX_ARGS_FILE = $argsLabel
+  } -WrapperArgs @('--scene', 'backend', '--label', "  Backend:`n  billing`tservice  ", '--cwd', $WorkRepo, '--prompt', 'Label test')
+  Assert-Eq "$($resLabel.ExitCode)" '0' '--label invocation exits 0'
+  Assert-Contains $resLabel.Stdout 'label: Backend: billing service' 'wrapper prints sanitized single-line label'
+  Assert-NotContains ([System.IO.File]::ReadAllText($argsLabel, $utf8NoBom)) '--label' 'wrapper does not forward --label to codex CLI'
+  $resEmptyLabel = Invoke-Wrapper -EnvOverrides @{ PATH = $testPath } -WrapperArgs @('--label', '', '--cwd', $WorkRepo, '--prompt', 'hi')
+  Assert-Eq "$($resEmptyLabel.ExitCode)" '2' 'rejects empty --label with exit 2'
+  Assert-Contains $resEmptyLabel.Combined 'missing value for --label' 'prints missing value error for --label'
 
   # 11. Agent Skills spec guard: SKILL.md frontmatter description must be <= 1024 characters
   $skillLines = [System.IO.File]::ReadAllLines($SkillFile, $utf8NoBom)

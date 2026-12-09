@@ -19,7 +19,7 @@ export CODEX_WORKER_CONFIG=""
 export CODEX_WORKER_AUDIT="off"
 export CODEX_WORKER_AUDIT_DIR="$TMP_ROOT/audit-isolated"
 # Isolate caller detection from the host agent running this test (e.g. Claude Code or Antigravity).
-unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_PROJECT_ID 2>/dev/null || true
+unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_PROJECT_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN 2>/dev/null || true
 
 FAKE_BIN="$TMP_ROOT/bin"
 WORK_REPO="$TMP_ROOT/repo"
@@ -590,6 +590,21 @@ assert_eq "$RC_SCENE" "2" "rejects unsupported --scene with exit 2"
 assert_contains "$ERR_SCENE" "unsupported --scene" "prints scene error message"
 assert_eq "$RC_BAD_CFG" "2" "rejects invalid effort from config.toml with exit 2"
 assert_contains "$ERR_BAD_CFG" "unsupported --effort" "prints effort validation error for config.toml"
+
+# 10b. --label is sanitized to a single line, printed in wrapper report, and not forwarded to codex
+ARGS_LABEL="$TMP_ROOT/args_label.txt"
+OUT_LABEL="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_LABEL" \
+  bash "$WRAPPER" --scene backend --label $'  Backend:\n  billing\tservice  ' --cwd "$WORK_REPO" --prompt "Label test"
+)"
+assert_contains "$OUT_LABEL" "label: Backend: billing service" "wrapper prints sanitized single-line label"
+assert_not_contains "$(cat "$ARGS_LABEL")" "--label" "wrapper does not forward --label to codex CLI"
+set +e
+ERR_EMPTY_LABEL="$(PATH="$FAKE_BIN:$PATH" bash "$WRAPPER" --label "" --cwd "$WORK_REPO" --prompt "hi" 2>&1)"
+RC_EMPTY_LABEL=$?
+set -e
+assert_eq "$RC_EMPTY_LABEL" "2" "rejects empty --label with exit 2"
+assert_contains "$ERR_EMPTY_LABEL" "missing value for --label" "prints missing value error for --label"
 
 # 11. Agent Skills spec guard: SKILL.md frontmatter description must be <= 1024 characters
 DESC_LEN="$(awk '

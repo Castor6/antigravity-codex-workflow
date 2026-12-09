@@ -13,7 +13,7 @@
 | `audit-app/shared/types.ts` | Shared data contract | Keep MCP server (`mcp/`) and UI (`ui/`) strictly type-synced. |
 | `audit-app/ui/src/lib/host.ts` | Antigravity MCP Apps bridge | Handles `App.connect()`, host theme sync, capabilities, and Antigravity host extensions. |
 | `audit-app/ui/src/lib/adapter.ts` | Unified `AuditDataSource` | Abstracts `mcp-app`, `http` (`--serve`), and `file` (offline drop) behind one API. |
-| `audit-app/mcp/**` | Read-only MCP Server source | Only change when adding/changing app-only tools or data fields. |
+| `audit-app/mcp/**` | MCP Server source (currently read-only) | Change when adding/changing app-only tools, data fields, or future persisted UI preferences/actions (follow Section 2.3). |
 | `scripts/audit-app.html` | **Generated single-file UI** | Produced by `npm run build:ui` inside `audit-app/`; served by Antigravity MCP server. |
 | `scripts/mcp-server.mjs` | **Generated single-file MCP server** | Produced by `npm run build:mcp` inside `audit-app/`; zero runtime `node_modules`. |
 | `.antigravity-plugin/plugin.json` & `mcp_config.json` | Antigravity plugin shell | Do not break manifest schema or `${PLUGIN_ROOT}` paths; version stays synced via `release-please`. |
@@ -49,6 +49,42 @@ Inside Antigravity, the frontend renders in a **sandboxed, isolated iframe** loa
    - Antigravity dynamically pushes `light`/`dark` theme changes and standard CSS variables (`--color-background-*`, `--color-text-*`, `--color-border-*`, `--color-ring-*`, `--font-sans`) via `applyHostStyleVariables` in `host.ts`.
    - Always use the semantic Tailwind tokens defined in `audit-app/ui/src/index.css` (`bg-surface`, `bg-surface-muted`, `bg-surface-subtle`, `text-ink`, `text-ink-muted`, `text-ink-subtle`, `border-line`, `border-line-subtle`, `text-accent`, `bg-accent-soft`, `text-ok`, `text-warn`, `text-err`, etc.) instead of hardcoded light-only hex colors.
 
+### 2.1 Auto-Refresh / Polling Architecture (Preferred Over Manual Refresh Controls)
+
+When redesigning the UI to auto-refresh seamlessly without manual refresh buttons or refresh-interval settings, follow these Antigravity MCP App constraints:
+
+1. **Transport**: Under Antigravity's `default-src 'none'` CSP, WebSocket, SSE (`EventSource`), and direct `fetch()` are blocked. Auto-refresh **must** run through `AuditDataSource` (`app.callServerTool()` in `mcp-app` mode; `fetch` in `http` mode; disabled in `file` mode).
+2. **Zero Model Token Cost**: `audit_get_overview`, `audit_get_run`, and `audit_get_trace` all declare `_meta: { ui: { visibility: ['app'] } }`, so background polling communicates directly between the iframe and local MCP server without entering conversation history or spending model tokens.
+3. **Sequential Adaptive Loop (No Overlapping `setInterval`)**:
+   - Always schedule the next poll via `setTimeout` **after** the current `await` settles (never overlap concurrent in-flight requests against Antigravity's concurrency cap).
+   - **Active cadence** (`overview.active_runs.length > 0` or selected run has `detail.active && detail.alive`): poll overview every **~2s**, and sequentially poll `getRunDetail(selectedId)` + incremental `getTraceChunk(selectedId, lastOffset)` every **~1.5–2s**.
+   - **Idle cadence** (no active runs): back off overview polling to **~5–8s** and stop detail/trace polling for completed runs; automatically speed back up as soon as a new active run appears.
+   - **Visibility awareness**: Pause polling while `document.visibilityState === 'hidden'`, and trigger an immediate refresh on `visibilitychange` (visible) / window `focus`.
+4. **Silent Abort & Flicker-Free Updates**:
+   - Antigravity aborts in-flight `tools/call` calls silently when the panel closes or reloads (with no teardown event). Swallow abort/disconnect errors during background polling rather than flashing transient error banners.
+   - Merge updated overview/detail snapshots smoothly without setting a full-pane loading skeleton, resetting scroll position, or dropping the active selection/tab.
+   - `AuditStore.readLedgerRecords()` caches parsed `audit.jsonl` entries keyed on file `size + mtimeNs + ctimeNs + ino`, so idle polling incurs near-zero CPU overhead.
+
+### 2.2 Antigravity Plugin Runtime Environment (Empirically Verified)
+
+- Antigravity injects **only `PLUGIN_ROOT` and `PLUGIN_DATA`** into plugin stdio MCP server processes (`scripts/mcp-server.mjs`). It does **not** inject `ANTIGRAVITY_LS_ADDRESS` or `ANTIGRAVITY_CSRF_TOKEN`.
+- Consequently, the MCP server **cannot** call Antigravity's `ConversationService` directly at view time.
+- Instead, `run_codex.sh` and `run_codex.ps1` (which run in the agent's shell, where `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are available) safely query `http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/GetConversation` (loopback-only validation, proxies disabled, 1s timeout, fail-open) at start for `active/<run_id>.json`, and retry once before final `audit.jsonl` write if start only observed a fallback `state.summary` instead of an official `annotations.title`.
+- On non-Antigravity hosts (Claude Code, manual CLI), the lookup is skipped cleanly with zero network traffic and records `antigravity_conversation_title: ""`.
+
+### 2.3 Guidelines for Future Write-Capable Tools & Persisted UI State
+
+The MCP server is currently read-only, but if future UI iterations add persisted UI preferences (e.g. `ui-prefs.json`) or interactive actions (e.g. stopping an active run, editing config):
+
+1. **Persisted UI Preferences (`ui-prefs.json`)**:
+   - Because Antigravity iframes discard `localStorage`, persist preferences eagerly on every change through `visibility: ['app']` tools (e.g. `audit_get_prefs` / `audit_save_prefs`) — never defer saves to unload/teardown.
+   - Store shared preferences in `~/.codex-worker/ui-prefs.json` (rather than `${PLUGIN_DATA}`) if standalone `audit_codex --serve` should share the same settings, and wrap optional `localStorage` fallback inside `adapter.ts` for `http`/`file` modes.
+2. **Mutating Tool Safety & Antigravity CLI (`agy`) Caveat**:
+   - Every UI-only mutating tool **must** set `_meta: { ui: { visibility: ['app'] } }`, honest `annotations` (`readOnlyHint: false`, `destructiveHint: true` for stop/delete actions), and strict server-side input validation.
+   - **Important**: Non-UI clients such as Antigravity CLI (`agy`) currently ignore `_meta.ui.visibility` and expose all listed tools to the model. Keep mutating tool names/descriptions explicit and add strict server-side guards:
+     - **Future Stop Task**: record and verify wrapper process start-time alongside PID to prevent PID-reuse mis-kills, and support both POSIX process groups and Windows PowerShell process trees.
+     - **Future Visual Config**: treat `~/.codex-worker/config.toml` as the single source of truth shared with `run_codex.sh` / `run_codex.ps1`, using atomic temp-file + rename writes.
+
 ---
 
 ## 3. Data & Host Action Contracts
@@ -63,10 +99,12 @@ All UI components should consume data exclusively through `AuditDataSource`:
 | `getRunDetail(runId)` | `audit_get_run` | `GET /api/run?id=<runId>` | `AuditRunDetail` |
 | `getTraceChunk(runId, offset?)` | `audit_get_trace` | `GET /api/trace?id=<runId>&offset=<offset>` | `AuditTraceChunk` |
 
-Notes on incremental polling:
-- **Live / active runs**: `overview.active_runs` lists runs currently executing (`status: "running"`). While inspecting an active run (`detail.active && detail.alive`), poll `getRunDetail(runId)` and `getTraceChunk(runId, lastOffset)` sequentially (avoid overlapping in-flight requests).
+Notes on titles, labels, and incremental polling:
+- **Run task label (`record.label`)**: Optional short human-readable task label passed by any host agent via `run_codex --label "..."` (single-line, sanitized, max 120 chars; works across Antigravity, Claude Code, and manual runs). Note that `codex exec` does **not** auto-generate Codex session titles, so `label` is the primary concise task name. Recommended run title fallback: `record.label || record.prompt_preview || record.scene || record.mode || 'exec'`.
+- **Antigravity conversation title (`record.antigravity_conversation_title`)**: Captured at run time from Antigravity's `ConversationService/GetConversation` (`annotations.title`, falling back to `state.summary`; single-line, max 120 chars; empty for non-Antigravity or older historical records). When grouping runs by `antigravity_conversation_id`, pick the latest non-empty `antigravity_conversation_title` in the group, falling back to repository basename or `id.slice(0, 8)`.
+- **Live / active runs**: `overview.active_runs` lists runs currently executing (`status: "running"`), including `label` and `antigravity_conversation_title` captured at launch. Follow the sequential adaptive auto-refresh pattern in Section 2.1 when polling `getOverview`, `getRunDetail`, and `getTraceChunk`.
 - **Trace pagination**: `AuditTraceChunk` returns `{ offset, size, reset, unchanged, has_more, events, usage }`. If `reset === true`, clear cached events before appending; if `has_more === true`, request the next chunk with `offset`.
-- **Adding new backend data**: If UI design requires a new read-only query (e.g., server-side search/stats aggregation), add the types in `audit-app/shared/types.ts`, implement in `audit-app/mcp/audit-store.ts` + `audit-app/mcp/server.ts` (keep `_meta: { ui: { visibility: ['app'] } }`), mirror in `adapter.ts`, and rebuild with `npm run build`.
+- **Adding new backend data**: If UI design requires a new read-only query or persisted preference tool, add the types in `audit-app/shared/types.ts`, implement in `audit-app/mcp/audit-store.ts` + `audit-app/mcp/server.ts` (keep `_meta: { ui: { visibility: ['app'] } }`), mirror in `adapter.ts`, and rebuild with `npm run build`.
 
 ### 3.2 Antigravity Host Actions (`audit-app/ui/src/lib/host.ts`)
 

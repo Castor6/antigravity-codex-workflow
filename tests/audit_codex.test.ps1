@@ -119,7 +119,7 @@ function Invoke-Script {
 
   $psi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
   $psi.EnvironmentVariables['CODEX_WORKER_ACTIVE'] = '0'
-  foreach ($k in @('CODEX_WORKER_MODEL', 'CODEX_WORKER_EFFORT', 'CODEX_WORKER_AUDIT', 'CODEX_WORKER_AUDIT_RAW_LOG', 'CODEX_WORKER_AUDIT_RETENTION_DAYS', 'CODEX_WORKER_AUDIT_DIR', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT')) {
+  foreach ($k in @('CODEX_WORKER_MODEL', 'CODEX_WORKER_EFFORT', 'CODEX_WORKER_AUDIT', 'CODEX_WORKER_AUDIT_RAW_LOG', 'CODEX_WORKER_AUDIT_RETENTION_DAYS', 'CODEX_WORKER_AUDIT_DIR', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CSRF_TOKEN', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT')) {
     $psi.EnvironmentVariables.Remove($k)
   }
 
@@ -954,6 +954,216 @@ exit 0
       [void]$reuseErrTask.GetAwaiter().GetResult()
       $reuseProc.Dispose()
     }
+  }
+
+  # 13. Antigravity conversation title lookup (loopback ConversationService) and --label persistence
+  $titleAuditDir = Join-Path $TmpRoot 'audit-title-label'
+  $lsLogFile = Join-Path $TmpRoot 'mock-ls-calls.log'
+  [System.IO.File]::WriteAllText($lsLogFile, '', $utf8NoBom)
+  $lsProbe = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+  $lsProbe.Start()
+  $lsPort = ([System.Net.IPEndPoint]$lsProbe.LocalEndpoint).Port
+  $lsProbe.Stop()
+
+  $mockLsScript = Join-Path $TmpRoot 'mock-ls.ps1'
+  $mockLsBody = @'
+param([int]$Port, [string]$LogFile)
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$listener = New-Object System.Net.HttpListener
+$listener.Prefixes.Add("http://127.0.0.1:$Port/")
+$listener.Start()
+[Console]::Out.WriteLine('READY')
+[Console]::Out.Flush()
+$counts = @{}
+try {
+  while ($listener.IsListening) {
+    $ctx = $listener.GetContext()
+    $req = $ctx.Request
+    $res = $ctx.Response
+    try {
+      if ($req.HttpMethod -ne 'POST' -or $req.Url.AbsolutePath -ne '/product.v1.ConversationService/GetConversation') {
+        $res.StatusCode = 404
+        $res.Close()
+        continue
+      }
+      $reader = New-Object System.IO.StreamReader($req.InputStream, $utf8NoBom)
+      $body = $reader.ReadToEnd()
+      $reader.Dispose()
+      $cid = ''
+      try { $cid = [string](($body | ConvertFrom-Json).conversationId) } catch {}
+      $token = [string]$req.Headers['x-antigravity-csrf-token']
+      $proto = [string]$req.Headers['Connect-Protocol-Version']
+      $n = if ($counts.ContainsKey($cid)) { [int]$counts[$cid] + 1 } else { 1 }
+      $counts[$cid] = $n
+      [System.IO.File]::AppendAllText($LogFile, "$cid|$token|$proto|$n`n", $utf8NoBom)
+      if ($token -ne 'test-csrf-secret') {
+        $res.StatusCode = 403
+        $res.Close()
+        continue
+      }
+      $payload = $null
+      if ($cid -eq 'conv-immediate-1111') {
+        $payload = @{ id = $cid; annotations = @{ title = 'Billing API Refactor' }; state = @{ summary = 'Fallback prompt summary' } }
+      } elseif ($cid -eq 'conv-upgrade-2222') {
+        $t = if ($n -eq 1) { '' } else { 'Final Upgraded Title' }
+        $payload = @{ id = $cid; annotations = @{ title = $t }; state = @{ summary = 'First turn raw prompt summary' } }
+      } else {
+        $res.StatusCode = 404
+        $res.Close()
+        continue
+      }
+      $bytes = $utf8NoBom.GetBytes(($payload | ConvertTo-Json -Depth 4 -Compress))
+      $res.StatusCode = 200
+      $res.ContentType = 'application/json'
+      $res.ContentLength64 = $bytes.Length
+      $res.OutputStream.Write($bytes, 0, $bytes.Length)
+      $res.Close()
+    } catch {
+      try { $res.Abort() } catch {}
+    }
+  }
+} finally {
+  try { $listener.Stop(); $listener.Close() } catch {}
+}
+'@
+  [System.IO.File]::WriteAllText($mockLsScript, $mockLsBody, $utf8NoBom)
+
+  $lsPsi = New-Object System.Diagnostics.ProcessStartInfo
+  $lsPsi.FileName = $PsExe
+  $lsPsi.WorkingDirectory = $TmpRoot
+  $lsPsi.UseShellExecute = $false
+  $lsPsi.CreateNoWindow = $true
+  $lsPsi.RedirectStandardOutput = $true
+  $lsPsi.RedirectStandardError = $true
+  $lsPsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $mockLsScript, "$lsPort", $lsLogFile) | ForEach-Object { Quote-Arg $_ }) -join ' '
+  $lsProc = [System.Diagnostics.Process]::Start($lsPsi)
+  $lsErrTask = $lsProc.StandardError.ReadToEndAsync()
+  try {
+    $readyLine = $lsProc.StandardOutput.ReadLine()
+    Assert-Eq "$readyLine" 'READY' 'mock ConversationService starts on loopback'
+    if ($readyLine -eq 'READY') {
+      # 13a. Official annotations.title fetched once at start + sanitized --label
+      $t1 = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+        PATH                        = "$FakeBin;$($env:PATH)"
+        TMPDIR                      = $RunTmp
+        CODEX_WORKER_AUDIT          = 'full'
+        CODEX_WORKER_AUDIT_DIR      = $titleAuditDir
+        ANTIGRAVITY_AGENT           = '1'
+        ANTIGRAVITY_CONVERSATION_ID = 'conv-immediate-1111'
+        ANTIGRAVITY_LS_ADDRESS      = "127.0.0.1:$lsPort"
+        ANTIGRAVITY_CSRF_TOKEN      = 'test-csrf-secret'
+      } -ScriptArgs @('--scene', 'backend', '--label', "Backend:`n  billing`trefactor", '--cwd', $RepoA, '--prompt', 'Refactor billing')
+      Assert-Eq "$($t1.ExitCode)" '0' 'Antigravity title + label run exits 0'
+      Assert-Contains $t1.Stdout 'label: Backend: billing refactor' 'wrapper report prints sanitized label'
+      $t1RunId = Extract-Header $t1.Stdout 'run_id'
+      $t1Lines = [System.IO.File]::ReadAllLines((Join-Path $titleAuditDir 'audit.jsonl'), $utf8NoBom)
+      $t1Rec = ($t1Lines | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $t1RunId } | Select-Object -First 1)
+      Assert-Eq "$($t1Rec.antigravity_conversation_title)" 'Billing API Refactor' 'audit.jsonl stores official annotations.title'
+      Assert-Eq "$($t1Rec.label)" 'Backend: billing refactor' 'audit.jsonl stores sanitized --label'
+      $immCalls = @([System.IO.File]::ReadAllLines($lsLogFile, $utf8NoBom) | Where-Object { $_ -like 'conv-immediate-1111|test-csrf-secret|1|*' }).Count
+      Assert-Eq "$immCalls" '1' 'ConversationService is queried once when start already got official title'
+
+      # 13b. First-turn upgrade: fallback summary in active/*.json upgrades to annotations.title on finish
+      $upgGate = Join-Path $TmpRoot 'upgrade.gate'
+      $upgPsi = New-Object System.Diagnostics.ProcessStartInfo
+      $upgPsi.FileName = $PsExe
+      $upgPsi.WorkingDirectory = $TmpRoot
+      $upgPsi.UseShellExecute = $false
+      $upgPsi.CreateNoWindow = $true
+      $upgPsi.RedirectStandardOutput = $true
+      $upgPsi.RedirectStandardError = $true
+      $upgPsi.StandardOutputEncoding = $utf8NoBom
+      $upgPsi.StandardErrorEncoding = $utf8NoBom
+      $upgPsi.EnvironmentVariables['PATH'] = "$FakeBin;$($env:PATH)"
+      $upgPsi.EnvironmentVariables['TMPDIR'] = $RunTmp
+      $upgPsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+      $upgPsi.EnvironmentVariables['CODEX_WORKER_ACTIVE'] = '0'
+      foreach ($ck in @('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT')) {
+        $upgPsi.EnvironmentVariables.Remove($ck)
+      }
+      $upgPsi.EnvironmentVariables['CODEX_WORKER_AUDIT'] = 'full'
+      $upgPsi.EnvironmentVariables['CODEX_WORKER_AUDIT_DIR'] = $titleAuditDir
+      $upgPsi.EnvironmentVariables['ANTIGRAVITY_AGENT'] = '1'
+      $upgPsi.EnvironmentVariables['ANTIGRAVITY_CONVERSATION_ID'] = 'conv-upgrade-2222'
+      $upgPsi.EnvironmentVariables['ANTIGRAVITY_LS_ADDRESS'] = "127.0.0.1:$lsPort"
+      $upgPsi.EnvironmentVariables['ANTIGRAVITY_CSRF_TOKEN'] = 'test-csrf-secret'
+      $upgPsi.EnvironmentVariables['MOCK_CODEX_GATE_FILE'] = $upgGate
+      $upgPsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Wrapper, '--scene', 'plan', '--label', 'Plan: title upgrade check', '--cwd', $RepoA, '--prompt', 'First turn prompt') | ForEach-Object { Quote-Arg $_ }) -join ' '
+      $upgProc = [System.Diagnostics.Process]::Start($upgPsi)
+      $upgOutTask = $upgProc.StandardOutput.ReadToEndAsync()
+      $upgErrTask = $upgProc.StandardError.ReadToEndAsync()
+      $activeSeen = ''
+      try {
+        $activeDirPath = Join-Path $titleAuditDir 'active'
+        for ($w = 0; $w -lt 100 -and -not $activeSeen; $w++) {
+          if (Test-Path -LiteralPath $activeDirPath -PathType Container) {
+            $jf = Get-ChildItem -LiteralPath $activeDirPath -Filter '*.json' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($jf) {
+              try { $activeSeen = [System.IO.File]::ReadAllText($jf.FullName, $utf8NoBom) } catch {}
+            }
+          }
+          if (-not $activeSeen) { Start-Sleep -Milliseconds 50 }
+        }
+        [System.IO.File]::WriteAllText($upgGate, 'go', $utf8NoBom)
+        [void]$upgProc.WaitForExit(15000)
+        $upgOut = $upgOutTask.GetAwaiter().GetResult()
+        [void]$upgErrTask.GetAwaiter().GetResult()
+        $upgRunId = Extract-Header $upgOut 'run_id'
+        Assert-Contains $activeSeen '"antigravity_conversation_title":"First turn raw prompt summary"' 'active record captures fallback state.summary at start'
+        Assert-Contains $activeSeen '"label":"Plan: title upgrade check"' 'active record captures --label at start'
+        $upgLines = [System.IO.File]::ReadAllLines((Join-Path $titleAuditDir 'audit.jsonl'), $utf8NoBom)
+        $upgRec = ($upgLines | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $upgRunId } | Select-Object -First 1)
+        Assert-Eq "$($upgRec.antigravity_conversation_title)" 'Final Upgraded Title' 'final audit.jsonl upgrades fallback summary to official annotations.title'
+        $upgCalls = @([System.IO.File]::ReadAllLines($lsLogFile, $utf8NoBom) | Where-Object { $_ -like 'conv-upgrade-2222|test-csrf-secret|1|*' }).Count
+        Assert-Eq "$upgCalls" '2' 'ConversationService retries once on exit when start only saw fallback summary'
+
+        # 13c. audit_codex --show and --grep surface agy_title and label
+        $showUpg = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $titleAuditDir, '--show', $upgRunId)
+        Assert-Contains $showUpg.Stdout 'agy_title      : Final Upgraded Title' '--show prints Antigravity conversation title'
+        Assert-Contains $showUpg.Stdout 'label          : Plan: title upgrade check' '--show prints task label'
+        $grepTitle = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $titleAuditDir, '--recent', '10', '--grep', 'Final Upgraded Title', '--json')
+        Assert-Contains $grepTitle.Stdout $upgRunId '--grep matches antigravity_conversation_title'
+        $grepLabel = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $titleAuditDir, '--recent', '10', '--grep', 'billing refactor', '--json')
+        Assert-Contains $grepLabel.Stdout $t1RunId '--grep matches --label'
+      } finally {
+        if (-not $upgProc.HasExited) { try { $upgProc.Kill() } catch {} }
+        $upgProc.Dispose()
+      }
+
+      # 13d. Non-loopback ANTIGRAVITY_LS_ADDRESS is rejected fail-open; Claude Code run records label with empty AGY title
+      $nl = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+        PATH                        = "$FakeBin;$($env:PATH)"
+        TMPDIR                      = $RunTmp
+        CODEX_WORKER_AUDIT          = 'full'
+        CODEX_WORKER_AUDIT_DIR      = $titleAuditDir
+        ANTIGRAVITY_AGENT           = '1'
+        ANTIGRAVITY_CONVERSATION_ID = 'conv-remote-3333'
+        ANTIGRAVITY_LS_ADDRESS      = 'example.com:80'
+        ANTIGRAVITY_CSRF_TOKEN      = 'never-leak-token'
+      } -ScriptArgs @('--scene', 'backend', '--cwd', $RepoA, '--prompt', 'Loopback guard')
+      Assert-Eq "$($nl.ExitCode)" '0' 'non-loopback ANTIGRAVITY_LS_ADDRESS fails open'
+      $nlRunId = Extract-Header $nl.Stdout 'run_id'
+      $nlRec = ([System.IO.File]::ReadAllLines((Join-Path $titleAuditDir 'audit.jsonl'), $utf8NoBom) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $nlRunId } | Select-Object -First 1)
+      Assert-Eq "$($nlRec.antigravity_conversation_title)" '' 'non-loopback ANTIGRAVITY_LS_ADDRESS records empty title'
+
+      $ccLbl = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+        PATH                   = "$FakeBin;$($env:PATH)"
+        TMPDIR                 = $RunTmp
+        CODEX_WORKER_AUDIT     = 'full'
+        CODEX_WORKER_AUDIT_DIR = $titleAuditDir
+        CLAUDECODE             = '1'
+        CLAUDE_CODE_SESSION_ID = 'cc-label-sess-1'
+      } -ScriptArgs @('--scene', 'review.l1', '--label', 'Review: auth guard', '--cwd', $RepoA, '--prompt', 'Claude Code label')
+      $ccLblRunId = Extract-Header $ccLbl.Stdout 'run_id'
+      $ccLblRec = ([System.IO.File]::ReadAllLines((Join-Path $titleAuditDir 'audit.jsonl'), $utf8NoBom) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $ccLblRunId } | Select-Object -First 1)
+      Assert-Eq "$($ccLblRec.caller)" 'claude-code' 'Claude Code run keeps claude-code caller'
+      Assert-Eq "$($ccLblRec.label)" 'Review: auth guard' 'Claude Code run records --label'
+      Assert-Eq "$($ccLblRec.antigravity_conversation_title)" '' 'Claude Code run leaves antigravity_conversation_title empty'
+    }
+  } finally {
+    if (-not $lsProc.HasExited) { try { $lsProc.Kill(); [void]$lsProc.WaitForExit(3000) } catch {} }
+    try { [void]$lsErrTask.Wait(1000) } catch {}
+    $lsProc.Dispose()
   }
 
   Write-Output "Passed: $($script:Pass), Failed: $($script:Fail)"

@@ -18,6 +18,7 @@ if ($env:CODEX_WORKER_ACTIVE -eq '1') {
 
 $script:Mode = 'exec'
 $script:Scene = ''
+$script:Label = ''
 $script:Cwd = ''
 $script:CwdSet = $false
 $script:Model = ''
@@ -73,6 +74,8 @@ $script:TokensUsedInt = $null
 $script:EffectiveModel = ''
 $script:EffectiveEffort = ''
 $script:EffectiveSandbox = ''
+$script:AgyConvTitle = ''
+$script:AgyConvTitleFinal = $false
 $script:Finalized = $false
 
 function Show-Usage {
@@ -87,6 +90,7 @@ Options:
   --mode <exec|resume|review>   Execution mode (default: exec)
   --scene <name>                Optional workflow scene for config.toml lookup and default effort:
                                 plan | backend | review.l1 | review.l2 | review.l3 | imagegen
+  --label <text>                Optional short task label for audit records and monitor panels
   --cwd <dir>                   Working directory (default: current directory;
                                 in resume mode, omit to keep the session's original cwd)
   --model <name>                Optional model override (overrides ~/.codex-worker/config.toml,
@@ -529,6 +533,109 @@ function Extract-LogMetadata {
   }
 }
 
+function Format-SingleLineText {
+  param([string]$RawText, [int]$MaxLen = 120)
+  if ([string]::IsNullOrEmpty($RawText)) { return '' }
+  if ($MaxLen -lt 1) { $MaxLen = 120 }
+  $clean = [regex]::Replace($RawText, '[\x00-\x1F\x7F]+', ' ')
+  $clean = [regex]::Replace($clean, '\s+', ' ').Trim()
+  if ($clean.Length -le $MaxLen) { return $clean }
+  if ($MaxLen -le 3) { return $clean.Substring(0, $MaxLen) }
+  $cut = $MaxLen - 3
+  if ($cut -gt 0 -and [char]::IsHighSurrogate($clean[$cut - 1])) {
+    $cut--
+  }
+  return ($clean.Substring(0, $cut).TrimEnd() + '...')
+}
+
+function Get-JsonProp {
+  param([object]$Obj, [string]$Name)
+  if ($null -eq $Obj) { return $null }
+  if ($Obj -is [System.Collections.IDictionary]) {
+    if ($Obj.Contains($Name)) { return $Obj[$Name] }
+    return $null
+  }
+  $prop = $Obj.PSObject.Properties[$Name]
+  if ($null -eq $prop) { return $null }
+  return $prop.Value
+}
+
+function Update-AntigravityConversationTitle {
+  # Fetch the Antigravity conversation title via loopback ConversationService (fail-open).
+  if ($script:AgyConvTitleFinal) { return }
+  $convId = Get-EnvString 'ANTIGRAVITY_CONVERSATION_ID'
+  $lsAddr = Get-EnvString 'ANTIGRAVITY_LS_ADDRESS'
+  $csrf = Get-EnvString 'ANTIGRAVITY_CSRF_TOKEN'
+  if (-not $convId -or -not $lsAddr -or -not $csrf) { return }
+  if ($convId -match '[\x00-\x1F\x7F]' -or $csrf -match '[\x00-\x1F\x7F]') { return }
+  # Only allow loopback addresses so CSRF tokens are never sent off-machine.
+  if ($lsAddr -notmatch '^(localhost|127\.0\.0\.1|\[::1\]):([0-9]{1,5})$') { return }
+  $lsPort = 0
+  if (-not [int]::TryParse($Matches[2], [ref]$lsPort) -or $lsPort -lt 1 -or $lsPort -gt 65535) { return }
+
+  $resp = $null
+  try {
+    $uri = "http://$lsAddr/product.v1.ConversationService/GetConversation"
+    $req = [System.Net.HttpWebRequest][System.Net.WebRequest]::Create($uri)
+    $req.Method = 'POST'
+    $req.Proxy = $null
+    $req.KeepAlive = $false
+    $req.Timeout = 1000
+    $req.ReadWriteTimeout = 1000
+    $req.ContentType = 'application/json'
+    $req.Headers.Add('Connect-Protocol-Version', '1')
+    $req.Headers.Add('x-antigravity-csrf-token', $csrf)
+
+    $bodyJson = ([ordered]@{ conversationId = $convId } | ConvertTo-Json -Compress)
+    $bodyBytes = $utf8NoBom.GetBytes($bodyJson)
+    $req.ContentLength = $bodyBytes.Length
+    $reqStream = $req.GetRequestStream()
+    try {
+      $reqStream.Write($bodyBytes, 0, $bodyBytes.Length)
+    } finally {
+      $reqStream.Dispose()
+    }
+
+    $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+    $respStream = $resp.GetResponseStream()
+    $respText = ''
+    if ($null -ne $respStream) {
+      $reader = New-Object System.IO.StreamReader($respStream, $utf8NoBom)
+      try {
+        $respText = $reader.ReadToEnd()
+      } finally {
+        $reader.Dispose()
+      }
+    }
+    if (-not $respText) { return }
+
+    $parsed = $respText | ConvertFrom-Json
+    $conv = Get-JsonProp $parsed 'conversation'
+    if ($null -eq $conv) { $conv = $parsed }
+    $annotations = Get-JsonProp $conv 'annotations'
+    $state = Get-JsonProp $conv 'state'
+    $rawTitle = Get-JsonProp $annotations 'title'
+    $rawSummary = Get-JsonProp $state 'summary'
+
+    $cleanTitle = if ($rawTitle -is [string]) { Format-SingleLineText $rawTitle 120 } else { '' }
+    if ($cleanTitle) {
+      $script:AgyConvTitle = $cleanTitle
+      $script:AgyConvTitleFinal = $true
+      return
+    }
+    $cleanSummary = if ($rawSummary -is [string]) { Format-SingleLineText $rawSummary 120 } else { '' }
+    if ($cleanSummary -and -not $script:AgyConvTitleFinal) {
+      $script:AgyConvTitle = $cleanSummary
+    }
+  } catch {
+    # Fail-open silently so conversation title lookup never blocks or fails Codex execution.
+  } finally {
+    if ($null -ne $resp) {
+      try { $resp.Dispose() } catch {}
+    }
+  }
+}
+
 function Get-PromptPreview {
   param([string]$FilePath)
   if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return '' }
@@ -657,6 +764,7 @@ function Write-ActiveRecord {
     $ccSession = Get-EnvString 'CLAUDE_CODE_SESSION_ID'
     $ccEntry = Get-EnvString 'CLAUDE_CODE_ENTRYPOINT'
     $caller = Get-CallerKind
+    Update-AntigravityConversationTitle
     $callerCwd = if ($script:Mode -eq 'resume' -and -not $script:CwdSet) { '' } else { $script:Cwd }
     $repoRoot = ''
     $gitBranch = ''
@@ -694,16 +802,18 @@ function Write-ActiveRecord {
       status                      = 'running'
       started_at                  = $script:StartedAt
       wrapper_pid                 = [int]$PID
-      child_pid                   = [int]$ChildPid
-      caller                      = $caller
-      antigravity_conversation_id = $agyConv
-      antigravity_trajectory_id   = $agyTraj
-      antigravity_project_id      = $agyProj
-      claude_session_id           = $ccSession
-      claude_entrypoint           = $ccEntry
-      mode                        = $script:Mode
-      scene                       = $script:Scene
-      requested_model             = $script:Model
+      child_pid                      = [int]$ChildPid
+      caller                         = $caller
+      antigravity_conversation_id    = $agyConv
+      antigravity_conversation_title = $script:AgyConvTitle
+      antigravity_trajectory_id      = $agyTraj
+      antigravity_project_id         = $agyProj
+      claude_session_id              = $ccSession
+      claude_entrypoint              = $ccEntry
+      mode                           = $script:Mode
+      scene                          = $script:Scene
+      label                          = $script:Label
+      requested_model                = $script:Model
       effective_model             = $script:Model
       requested_effort            = $script:Effort
       effective_effort            = $script:Effort
@@ -792,6 +902,10 @@ function Record-Audit {
     $ccSession = Get-EnvString 'CLAUDE_CODE_SESSION_ID'
     $ccEntry = Get-EnvString 'CLAUDE_CODE_ENTRYPOINT'
     $caller = Get-CallerKind
+    # If the start-time lookup did not yet observe an official annotations.title, retry once before persisting.
+    if ($NormStatus -ne 'interrupted' -and -not $script:AgyConvTitleFinal) {
+      Update-AntigravityConversationTitle
+    }
 
     $callerCwd = if ($script:Mode -eq 'resume' -and -not $script:CwdSet) { '' } else { $script:Cwd }
     $effectiveCwd = if ($script:ExtractedWorkdir) { $script:ExtractedWorkdir } else { $callerCwd }
@@ -841,16 +955,18 @@ function Record-Audit {
       run_id                      = $script:RunId
       started_at                  = $script:StartedAt
       finished_at                 = $script:FinishedAt
-      duration_ms                 = $script:DurationMs
-      caller                      = $caller
-      antigravity_conversation_id = $agyConv
-      antigravity_trajectory_id   = $agyTraj
-      antigravity_project_id      = $agyProj
-      claude_session_id           = $ccSession
-      claude_entrypoint           = $ccEntry
-      mode                        = $script:Mode
-      scene                       = $script:Scene
-      requested_model             = $script:Model
+      duration_ms                    = $script:DurationMs
+      caller                         = $caller
+      antigravity_conversation_id    = $agyConv
+      antigravity_conversation_title = $script:AgyConvTitle
+      antigravity_trajectory_id      = $agyTraj
+      antigravity_project_id         = $agyProj
+      claude_session_id              = $ccSession
+      claude_entrypoint              = $ccEntry
+      mode                           = $script:Mode
+      scene                          = $script:Scene
+      label                          = $script:Label
+      requested_model                = $script:Model
       effective_model             = $script:EffectiveModel
       requested_effort            = $script:Effort
       effective_effort            = $script:EffectiveEffort
@@ -914,6 +1030,7 @@ function Emit-Report {
   [Console]::Out.WriteLine("status: $StatusLabel (exit $ExitCode)")
   [Console]::Out.WriteLine("mode: $($script:Mode)")
   if ($script:Scene) { [Console]::Out.WriteLine("scene: $($script:Scene)") }
+  if ($script:Label) { [Console]::Out.WriteLine("label: $($script:Label)") }
   if ($script:RunId) { [Console]::Out.WriteLine("run_id: $($script:RunId)") }
   if ($script:EffectiveModel) { [Console]::Out.WriteLine("model: $($script:EffectiveModel)") }
   if ($script:EffectiveEffort) { [Console]::Out.WriteLine("effort: $($script:EffectiveEffort)") }
@@ -995,6 +1112,11 @@ while ($i -lt $argCount) {
     '--scene' {
       if ($i + 1 -ge $argCount -or [string]::IsNullOrEmpty([string]$args[$i + 1])) { Fail-Arg 'error: missing value for --scene' }
       $script:Scene = [string]$args[$i + 1]
+      $i += 2
+    }
+    '--label' {
+      if ($i + 1 -ge $argCount -or [string]::IsNullOrEmpty([string]$args[$i + 1])) { Fail-Arg 'error: missing value for --label' }
+      $script:Label = [string]$args[$i + 1]
       $i += 2
     }
     '--cwd' {
@@ -1095,6 +1217,10 @@ while ($i -lt $argCount) {
       exit 2
     }
   }
+}
+
+if ($script:Label) {
+  $script:Label = Format-SingleLineText $script:Label 120
 }
 
 $codexCmd = Resolve-CodexCommand

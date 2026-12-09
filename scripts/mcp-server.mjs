@@ -29235,6 +29235,7 @@ var AuditStore = class {
   auditReal;
   auditPrefixExact;
   sessionFileCache = /* @__PURE__ */ new Map();
+  ledgerCache = null;
   constructor(options = {}) {
     const rawAudit = options.auditDir || process.env.CODEX_WORKER_AUDIT_DIR || readConfiguredAuditDir() || path.join(os.homedir(), ".codex-worker");
     const resolvedAudit = path.resolve(toNativePath(expandTilde(rawAudit)));
@@ -29317,7 +29318,20 @@ var AuditStore = class {
     };
   }
   readLedgerRecords() {
-    if (!isFile(this.auditFile)) return [];
+    let st;
+    try {
+      st = fs.statSync(this.auditFile, { bigint: true });
+    } catch {
+      this.ledgerCache = null;
+      return [];
+    }
+    if (!st.isFile()) {
+      this.ledgerCache = null;
+      return [];
+    }
+    if (this.ledgerCache && this.ledgerCache.size === st.size && this.ledgerCache.mtimeNs === st.mtimeNs && this.ledgerCache.ctimeNs === st.ctimeNs && this.ledgerCache.ino === st.ino) {
+      return this.ledgerCache.records.slice();
+    }
     let rawText = readBytes(this.auditFile, 0, false).buf.toString("utf8");
     if (rawText.charCodeAt(0) === 65279) rawText = rawText.slice(1);
     const records = [];
@@ -29332,24 +29346,21 @@ var AuditStore = class {
       } catch {
       }
     }
-    return records;
+    this.ledgerCache = {
+      size: st.size,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+      ino: st.ino,
+      records
+    };
+    return records.slice();
   }
   findRecord(runId) {
-    if (!isFile(this.auditFile)) return null;
-    let found = null;
-    let rawText = readBytes(this.auditFile, 0, false).buf.toString("utf8");
-    if (rawText.charCodeAt(0) === 65279) rawText = rawText.slice(1);
-    for (const line of rawText.split("\n")) {
-      if (!line.includes(runId)) continue;
-      try {
-        const rec = JSON.parse(line);
-        if (rec && typeof rec === "object" && !Array.isArray(rec) && rec.run_id === runId) {
-          found = rec;
-        }
-      } catch {
-      }
+    const records = this.readLedgerRecords();
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      if (records[i].run_id === runId) return records[i];
     }
-    return found;
+    return null;
   }
   loadActiveFile(filePath, expectedId) {
     if (!filePath || isSymlink(filePath)) return null;

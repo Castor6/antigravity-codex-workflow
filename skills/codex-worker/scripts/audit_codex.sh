@@ -62,8 +62,8 @@ Filters (combine with --recent or --stats):
   --days <N>                Filter to the last N days (with --recent/--stats),
                             or snapshot retention window in days (with --prune)
   --limit <N>               Override max rows displayed in --recent
-  --grep <text>             Case-insensitive substring match in prompt_preview,
-                            prompt.txt, and output.md
+  --grep <text>             Case-insensitive substring match in label, conversation title,
+                            prompt_preview, prompt.txt, and output.md
   --json                    Output raw JSONL (with --recent) or JSON summary (with --stats/--show)
 
 General:
@@ -2830,9 +2830,9 @@ if [[ "$ACTION" == "show" ]]; then
     exit 0
   fi
 
-  R_RUN_ID="" R_STARTED="" R_FINISHED="" R_DUR="" R_CALLER="" R_CONV="" R_TRAJ="" R_PROJ=""
+  R_RUN_ID="" R_STARTED="" R_FINISHED="" R_DUR="" R_CALLER="" R_CONV="" R_CONV_TITLE="" R_TRAJ="" R_PROJ=""
   R_CC_SESSION="" R_CC_ENTRY=""
-  R_MODE="" R_SCENE="" R_REQ_MODEL="" R_EFF_MODEL="" R_REQ_EFFORT="" R_EFF_EFFORT=""
+  R_MODE="" R_SCENE="" R_LABEL="" R_REQ_MODEL="" R_EFF_MODEL="" R_REQ_EFFORT="" R_EFF_EFFORT=""
   R_SANDBOX="" R_WORKTREE="" R_REVFLAG="" R_REPO="" R_CWD="" R_EFF_CWD="" R_BRANCH="" R_HEAD=""
   R_SESSION="" R_RESUMED="" R_STATUS="" R_EXIT="" R_TOKENS="" R_RUN_DIR="" R_PROMPT_FILE="" R_OUT_FILE="" R_LOG_FILE=""
 
@@ -2849,12 +2849,14 @@ if [[ "$ACTION" == "show" ]]; then
           duration_ms) R_DUR="$v" ;;
           caller) R_CALLER="$v" ;;
           antigravity_conversation_id) R_CONV="$v" ;;
+          antigravity_conversation_title) R_CONV_TITLE="$v" ;;
           antigravity_trajectory_id) R_TRAJ="$v" ;;
           antigravity_project_id) R_PROJ="$v" ;;
           claude_session_id) R_CC_SESSION="$v" ;;
           claude_entrypoint) R_CC_ENTRY="$v" ;;
           mode) R_MODE="$v" ;;
           scene) R_SCENE="$v" ;;
+          label) R_LABEL="$v" ;;
           requested_model) R_REQ_MODEL="$v" ;;
           effective_model) R_EFF_MODEL="$v" ;;
           requested_effort) R_REQ_EFFORT="$v" ;;
@@ -2886,6 +2888,7 @@ if [[ "$ACTION" == "show" ]]; then
   echo "time           : $R_STARTED -> $R_FINISHED (${R_DUR:-0}ms)"
   echo "caller         : $R_CALLER"
   [[ -n "$R_CONV" ]] && echo "antigravity    : conversation://$R_CONV"
+  [[ -n "$R_CONV_TITLE" ]] && echo "agy_title      : $R_CONV_TITLE"
   [[ -n "$R_TRAJ" ]] && echo "trajectory_id  : $R_TRAJ"
   [[ -n "$R_PROJ" ]] && echo "project_id     : $R_PROJ"
   if [[ -n "$R_CC_SESSION" ]]; then
@@ -2898,6 +2901,7 @@ if [[ "$ACTION" == "show" ]]; then
     [[ -n "$R_CC_ENTRY" ]] && echo "cc_entrypoint  : $R_CC_ENTRY"
   fi
   echo "mode / scene   : $R_MODE / ${R_SCENE:--}"
+  [[ -n "$R_LABEL" ]] && echo "label          : $R_LABEL"
   echo "model / effort : ${R_EFF_MODEL:--} (req: ${R_REQ_MODEL:--}) / ${R_EFF_EFFORT:--} (req: ${R_REQ_EFFORT:--})"
   echo "sandbox        : ${R_SANDBOX:--} (worktree: ${R_WORKTREE:-false})"
   [[ -n "$R_REVFLAG" ]] && echo "review_flag    : $R_REVFLAG"
@@ -3241,7 +3245,9 @@ awk '
     }
 
     if (f_grep != "") {
-      if (index(tolower(r["prompt_preview"]), f_grep) == 0 &&
+      if (index(tolower(r["label"]), f_grep) == 0 &&
+          index(tolower(r["antigravity_conversation_title"]), f_grep) == 0 &&
+          index(tolower(r["prompt_preview"]), f_grep) == 0 &&
           !file_contains_ci(r["prompt_file"], f_grep) &&
           !file_contains_ci(r["out_file"], f_grep)) {
         next

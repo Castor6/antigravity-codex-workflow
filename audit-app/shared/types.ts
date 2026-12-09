@@ -23,10 +23,12 @@ export interface AuditRecord {
   finished_at?: string;
   duration_ms?: number | null;
   scene?: string;
+  label?: string;
   mode?: string;
   sandbox?: string;
   caller?: string;
   antigravity_conversation_id?: string;
+  antigravity_conversation_title?: string;
   claude_session_id?: string;
   session_id?: string;
   resumed_session_id?: string;

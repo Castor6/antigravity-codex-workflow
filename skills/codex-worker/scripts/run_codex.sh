@@ -8,6 +8,7 @@ fi
 
 MODE="exec"
 SCENE=""
+LABEL=""
 CWD=""
 CWD_SET=0
 MODEL=""
@@ -65,6 +66,8 @@ TOKENS_USED_INT=""
 EFFECTIVE_MODEL=""
 EFFECTIVE_EFFORT=""
 EFFECTIVE_SANDBOX=""
+AGY_CONV_TITLE=""
+AGY_CONV_TITLE_FINAL=0
 FINALIZED=0
 
 cleanup() {
@@ -148,6 +151,150 @@ detect_caller() {
   fi
 }
 
+# Collapse control chars/whitespace into a single line and truncate cleanly by UTF-8 codepoints.
+sanitize_single_line() {
+  local raw="$1"
+  local max_len="${2:-120}"
+  [[ -n "$raw" ]] || return 0
+  LC_ALL=C S_RAW="$raw" S_MAX="$max_len" awk '
+    BEGIN {
+      for (i = 0; i < 256; i++) ord[sprintf("%c", i)] = i
+      s = ENVIRON["S_RAW"]
+      max_len = ENVIRON["S_MAX"] + 0
+      if (max_len < 1) max_len = 120
+      n = length(s)
+      i = 1
+      buf = ""
+      prev_space = 1
+      while (i <= n) {
+        b = ord[substr(s, i, 1)]
+        if (b < 128) step = 1
+        else if (b < 224) step = 2
+        else if (b < 240) step = 3
+        else step = 4
+        if (i + step - 1 > n) break
+        tok = substr(s, i, step)
+        i += step
+        if (step == 1 && (b <= 32 || b == 127)) {
+          if (!prev_space) {
+            buf = buf " "
+            prev_space = 1
+          }
+        } else {
+          buf = buf tok
+          prev_space = 0
+        }
+      }
+      sub(/ +$/, "", buf)
+      n = length(buf)
+      i = 1; c = 0; cut = ""
+      cut_limit = (max_len > 3) ? (max_len - 3) : max_len
+      while (i <= n) {
+        b = ord[substr(buf, i, 1)]
+        if (b < 128) step = 1
+        else if (b < 224) step = 2
+        else if (b < 240) step = 3
+        else step = 4
+        if (i + step - 1 > n) break
+        c++
+        if (c <= cut_limit) cut = cut substr(buf, i, step)
+        i += step
+      }
+      if (c > max_len) {
+        sub(/ +$/, "", cut)
+        if (max_len > 3) printf "%s...", cut
+        else printf "%s", cut
+      } else {
+        printf "%s", buf
+      }
+    }
+  ' 2>/dev/null || true
+}
+
+# Fetch the Antigravity conversation title via loopback ConversationService (fail-open).
+refresh_antigravity_conversation_title() {
+  [[ "$AGY_CONV_TITLE_FINAL" -eq 1 ]] && return 0
+  local conv_id="${ANTIGRAVITY_CONVERSATION_ID:-}"
+  local ls_addr="${ANTIGRAVITY_LS_ADDRESS:-}"
+  local csrf="${ANTIGRAVITY_CSRF_TOKEN:-}"
+  [[ -n "$conv_id" && -n "$ls_addr" && -n "$csrf" ]] || return 0
+  # Reject ASCII control chars before building HTTP headers or JSON payload.
+  if [[ "$conv_id" == *[[:cntrl:]]* || "$csrf" == *[[:cntrl:]]* ]]; then
+    return 0
+  fi
+  # Only allow loopback addresses so CSRF tokens are never sent off-machine.
+  local loopback_re='^(localhost|127\.0\.0\.1|\[::1\]):([0-9]{1,5})$'
+  [[ "$ls_addr" =~ $loopback_re ]] || return 0
+  local ls_port="${BASH_REMATCH[2]}"
+  ls_port="${ls_port#"${ls_port%%[!0]*}"}"
+  [[ -n "$ls_port" && "$ls_port" -ge 1 && "$ls_port" -le 65535 ]] || return 0
+  command -v curl >/dev/null 2>&1 || return 0
+
+  local escaped_csrf="${csrf//\\/\\\\}"
+  escaped_csrf="${escaped_csrf//\"/\\\"}"
+  local escaped_conv="${conv_id//\\/\\\\}"
+  escaped_conv="${escaped_conv//\"/\\\"}"
+
+  local resp=""
+  # Disable ~/.curlrc (-q) and proxies (--noproxy '*'), and pass headers via stdin so the token stays out of argv.
+  resp="$(
+    curl -q --noproxy '*' -sS -f --connect-timeout 1 --max-time 1 -X POST \
+      -K - \
+      -d "{\"conversationId\":\"${escaped_conv}\"}" \
+      "http://${ls_addr}/product.v1.ConversationService/GetConversation" <<EOF 2>/dev/null || true
+header = "Content-Type: application/json"
+header = "Connect-Protocol-Version: 1"
+header = "x-antigravity-csrf-token: ${escaped_csrf}"
+EOF
+  )"
+  [[ -n "$resp" ]] || return 0
+
+  local parsed=""
+  if command -v node >/dev/null 2>&1; then
+    parsed="$(printf '%s' "$resp" | node -e '
+      try {
+        const d = JSON.parse(require("fs").readFileSync(0, "utf8"));
+        const c = (d && typeof d.conversation === "object" && d.conversation) ? d.conversation : (d || {});
+        const clean = (v) => (typeof v === "string" ? v.replace(/[\r\n\t]+/g, " ").trim() : "");
+        const t = clean(c.annotations && c.annotations.title);
+        const s = clean(c.state && c.state.summary);
+        if (t) process.stdout.write("final\t" + t);
+        else if (s) process.stdout.write("fallback\t" + s);
+      } catch {}
+    ' 2>/dev/null || true)"
+  elif command -v python3 >/dev/null 2>&1; then
+    parsed="$(printf '%s' "$resp" | python3 -I -c '
+import json, re, sys
+try:
+    d = json.load(sys.stdin)
+    c = d.get("conversation") if isinstance(d, dict) and isinstance(d.get("conversation"), dict) else (d if isinstance(d, dict) else {})
+    def clean(v):
+        return re.sub(r"[\r\n\t]+", " ", v).strip() if isinstance(v, str) else ""
+    t = clean((c.get("annotations") or {}).get("title") if isinstance(c.get("annotations"), dict) else "")
+    s = clean((c.get("state") or {}).get("summary") if isinstance(c.get("state"), dict) else "")
+    if t:
+        sys.stdout.write("final\t" + t)
+    elif s:
+        sys.stdout.write("fallback\t" + s)
+except Exception:
+    pass
+' 2>/dev/null || true)"
+  fi
+  [[ -n "$parsed" ]] || return 0
+
+  local kind="${parsed%%$'\t'*}"
+  local raw_title="${parsed#*$'\t'}"
+  local clean_title=""
+  clean_title="$(sanitize_single_line "$raw_title" 120)"
+  [[ -n "$clean_title" ]] || return 0
+  if [[ "$kind" == "final" ]]; then
+    AGY_CONV_TITLE="$clean_title"
+    AGY_CONV_TITLE_FINAL=1
+  elif [[ "$AGY_CONV_TITLE_FINAL" -eq 0 ]]; then
+    AGY_CONV_TITLE="$clean_title"
+  fi
+}
+
 write_active_record() {
   if [[ -z "$ACTIVE_BASE" || -L "$ACTIVE_BASE" || "$FINALIZED" -eq 1 || "$TERMINATING" -eq 1 ]]; then
     return 0
@@ -162,6 +309,7 @@ write_active_record() {
   umask 077
 
   caller="$(detect_caller)"
+  refresh_antigravity_conversation_title
   if [[ "$MODE" == "resume" && "$CWD_SET" -eq 0 ]]; then
     caller_cwd=""
   fi
@@ -202,12 +350,14 @@ write_active_record() {
     A_CHILD_PID="${CHILD_PID:-0}" \
     A_CALLER="$caller" \
     A_AGY_CONV="${ANTIGRAVITY_CONVERSATION_ID:-}" \
+    A_AGY_CONV_TITLE="$AGY_CONV_TITLE" \
     A_AGY_TRAJ="${ANTIGRAVITY_TRAJECTORY_ID:-}" \
     A_AGY_PROJ="${ANTIGRAVITY_PROJECT_ID:-}" \
     A_CC_SESSION="${CLAUDE_CODE_SESSION_ID:-}" \
     A_CC_ENTRY="${CLAUDE_CODE_ENTRYPOINT:-}" \
     A_MODE="$MODE" \
     A_SCENE="$SCENE" \
+    A_LABEL="$LABEL" \
     A_REQ_MODEL="$MODEL" \
     A_REQ_EFFORT="$EFFORT" \
     A_SANDBOX="$sandbox_val" \
@@ -249,12 +399,14 @@ write_active_record() {
         printf ",\"child_pid\":%s", cpid
         printf ",\"caller\":%s", jstr(ENVIRON["A_CALLER"])
         printf ",\"antigravity_conversation_id\":%s", jstr(ENVIRON["A_AGY_CONV"])
+        printf ",\"antigravity_conversation_title\":%s", jstr(ENVIRON["A_AGY_CONV_TITLE"])
         printf ",\"antigravity_trajectory_id\":%s", jstr(ENVIRON["A_AGY_TRAJ"])
         printf ",\"antigravity_project_id\":%s", jstr(ENVIRON["A_AGY_PROJ"])
         printf ",\"claude_session_id\":%s", jstr(ENVIRON["A_CC_SESSION"])
         printf ",\"claude_entrypoint\":%s", jstr(ENVIRON["A_CC_ENTRY"])
         printf ",\"mode\":%s", jstr(ENVIRON["A_MODE"])
         printf ",\"scene\":%s", jstr(ENVIRON["A_SCENE"])
+        printf ",\"label\":%s", jstr(ENVIRON["A_LABEL"])
         printf ",\"requested_model\":%s", jstr(ENVIRON["A_REQ_MODEL"])
         printf ",\"effective_model\":%s", jstr(ENVIRON["A_REQ_MODEL"])
         printf ",\"requested_effort\":%s", jstr(ENVIRON["A_REQ_EFFORT"])
@@ -624,6 +776,11 @@ record_audit() {
 
   local caller=""
   caller="$(detect_caller)"
+  # If the start-time lookup did not yet observe an official annotations.title
+  # (e.g. first turn of a brand-new conversation), retry once before persisting.
+  if [[ "$norm_status" != "interrupted" && "$AGY_CONV_TITLE_FINAL" -eq 0 ]]; then
+    refresh_antigravity_conversation_title
+  fi
 
   local caller_cwd="$CWD"
   if [[ "$MODE" == "resume" && "$CWD_SET" -eq 0 ]]; then
@@ -690,12 +847,14 @@ record_audit() {
       A_DURATION_MS="$DURATION_MS" \
       A_CALLER="$caller" \
       A_AGY_CONV="${ANTIGRAVITY_CONVERSATION_ID:-}" \
+      A_AGY_CONV_TITLE="$AGY_CONV_TITLE" \
       A_AGY_TRAJ="${ANTIGRAVITY_TRAJECTORY_ID:-}" \
       A_AGY_PROJ="${ANTIGRAVITY_PROJECT_ID:-}" \
       A_CC_SESSION="${CLAUDE_CODE_SESSION_ID:-}" \
       A_CC_ENTRY="${CLAUDE_CODE_ENTRYPOINT:-}" \
       A_MODE="$MODE" \
       A_SCENE="$SCENE" \
+      A_LABEL="$LABEL" \
       A_REQ_MODEL="$MODEL" \
       A_EFF_MODEL="$EFFECTIVE_MODEL" \
       A_REQ_EFFORT="$EFFORT" \
@@ -743,12 +902,14 @@ record_audit() {
           printf ",\"duration_ms\":%s", ENVIRON["A_DURATION_MS"]
           printf ",\"caller\":%s", jstr(ENVIRON["A_CALLER"])
           printf ",\"antigravity_conversation_id\":%s", jstr(ENVIRON["A_AGY_CONV"])
+          printf ",\"antigravity_conversation_title\":%s", jstr(ENVIRON["A_AGY_CONV_TITLE"])
           printf ",\"antigravity_trajectory_id\":%s", jstr(ENVIRON["A_AGY_TRAJ"])
           printf ",\"antigravity_project_id\":%s", jstr(ENVIRON["A_AGY_PROJ"])
           printf ",\"claude_session_id\":%s", jstr(ENVIRON["A_CC_SESSION"])
           printf ",\"claude_entrypoint\":%s", jstr(ENVIRON["A_CC_ENTRY"])
           printf ",\"mode\":%s", jstr(ENVIRON["A_MODE"])
           printf ",\"scene\":%s", jstr(ENVIRON["A_SCENE"])
+          printf ",\"label\":%s", jstr(ENVIRON["A_LABEL"])
           printf ",\"requested_model\":%s", jstr(ENVIRON["A_REQ_MODEL"])
           printf ",\"effective_model\":%s", jstr(ENVIRON["A_EFF_MODEL"])
           printf ",\"requested_effort\":%s", jstr(ENVIRON["A_REQ_EFFORT"])
@@ -841,6 +1002,7 @@ emit_report() {
   echo "status: $status_label (exit $exit_code)"
   echo "mode: $MODE"
   [[ -n "$SCENE" ]] && echo "scene: $SCENE"
+  [[ -n "$LABEL" ]] && echo "label: $LABEL"
   [[ -n "$RUN_ID" ]] && echo "run_id: $RUN_ID"
   [[ -n "$EFFECTIVE_MODEL" ]] && echo "model: $EFFECTIVE_MODEL"
   [[ -n "$EFFECTIVE_EFFORT" ]] && echo "effort: $EFFECTIVE_EFFORT"
@@ -1018,6 +1180,7 @@ Options:
   --mode <exec|resume|review>   Execution mode (default: exec)
   --scene <name>                Optional workflow scene for config.toml lookup and default effort:
                                 plan | backend | review.l1 | review.l2 | review.l3 | imagegen
+  --label <text>                Optional short task label for audit records and monitor panels
   --cwd <dir>                   Working directory (default: current directory;
                                 in resume mode, omit to keep the session's original cwd)
   --model <name>                Optional model override (overrides ~/.codex-worker/config.toml,
@@ -1173,6 +1336,14 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --mode) MODE="${2:?missing value for --mode}"; shift 2 ;;
     --scene) SCENE="${2:?missing value for --scene}"; shift 2 ;;
+    --label)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "error: missing value for --label" >&2
+        exit 2
+      fi
+      LABEL="$2"
+      shift 2
+      ;;
     --cwd) CWD="${2:?missing value for --cwd}"; CWD_SET=1; shift 2 ;;
     --model) MODEL="${2:?missing value for --model}"; MODEL_CLI_SET=1; shift 2 ;;
     --effort) EFFORT="${2:?missing value for --effort}"; EFFORT_CLI_SET=1; shift 2 ;;
@@ -1221,6 +1392,10 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+if [[ -n "$LABEL" ]]; then
+  LABEL="$(sanitize_single_line "$LABEL" 120)"
+fi
 
 if ! command -v codex >/dev/null 2>&1; then
   echo "error: codex CLI not found in PATH" >&2

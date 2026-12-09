@@ -515,6 +515,13 @@ export class AuditStore {
   private readonly auditReal: string;
   private readonly auditPrefixExact: string;
   private readonly sessionFileCache = new Map<string, string>();
+  private ledgerCache: {
+    size: bigint;
+    mtimeNs: bigint;
+    ctimeNs: bigint;
+    ino: bigint;
+    records: AuditRecord[];
+  } | null = null;
 
   constructor(options: AuditStoreOptions = {}) {
     const rawAudit =
@@ -615,7 +622,26 @@ export class AuditStore {
   }
 
   readLedgerRecords(): AuditRecord[] {
-    if (!isFile(this.auditFile)) return [];
+    let st: fs.BigIntStats;
+    try {
+      st = fs.statSync(this.auditFile, { bigint: true });
+    } catch {
+      this.ledgerCache = null;
+      return [];
+    }
+    if (!st.isFile()) {
+      this.ledgerCache = null;
+      return [];
+    }
+    if (
+      this.ledgerCache &&
+      this.ledgerCache.size === st.size &&
+      this.ledgerCache.mtimeNs === st.mtimeNs &&
+      this.ledgerCache.ctimeNs === st.ctimeNs &&
+      this.ledgerCache.ino === st.ino
+    ) {
+      return this.ledgerCache.records.slice();
+    }
     let rawText = readBytes(this.auditFile, 0, false).buf.toString('utf8');
     if (rawText.charCodeAt(0) === 0xfeff) rawText = rawText.slice(1);
     const records: AuditRecord[] = [];
@@ -631,26 +657,22 @@ export class AuditStore {
         // Skip malformed lines fail-open.
       }
     }
-    return records;
+    this.ledgerCache = {
+      size: st.size,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+      ino: st.ino,
+      records,
+    };
+    return records.slice();
   }
 
   private findRecord(runId: string): AuditRecord | null {
-    if (!isFile(this.auditFile)) return null;
-    let found: AuditRecord | null = null;
-    let rawText = readBytes(this.auditFile, 0, false).buf.toString('utf8');
-    if (rawText.charCodeAt(0) === 0xfeff) rawText = rawText.slice(1);
-    for (const line of rawText.split('\n')) {
-      if (!line.includes(runId)) continue;
-      try {
-        const rec = JSON.parse(line);
-        if (rec && typeof rec === 'object' && !Array.isArray(rec) && rec.run_id === runId) {
-          found = rec as AuditRecord;
-        }
-      } catch {
-        // Ignore parse errors.
-      }
+    const records = this.readLedgerRecords();
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      if (records[i].run_id === runId) return records[i];
     }
-    return found;
+    return null;
   }
 
   private loadActiveFile(filePath: string, expectedId?: string): AuditRecord | null {

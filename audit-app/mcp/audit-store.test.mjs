@@ -51,7 +51,10 @@ function makeFixture() {
       started_at: '2026-12-09T10:00:00Z',
       duration_ms: 4200,
       scene: 'review.l2',
+      label: 'Review: auth middleware',
       caller: 'antigravity',
+      antigravity_conversation_id: '94e300d5-432f-4f68-b566-2fcda1821c2d',
+      antigravity_conversation_title: 'Auth Middleware Hardening',
       session_id: sessionId,
       repo_root: '/repo/demo',
       effective_model: 'gpt-6.2-sol',
@@ -81,6 +84,9 @@ function makeFixture() {
       run_id: '20261209T101000Z_live01',
       started_at: '2026-12-09T10:10:00Z',
       scene: 'backend',
+      label: 'Backend: billing service',
+      antigravity_conversation_id: '69b6fbc9-1b95-400e-a5d6-1543f5abb978',
+      antigravity_conversation_title: 'Subscription Billing Rollout',
       wrapper_pid: process.pid,
       log_file: logFile,
     }),
@@ -140,12 +146,43 @@ test('bundled MCP server exposes ui resource, entrypoints, visibility, and read-
     assert.equal(openRes.structuredContent.summary.total_records, 2);
     assert.equal(openRes.structuredContent.summary.active_count, 1);
 
-    // 4. Verify overview returns ledger + live active run.
+    // 4. Verify overview returns ledger + live active run (including label and Antigravity title).
     const overviewRes = await client.callTool({ name: 'audit_get_overview', arguments: {} });
     assert.notEqual(overviewRes.isError, true);
     assert.equal(overviewRes.structuredContent.records.length, 2);
+    assert.equal(overviewRes.structuredContent.records[0].label, 'Review: auth middleware');
+    assert.equal(
+      overviewRes.structuredContent.records[0].antigravity_conversation_title,
+      'Auth Middleware Hardening',
+    );
     assert.equal(overviewRes.structuredContent.active_runs.length, 1);
     assert.equal(overviewRes.structuredContent.active_runs[0].run_id, '20261209T101000Z_live01');
+    assert.equal(overviewRes.structuredContent.active_runs[0].label, 'Backend: billing service');
+    assert.equal(
+      overviewRes.structuredContent.active_runs[0].antigravity_conversation_title,
+      'Subscription Billing Rollout',
+    );
+
+    // 4b. Verify ledger stat cache invalidates immediately when audit.jsonl grows.
+    fs.appendFileSync(
+      path.join(fx.auditDir, 'audit.jsonl'),
+      `${JSON.stringify({
+        run_id: '20261209T101200Z_appended',
+        status: 'ok',
+        started_at: '2026-12-09T10:12:00Z',
+        label: 'Plan: cache invalidation',
+        antigravity_conversation_title: 'Cache Check Thread',
+      })}\n`,
+      'utf8',
+    );
+    const overviewRes2 = await client.callTool({ name: 'audit_get_overview', arguments: {} });
+    assert.equal(overviewRes2.structuredContent.records.length, 3);
+    assert.equal(overviewRes2.structuredContent.records[2].run_id, '20261209T101200Z_appended');
+    assert.equal(overviewRes2.structuredContent.records[2].label, 'Plan: cache invalidation');
+    assert.equal(
+      overviewRes2.structuredContent.records[2].antigravity_conversation_title,
+      'Cache Check Thread',
+    );
 
     // 5. Verify run detail + path-escape refusal + invalid run_id rejection.
     const runRes = await client.callTool({

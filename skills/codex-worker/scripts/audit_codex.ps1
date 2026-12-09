@@ -71,8 +71,8 @@ Filters (combine with --recent or --stats):
   --days <N>                Filter to the last N days (with --recent/--stats),
                             or snapshot retention window in days (with --prune)
   --limit <N>               Override max rows displayed in --recent
-  --grep <text>             Case-insensitive substring match in prompt_preview,
-                            prompt.txt, and output.md
+  --grep <text>             Case-insensitive substring match in label, conversation title,
+                            prompt_preview, prompt.txt, and output.md
   --json                    Output raw JSONL (with --recent) or JSON summary (with --stats/--show)
 
 General:
@@ -1898,12 +1898,14 @@ if ($script:Action -eq 'show') {
   $dm = Get-PropString $r 'duration_ms'
   $cl = Get-PropString $r 'caller'
   $cv = Get-PropString $r 'antigravity_conversation_id'
+  $cvt = Get-PropString $r 'antigravity_conversation_title'
   $tj = Get-PropString $r 'antigravity_trajectory_id'
   $pj = Get-PropString $r 'antigravity_project_id'
   $ccs = Get-PropString $r 'claude_session_id'
   $cce = Get-PropString $r 'claude_entrypoint'
   $md = Get-PropString $r 'mode'
   $sc = Get-PropString $r 'scene'
+  $lbl = Get-PropString $r 'label'
   $em = Get-PropString $r 'effective_model'
   $rm = Get-PropString $r 'requested_model'
   $ee = Get-PropString $r 'effective_effort'
@@ -1929,6 +1931,7 @@ if ($script:Action -eq 'show') {
   [Console]::Out.WriteLine("time           : $sa -> $fa ($(if ($dm) { $dm } else { '0' })ms)")
   [Console]::Out.WriteLine("caller         : $cl")
   if ($cv) { [Console]::Out.WriteLine("antigravity    : conversation://$cv") }
+  if ($cvt) { [Console]::Out.WriteLine("agy_title      : $cvt") }
   if ($tj) { [Console]::Out.WriteLine("trajectory_id  : $tj") }
   if ($pj) { [Console]::Out.WriteLine("project_id     : $pj") }
   if ($ccs) {
@@ -1938,6 +1941,7 @@ if ($script:Action -eq 'show') {
     if ($cce) { [Console]::Out.WriteLine("cc_entrypoint  : $cce") }
   }
   [Console]::Out.WriteLine("mode / scene   : $md / $(if ($sc) { $sc } else { '-' })")
+  if ($lbl) { [Console]::Out.WriteLine("label          : $lbl") }
   [Console]::Out.WriteLine("model / effort : $(if ($em) { $em } else { '-' }) (req: $(if ($rm) { $rm } else { '-' })) / $(if ($ee) { $ee } else { '-' }) (req: $(if ($re) { $re } else { '-' }))")
   [Console]::Out.WriteLine("sandbox        : $(if ($sb) { $sb } else { '-' }) (worktree: $(if ($wt) { $wt.ToLowerInvariant() } else { 'false' }))")
   if ($rf) { [Console]::Out.WriteLine("review_flag    : $rf") }
@@ -2060,10 +2064,14 @@ foreach ($ln in $rawLines) {
   }
 
   if ($script:GrepFilter) {
+    $lblTxt = Get-PropString $r 'label'
+    $cvtTxt = Get-PropString $r 'antigravity_conversation_title'
     $prevTxt = Get-PropString $r 'prompt_preview'
     $pFile = Get-PropString $r 'prompt_file'
     $oFile = Get-PropString $r 'out_file'
-    $hit = ($prevTxt.IndexOf($script:GrepFilter, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+    $hit = ($lblTxt.IndexOf($script:GrepFilter, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+           ($cvtTxt.IndexOf($script:GrepFilter, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+           ($prevTxt.IndexOf($script:GrepFilter, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
            (Test-FileContainsCI $pFile $script:GrepFilter) -or
            (Test-FileContainsCI $oFile $script:GrepFilter)
     if (-not $hit) { continue }
