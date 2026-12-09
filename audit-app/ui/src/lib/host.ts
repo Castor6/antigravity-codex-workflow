@@ -10,7 +10,16 @@ import {
 import { z } from 'zod/v4';
 import type { InitialAuditFilter, OpenAuditViewerPayload } from '../../../shared/types';
 
-export type RuntimeMode = 'connecting' | 'mcp-app' | 'http' | 'file';
+/**
+ * `file-unsupported`: opened directly from disk (`file://`); the UI only explains how to open it.
+ */
+export type RuntimeMode = 'connecting' | 'mcp-app' | 'http' | 'file-unsupported';
+
+/**
+ * Antigravity surface: `aux_pane` (beside a conversation, conversation actions available),
+ * `global` (full page from Plugins, no conversation), or `standalone` (browser via `--serve`).
+ */
+export type HostSurface = 'aux_pane' | 'global' | 'standalone';
 
 export interface HostCapabilitiesSummary {
   serverTools: boolean;
@@ -21,16 +30,23 @@ export interface HostCapabilitiesSummary {
 
 export interface AuditHostState {
   mode: RuntimeMode;
+  surface: HostSurface;
   app: App | null;
   theme: 'light' | 'dark';
+  /** True when the theme follows the host (Antigravity) rather than a manual toggle. */
+  hostThemed: boolean;
+  locale: string | undefined;
   hostContext: McpUiHostContext | undefined;
   capabilities: HostCapabilitiesSummary;
   initialFilter: InitialAuditFilter;
+  /** Increments whenever a new initial filter arrives (e.g. the agent re-invokes open_audit_viewer). */
+  initialFilterVersion: number;
   hostError: string | null;
   setManualTheme: (theme: 'light' | 'dark') => void;
   attachRunContext: (label: string, text: string) => Promise<void>;
   sendFollowupMessage: (text: string, targetNew?: boolean) => Promise<void>;
   openWorkspaceFile: (absPath: string) => Promise<boolean>;
+  openExternalLink: (url: string) => Promise<void>;
 }
 
 const DEFAULT_CAPABILITIES: HostCapabilitiesSummary = {
@@ -75,32 +91,66 @@ function extractFilterFromArgs(args: Record<string, unknown> | undefined): Initi
   if (typeof args.run_id === 'string' && args.run_id) filter.run_id = args.run_id;
   if (typeof args.repo === 'string' && args.repo) filter.repo = args.repo;
   if (typeof args.days === 'number' && Number.isFinite(args.days) && args.days > 0) filter.days = args.days;
+  if (args.caller === 'antigravity' || args.caller === 'claude-code' || args.caller === 'other' || args.caller === 'all') {
+    filter.caller = args.caller;
+  }
+  if (typeof args.conversation_id === 'string' && args.conversation_id) filter.conversation_id = args.conversation_id;
   return filter;
+}
+
+function readStoredTheme(): 'light' | 'dark' | null {
+  try {
+    const v = window.localStorage.getItem('cw-audit.theme');
+    return v === 'light' || v === 'dark' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeTheme(theme: 'light' | 'dark') {
+  try {
+    window.localStorage.setItem('cw-audit.theme', theme);
+  } catch {
+    // Storage is unavailable inside Antigravity's opaque-origin iframes; in-memory state is enough.
+  }
 }
 
 const ToggleAuxPaneResultSchema = z.object({ isError: z.boolean().optional() }).passthrough();
 
 /**
  * Connects to the Antigravity MCP Apps host when embedded in an iframe,
- * or immediately falls back to standalone HTTP (`--serve`) / offline `file://` mode.
+ * or immediately falls back to standalone HTTP (`--serve`) mode.
  */
 export function useAuditHost(): AuditHostState {
   const isEmbedded = typeof window !== 'undefined' && window.parent !== window;
   const fallbackMode: RuntimeMode =
-    typeof window !== 'undefined' && window.location.protocol === 'file:' ? 'file' : 'http';
+    typeof window !== 'undefined' && window.location.protocol === 'file:' ? 'file-unsupported' : 'http';
 
   const [mode, setMode] = useState<RuntimeMode>(isEmbedded ? 'connecting' : fallbackMode);
   const [app, setApp] = useState<App | null>(null);
-  const [theme, setTheme] = useState<'light' | 'dark'>(detectInitialTheme);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => (isEmbedded ? null : readStoredTheme()) ?? detectInitialTheme());
+  const [hostThemed, setHostThemed] = useState(false);
   const [hostContext, setHostContext] = useState<McpUiHostContext | undefined>(undefined);
   const [capabilities, setCapabilities] = useState<HostCapabilitiesSummary>(DEFAULT_CAPABILITIES);
   const [initialFilter, setInitialFilter] = useState<InitialAuditFilter>({});
+  const [initialFilterVersion, setInitialFilterVersion] = useState(0);
   const [hostError, setHostError] = useState<string | null>(null);
   const appRef = useRef<App | null>(null);
 
   useEffect(() => {
     applyThemeAttr(theme);
   }, [theme]);
+
+  // Standalone without a saved choice: follow the OS theme live.
+  useEffect(() => {
+    if (isEmbedded || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => {
+      if (!readStoredTheme()) setTheme(mq.matches ? 'dark' : 'light');
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [isEmbedded]);
 
   useEffect(() => {
     if (!isEmbedded) return;
@@ -117,6 +167,7 @@ export function useAuditHost(): AuditHostState {
       setHostContext((prev) => ({ ...prev, ...ctx }));
       if (ctx.theme === 'light' || ctx.theme === 'dark') {
         setTheme(ctx.theme);
+        setHostThemed(true);
         applyThemeAttr(ctx.theme);
       }
       if (ctx.styles?.variables) {
@@ -130,13 +181,17 @@ export function useAuditHost(): AuditHostState {
     // Register handlers BEFORE connect() so no initial tool input/result notification is missed.
     instance.ontoolinput = ({ arguments: args }) => {
       const next = extractFilterFromArgs(args);
-      if (Object.keys(next).length > 0) setInitialFilter(next);
+      if (Object.keys(next).length > 0) {
+        setInitialFilter(next);
+        setInitialFilterVersion((v) => v + 1);
+      }
     };
 
     instance.ontoolresult = (result) => {
       const sc = result?.structuredContent as Partial<OpenAuditViewerPayload> | undefined;
-      if (sc?.initial_filter) {
+      if (sc?.initial_filter && Object.keys(sc.initial_filter).length > 0) {
         setInitialFilter(sc.initial_filter);
+        setInitialFilterVersion((v) => v + 1);
       }
     };
 
@@ -172,6 +227,21 @@ export function useAuditHost(): AuditHostState {
   const setManualTheme = useCallback((next: 'light' | 'dark') => {
     setTheme(next);
     applyThemeAttr(next);
+    storeTheme(next);
+  }, []);
+
+  const openExternalLink = useCallback(async (url: string) => {
+    if (!/^https?:\/\//i.test(url)) return;
+    const inst = appRef.current;
+    if (inst && inst.getHostCapabilities()?.openLinks) {
+      try {
+        await inst.openLink({ url });
+        return;
+      } catch {
+        // Fall through to window.open.
+      }
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
   }, []);
 
   const attachRunContext = useCallback(async (label: string, text: string) => {
@@ -221,17 +291,25 @@ export function useAuditHost(): AuditHostState {
     }
   }, []);
 
+  const surface: HostSurface =
+    mode !== 'mcp-app' ? 'standalone' : capabilities.message || capabilities.updateModelContext ? 'aux_pane' : 'global';
+
   return {
     mode,
+    surface,
     app,
     theme,
+    hostThemed,
+    locale: typeof hostContext?.locale === 'string' ? hostContext.locale : undefined,
     hostContext,
     capabilities,
     initialFilter,
+    initialFilterVersion,
     hostError,
     setManualTheme,
     attachRunContext,
     sendFollowupMessage,
     openWorkspaceFile,
+    openExternalLink,
   };
 }
