@@ -246,9 +246,10 @@ export const SessionsView = memo(function SessionsView({
     });
   }, [focusKey, groupsReady]);
 
-  const isExpanded = (g: ConversationGroup, index: number) => {
+  // Cards start collapsed unless something in them is running or selected.
+  const isExpanded = (g: ConversationGroup) => {
     if (g.key in overrides) return overrides[g.key];
-    return index === 0 || g.running || g.key === selectedGroupKey;
+    return g.running || g.key === selectedGroupKey;
   };
 
   const header = (
@@ -291,12 +292,12 @@ export const SessionsView = memo(function SessionsView({
   } else {
     body = (
       <>
-        {visible.map((g, i) => (
+        {visible.map((g) => (
           <div key={g.key} id={`group-${g.key}`}>
             <ConversationCard
               group={g}
-              expanded={isExpanded(g, i)}
-              onToggle={() => setOverrides((prev) => ({ ...prev, [g.key]: !isExpanded(g, i) }))}
+              expanded={isExpanded(g)}
+              onToggle={() => setOverrides((prev) => ({ ...prev, [g.key]: !isExpanded(g) }))}
               selectedRunId={selectedRunId}
               onSelect={onSelect}
               showProject={filters.project === null}

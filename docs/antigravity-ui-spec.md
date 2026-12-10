@@ -162,7 +162,7 @@ Notes on titles, labels, and incremental polling:
 - A card with one thread lists its runs directly, and a thread with one run is shown as a run row.
 - `other` runs are not grouped by conversation: each Codex thread becomes its own card.
 - A Claude Code run that also carries an `antigravity_conversation_id` (CC launched from inside Antigravity) gets a "via Antigravity" badge.
-- Running cards sort first, then by latest activity. The most recent card and every card with a running task start expanded. Cards load 30 at a time.
+- Running cards sort first, then by latest activity. Cards start collapsed; only a card with a running task, or the card holding the selected or deep-linked run, starts expanded. Cards load 30 at a time.
 
 **Icons and status.** The leading icon says what a row is, and status only appears when it needs attention.
 - A host conversation card shows the host's icon. A standalone thread card shows the Codex icon.
