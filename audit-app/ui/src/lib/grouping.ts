@@ -79,6 +79,8 @@ export interface GroupingResult {
   visibleRuns: Run[];
   /** Runs per host, ignoring the host and project filters (the switcher always shows totals). */
   hostCounts: Record<HostFilter, number>;
+  /** Running runs per host, counted like `hostCounts`; marks the host in the switcher. */
+  hostRunning: Record<HostFilter, number>;
   projects: ProjectSummary[];
 }
 
@@ -259,11 +261,13 @@ export function applyFilters(runs: Run[], filters: Filters, now: number): Groupi
   const inProject = (run: Run) => filters.project === null || run.projectKey === filters.project;
 
   const hostCounts: Record<HostFilter, number> = { antigravity: 0, 'claude-code': 0, other: 0 };
+  const hostRunning: Record<HostFilter, number> = { antigravity: 0, 'claude-code': 0, other: 0 };
   const projectMap = new Map<string, ProjectSummary>();
   const visibleRuns: Run[] = [];
 
   for (const run of scoped) {
     hostCounts[run.host] += 1;
+    if (run.active) hostRunning[run.host] += 1;
     if (run.host === filters.host) {
       const key = run.projectKey;
       const ts = runLastTs(run, now);
@@ -284,7 +288,7 @@ export function applyFilters(runs: Run[], filters: Filters, now: number): Groupi
     return (b.lastTs ?? 0) - (a.lastTs ?? 0);
   });
 
-  return { groups: groupRuns(visibleRuns, now), visibleRuns, hostCounts, projects };
+  return { groups: groupRuns(visibleRuns, now), visibleRuns, hostCounts, hostRunning, projects };
 }
 
 /** Host of the most recently started run (running runs first); used to pick a starting host. */

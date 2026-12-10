@@ -4,20 +4,42 @@ import { useI18n } from '../../lib/i18n';
 import { formatRelative } from '../../lib/format';
 import { useNow } from '../../lib/polling';
 import { HostIcon } from '../common/icons';
-import { cx, hostLabelKey, RunningIcon, Segmented, Select } from '../common/primitives';
+import { cx, hostLabelKey, RunningDot, RunningIcon, Segmented, Select } from '../common/primitives';
+
+/** Host name for tooltips, plus how many of its runs are running. */
+export function useHostTitle(): (host: HostFilter, running: number) => string {
+  const { t } = useI18n();
+  return (host, running) => (running > 0 ? `${t(hostLabelKey(host))} · ${t('running_now', { n: running })}` : t(hostLabelKey(host)));
+}
+
+/**
+ * Host mark (text for "other") with a pulsing dot while one of its runs is running.
+ * The dot is positioned absolutely, so starting or finishing a run never shifts the layout.
+ */
+export function HostMark({ host, running, text }: { host: HostFilter; running: number; text?: boolean }) {
+  const { t } = useI18n();
+  return (
+    <span className="relative inline-flex items-center">
+      {text && host === 'other' ? t('host_other') : <HostIcon host={host} className="size-3.5" />}
+      {running > 0 && <RunningDot />}
+    </span>
+  );
+}
 
 export function HostSwitcher({
   value,
   counts,
+  running,
   onChange,
   compact,
 }: {
   value: HostFilter;
   counts: Record<HostFilter, number>;
+  running: Record<HostFilter, number>;
   onChange: (v: HostFilter) => void;
   compact?: boolean;
 }) {
-  const { t } = useI18n();
+  const hostTitle = useHostTitle();
   return (
     <Segmented
       value={value}
@@ -26,8 +48,8 @@ export function HostSwitcher({
       options={HOST_ORDER.map((h) => ({
         value: h,
         // Agent hosts are shown by their mark; the catch-all "other" keeps a text label.
-        label: h === 'other' ? t('host_other') : <HostIcon host={h} className="size-3.5" />,
-        title: t(hostLabelKey(h)),
+        label: <HostMark host={h} running={running[h]} text />,
+        title: hostTitle(h, running[h]),
         count: counts[h],
       }))}
     />
@@ -178,41 +200,13 @@ export function useUpdatedTitle(lastUpdated: number | null): string {
 }
 
 /**
- * The one global "something is running" signal (lists only mark the rows themselves),
- * or a reconnecting warning. Renders nothing while idle and connected.
- * `compact` shows only the glyph, for the collapsed sidebar rail.
+ * Amber dot after 3 failed refreshes in a row; nothing otherwise. Running work is shown
+ * on its host, project and rows instead, so the header never changes width.
  */
-export function LiveIndicator({
-  lastUpdated,
-  failures,
-  running,
-  compact,
-}: {
-  lastUpdated: number | null;
-  failures: number;
-  running: number;
-  compact?: boolean;
-}) {
+export function ConnectionIndicator({ lastUpdated, failures }: { lastUpdated: number | null; failures: number }) {
   const { t } = useI18n();
   const updated = useUpdatedTitle(lastUpdated);
-  const reconnecting = failures >= 3;
-  if (reconnecting) {
-    const label = t('reconnecting');
-    return (
-      <span title={compact ? `${label} · ${updated}` : updated} className="inline-flex items-center gap-1.5 text-[11px] text-warn">
-        <span className="size-1.5 rounded-full bg-warn" />
-        {!compact && label}
-      </span>
-    );
-  }
-  if (running > 0) {
-    const label = t('running_now', { n: running });
-    return (
-      <span title={compact ? `${label} · ${updated}` : updated} className="inline-flex items-center gap-1 text-[11px] text-accent">
-        <RunningIcon className="size-3" />
-        {!compact && label}
-      </span>
-    );
-  }
-  return null;
+  if (failures < 3) return null;
+  const label = `${t('reconnecting')} · ${updated}`;
+  return <span role="img" aria-label={label} title={label} className="size-1.5 shrink-0 rounded-full bg-warn" />;
 }

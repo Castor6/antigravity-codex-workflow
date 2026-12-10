@@ -101,6 +101,9 @@ test('runs group into host conversation → Codex thread → run, sorted by acti
   // The list shows one host at a time; the switcher still counts every host.
   const ag = applyFilters(runs, filters({ host: 'antigravity' }), NOW);
   assert.deepEqual(ag.hostCounts, { antigravity: 4, 'claude-code': 1, other: 2 });
+  assert.deepEqual(ag.hostRunning, { antigravity: 1, 'claude-code': 0, other: 0 });
+  // A running run is marked on its host whichever host is shown.
+  assert.deepEqual(applyFilters(runs, filters({ host: 'other' }), NOW).hostRunning, ag.hostRunning);
   assert.deepEqual(
     ag.groups.map((g) => g.title),
     ['beta · ag-2', 'Billing race'],

@@ -2,9 +2,9 @@ import { BarChart3, Languages, MessagesSquare, Moon, PanelLeftClose, PanelLeftOp
 import type { ReactNode } from 'react';
 import { HOST_ORDER, type Filters, type GroupingResult } from '../../lib/grouping';
 import { useI18n } from '../../lib/i18n';
-import { CodexWorkerLogo, HostIcon } from '../common/icons';
-import { cx, hostLabelKey, IconButton } from '../common/primitives';
-import { HostSwitcher, LiveIndicator, ProjectList, ProjectSelect, useUpdatedTitle } from './controls';
+import { CodexWorkerLogo } from '../common/icons';
+import { cx, IconButton } from '../common/primitives';
+import { ConnectionIndicator, HostMark, HostSwitcher, ProjectList, ProjectSelect, useHostTitle, useUpdatedTitle } from './controls';
 
 export type View = 'sessions' | 'stats' | 'config';
 
@@ -15,7 +15,7 @@ export interface ShellProps {
   onFilters: (patch: Partial<Filters>) => void;
   grouping: GroupingResult;
   onOpenSearch: () => void;
-  live: { lastUpdated: number | null; failures: number; running: number };
+  live: { lastUpdated: number | null; failures: number };
   theme: 'light' | 'dark';
   /** Hidden when the host (Antigravity) owns the theme. */
   onToggleTheme: (() => void) | null;
@@ -73,14 +73,20 @@ export function Sidebar(props: ShellProps & { onCollapse: () => void }) {
     <aside className="flex min-w-0 flex-1 flex-col border-r border-line-subtle bg-surface-muted">
       <div className="flex items-center gap-1.5 pt-2.5 pr-1.5 pb-2 pl-3">
         <AppTitle lastUpdated={live.lastUpdated} />
+        <ConnectionIndicator {...live} />
         <div className="flex-1" />
-        <LiveIndicator {...live} />
         <IconButton label={t('sidebar_collapse')} onClick={onCollapse} className="size-6">
           <PanelLeftClose className="size-3.5" />
         </IconButton>
       </div>
       <div className="px-3 pb-2">
-        <HostSwitcher value={filters.host} counts={grouping.hostCounts} onChange={(host) => onFilters({ host })} compact />
+        <HostSwitcher
+          value={filters.host}
+          counts={grouping.hostCounts}
+          running={grouping.hostRunning}
+          onChange={(host) => onFilters({ host })}
+          compact
+        />
       </div>
       <div className="px-3 pb-2">
         <button
@@ -128,6 +134,7 @@ export function SidebarRail(props: ShellProps & { onExpand: () => void }) {
   const { t } = useI18n();
   const { view, onView, filters, onFilters, grouping, onOpenSearch, live, theme, onToggleTheme, configAvailable, onExpand } = props;
   const updated = useUpdatedTitle(live.lastUpdated);
+  const hostTitle = useHostTitle();
   const divider = <div className="my-1 h-px w-6 bg-line-subtle" />;
   return (
     <aside className="flex min-w-0 flex-1 flex-col items-center gap-0.5 border-r border-line-subtle bg-surface-muted py-2.5">
@@ -144,12 +151,12 @@ export function SidebarRail(props: ShellProps & { onExpand: () => void }) {
       {HOST_ORDER.map((h) => (
         <IconButton
           key={h}
-          label={`${t(hostLabelKey(h))} (${grouping.hostCounts[h]})`}
+          label={`${hostTitle(h, grouping.hostRunning[h])} (${grouping.hostCounts[h]})`}
           active={filters.host === h}
           aria-pressed={filters.host === h}
           onClick={() => onFilters({ host: h })}
         >
-          <HostIcon host={h} className="size-3.5" />
+          <HostMark host={h} running={grouping.hostRunning[h]} />
         </IconButton>
       ))}
       {divider}
@@ -165,8 +172,8 @@ export function SidebarRail(props: ShellProps & { onExpand: () => void }) {
         </IconButton>
       )}
       <div className="flex-1" />
-      <span className="mb-1">
-        <LiveIndicator {...live} compact />
+      <span className="mb-1.5 empty:hidden">
+        <ConnectionIndicator {...live} />
       </span>
       <ThemeLangButtons theme={theme} onToggleTheme={onToggleTheme} />
     </aside>
@@ -180,10 +187,10 @@ export function TopBar(props: ShellProps) {
   return (
     <header className="flex shrink-0 flex-col gap-2 border-b border-line-subtle bg-surface px-3 pt-2.5 pb-2">
       <div className="flex items-center gap-1">
-        <span className="mr-1 flex min-w-0 items-center">
+        <span className="mr-1 flex min-w-0 items-center gap-1.5">
           <AppTitle lastUpdated={live.lastUpdated} />
+          <ConnectionIndicator {...live} />
         </span>
-        <LiveIndicator {...live} />
         <div className="flex-1" />
         <IconButton label={t('kbd_search')} onClick={onOpenSearch} active={Boolean(filters.query)}>
           <Search className="size-3.5" />
@@ -203,7 +210,13 @@ export function TopBar(props: ShellProps) {
       </div>
       {view !== 'config' && (
         <div className="flex items-center gap-2">
-          <HostSwitcher value={filters.host} counts={grouping.hostCounts} onChange={(host) => onFilters({ host })} compact />
+          <HostSwitcher
+            value={filters.host}
+            counts={grouping.hostCounts}
+            running={grouping.hostRunning}
+            onChange={(host) => onFilters({ host })}
+            compact
+          />
           <ProjectSelect
             className="w-0 min-w-[96px] flex-1"
             projects={grouping.projects}

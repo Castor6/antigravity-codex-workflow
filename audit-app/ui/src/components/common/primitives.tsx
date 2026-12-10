@@ -31,6 +31,11 @@ export function RunningIcon({ className }: { className?: string }) {
   return <LoaderCircle aria-hidden className={cx('size-3.5 shrink-0 cw-spin text-accent', className)} />;
 }
 
+/** Small pulsing dot pinned to the top-right of its (relative) parent: "something here is running". */
+export function RunningDot({ className }: { className?: string }) {
+  return <span aria-hidden className={cx('absolute -top-0.5 -right-1 size-1.5 rounded-full bg-accent cw-pulse', className)} />;
+}
+
 /**
  * Status glyph for states that need attention. Success (and unknown) render
  * nothing: a finished run is the normal case and should not add noise.

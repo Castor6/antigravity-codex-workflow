@@ -402,7 +402,7 @@ function Dashboard({ host }: { host: AuditHostState }) {
     },
     grouping,
     onOpenSearch: () => setPaletteOpen(true),
-    live: { lastUpdated, failures, running: overview.active_runs.length },
+    live: { lastUpdated, failures },
     theme: host.theme,
     onToggleTheme: host.hostThemed ? null : () => host.setManualTheme(host.theme === 'dark' ? 'light' : 'dark'),
     configAvailable,

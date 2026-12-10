@@ -66,7 +66,7 @@ When redesigning the UI to auto-refresh seamlessly without manual refresh button
    - Antigravity aborts in-flight `tools/call` calls silently when the panel closes or reloads (with no teardown event). Swallow abort/disconnect errors during background polling rather than flashing transient error banners.
    - Merge updated overview/detail snapshots smoothly without setting a full-pane loading skeleton, resetting scroll position, or dropping the active selection/tab.
    - `AuditStore.readLedgerRecords()` caches parsed `audit.jsonl` entries keyed on file `size + mtimeNs + ctimeNs + ino`, so idle polling incurs near-zero CPU overhead.
-5. **Implemented policy** (`audit-app/ui/src/lib/polling.ts`, constants in `POLL`). There is no refresh button and no interval setting. The sidebar header shows a running count, or a reconnecting warning after 3 failures, and nothing while idle; the tooltip on the app title says when data was last updated.
+5. **Implemented policy** (`audit-app/ui/src/lib/polling.ts`, constants in `POLL`). There is no refresh button and no interval setting. The header only shows an amber dot (tooltip: reconnecting) after 3 failed refreshes in a row; the tooltip on the app title says when data was last updated.
 
    | Target | Condition | Cadence |
    | :--- | :--- | :--- |
@@ -169,7 +169,7 @@ Notes on titles, labels, and incremental polling:
 - Codex runs and multi-run thread headers show the Codex icon on a tinted area under the card header.
 - A running row replaces its icon with a spinner (`LoaderCircle`) and shows an elapsed timer. A failed row shows a red ⊗ and an interrupted row an amber ⚠. A successful row shows no status mark.
 - A card or thread header repeats the status (spinner and timer, or the failure icon) only while it is collapsed.
-- Besides the rows, a running task is marked in two places: the global live indicator and a small spinner on its project.
+- Besides the rows, a running task is marked in two places: a pulsing dot on its host in the host switcher (the tooltip gives the count) and a small spinner on its project. Both are drawn without changing any width, so the header never shifts or wraps when runs start or finish, even in the narrow side panel.
 
 **Projects.** `normPath(repo_root || effective_cwd || cwd)`. The project list is a sidebar on wide layouts and a dropdown on narrow ones. Its counts respect the host filter but not the project filter. The sidebar has no "All projects" entry: when no project is selected, every project is shown. Clicking the selected project again, or the "Clear" button next to the heading, removes the project filter. The narrow dropdown keeps an "All projects" option because a select needs an empty choice.
 
