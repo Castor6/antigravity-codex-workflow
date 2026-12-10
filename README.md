@@ -268,7 +268,7 @@ export CODEX_WORKER_EFFORT="high"
 
 Every wrapper invocation (whether `ok`, `failed`, or `interrupted`) appends a lightweight local record under `~/.codex-worker/` (**never touching the target repository**, Unix `0700`/`0600` permissions, fail-open so audit I/O errors never affect the main run):
 
-- **`~/.codex-worker/audit.jsonl`**: One compact JSON line per run — automatically capturing the calling host (`antigravity`, `claude-code`, or `manual`) with its `ANTIGRAVITY_CONVERSATION_ID` or `CLAUDE_CODE_SESSION_ID`, repo/branch, `scene`, requested vs effective `model` & `effort`, duration, Codex `session_id`, token usage, and a prompt preview.
+- **`~/.codex-worker/audit.jsonl`**: One compact JSON line per run — automatically capturing the calling host (`antigravity`, `claude-code`, or `other`) with its `ANTIGRAVITY_CONVERSATION_ID` / `antigravity_conversation_title` or `CLAUDE_CODE_SESSION_ID` / `claude_session_title`, repo/branch, `scene`, `label`, requested vs effective `model` & `effort`, duration, Codex `session_id`, token usage, and a prompt preview.
 - **`~/.codex-worker/runs/YYYY-MM/<run_id>/`**: Stores the exact `prompt.txt` and `output.md` snapshots (plus `raw.log` on errors/interrupts by default), kept indefinitely unless you configure `retention_days` or prune manually.
 
 Query and summarize locally with zero external dependencies (use `audit_codex.ps1` on Windows):

@@ -268,7 +268,7 @@ export CODEX_WORKER_EFFORT="high"
 
 每次通过封装脚本调用 Codex（包含正常完成、报错或被中断）都会静默写入用户目录 `~/.codex-worker/`（**绝不污染业务仓库的 `git status`**，Unix 权限 `0700`/`0600`，写入失败时 fail-open 绝不阻塞主任务）：
 
-- **`~/.codex-worker/audit.jsonl`**：每行一条结构化索引记录，自动捕获调用方（`antigravity`、`claude-code` 或 `manual`）及其 `ANTIGRAVITY_CONVERSATION_ID` / `CLAUDE_CODE_SESSION_ID`、项目与分支、`scene`、请求/实际生效 `model` 与 `effort`、耗时、Codex `session_id`、Token 消耗和 Prompt 摘要。
+- **`~/.codex-worker/audit.jsonl`**：每行一条结构化索引记录，自动捕获调用方（`antigravity`、`claude-code` 或 `other`）及其 `ANTIGRAVITY_CONVERSATION_ID` / `antigravity_conversation_title` 或 `CLAUDE_CODE_SESSION_ID` / `claude_session_title`、项目与分支、`scene`、`label`、请求/实际生效 `model` 与 `effort`、耗时、Codex `session_id`、Token 消耗和 Prompt 摘要。
 - **`~/.codex-worker/runs/YYYY-MM/<run_id>/`**：默认保存完整 `prompt.txt` 和 `output.md`（失败/中断时附带 `raw.log`），默认不自动删除（`retention_days = 0`）。
 
 配套的零依赖查询脚本（Windows 替换为 `audit_codex.ps1`）：

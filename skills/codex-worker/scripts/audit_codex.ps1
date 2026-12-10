@@ -64,7 +64,7 @@ Filters (combine with --recent or --stats):
   --scene <name>            Filter by scene (plan|backend|review.l1|review.l2|review.l3|imagegen)
   --mode <name>             Filter by mode (exec|resume|review)
   --status <name>           Filter by status (ok|failed|interrupted)
-  --caller <name>           Filter by caller (antigravity|claude-code|manual)
+  --caller <name>           Filter by caller (antigravity|claude-code|other)
   --conversation <id>       Filter by host conversation/session ID
                             (Antigravity conversation or Claude Code session)
   --session <uuid>          Filter by Codex session_id or resumed_session_id
@@ -494,8 +494,8 @@ if ($script:ModeFilter -and $script:ModeFilter -notin @('exec', 'resume', 'revie
 if ($script:StatusFilter -and $script:StatusFilter -notin @('ok', 'failed', 'interrupted')) {
   Fail-Arg "error: unsupported --status '$($script:StatusFilter)' (expected ok|failed|interrupted)"
 }
-if ($script:CallerFilter -and $script:CallerFilter -notin @('antigravity', 'claude-code', 'manual')) {
-  Fail-Arg "error: unsupported --caller '$($script:CallerFilter)' (expected antigravity|claude-code|manual)"
+if ($script:CallerFilter -and $script:CallerFilter -notin @('antigravity', 'claude-code', 'other')) {
+  Fail-Arg "error: unsupported --caller '$($script:CallerFilter)' (expected antigravity|claude-code|other)"
 }
 
 $userHome = [Environment]::GetFolderPath('UserProfile')
@@ -1831,7 +1831,7 @@ if (-not (Test-Path -LiteralPath $auditFile -PathType Leaf)) {
       l3_runs              = 0
       antigravity_runs     = 0
       claude_code_runs     = 0
-      manual_runs          = 0
+      other_runs           = 0
       unique_conversations = 0
       total_duration_ms    = 0
       avg_duration_ms      = 0
@@ -1938,7 +1938,6 @@ if ($script:Action -eq 'show') {
     # Claude Code resolves --resume against the project directory it was started in.
     if ($rr) { [Console]::Out.WriteLine("claude-code    : cd `"$rr`" && claude --resume $ccs") }
     else { [Console]::Out.WriteLine("claude-code    : claude --resume $ccs") }
-    if ($cce) { [Console]::Out.WriteLine("cc_entrypoint  : $cce") }
   }
   [Console]::Out.WriteLine("mode / scene   : $md / $(if ($sc) { $sc } else { '-' })")
   if ($lbl) { [Console]::Out.WriteLine("label          : $lbl") }
@@ -1992,7 +1991,7 @@ $resumedRuns = 0
 $l3Runs = 0
 $agyRuns = 0
 $ccRuns = 0
-$manRuns = 0
+$otherRuns = 0
 $uniqSess = @{}
 $uniqConv = @{}
 $totDur = [long]0
@@ -2090,7 +2089,7 @@ foreach ($ln in $rawLines) {
     if ((Get-PropString $r 'mode') -eq 'resume') { $resumedRuns++ }
     if ((Get-PropString $r 'scene') -eq 'review.l3') { $l3Runs++ }
     $cl = Get-PropString $r 'caller'
-    if ($cl -eq 'antigravity') { $agyRuns++ } elseif ($cl -eq 'claude-code') { $ccRuns++ } else { $manRuns++ }
+    if ($cl -eq 'antigravity') { $agyRuns++ } elseif ($cl -eq 'claude-code') { $ccRuns++ } else { $otherRuns++ }
     $cv = Get-HostConversationId $r
     if ($cv) { $uniqConv[$cv] = $true }
 
@@ -2191,7 +2190,7 @@ if ($script:JsonOut) {
     l3_runs              = $l3Runs
     antigravity_runs     = $agyRuns
     claude_code_runs     = $ccRuns
-    manual_runs          = $manRuns
+    other_runs           = $otherRuns
     unique_conversations = $uniqConv.psbase.Count
     total_duration_ms    = $totDur
     avg_duration_ms      = $avgDur
@@ -2226,7 +2225,7 @@ function Write-GroupTable {
   $matched.Count, $okRuns, $failRuns, $intRuns, $succPct.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture)))
 [Console]::Out.WriteLine("Unique sessions : $($uniqSess.psbase.Count) (resumed runs: $resumedRuns)")
 [Console]::Out.WriteLine("Frontier L3 runs: $l3Runs")
-[Console]::Out.WriteLine("Callers         : antigravity=$agyRuns, claude-code=$ccRuns, manual=$manRuns")
+[Console]::Out.WriteLine("Callers         : antigravity=$agyRuns, claude-code=$ccRuns, other=$otherRuns")
 [Console]::Out.WriteLine("Conversations   : $($uniqConv.psbase.Count) unique host conversation(s)")
 [Console]::Out.WriteLine("Total duration  : $(Format-Duration $totDur) (avg: $(Format-Duration $avgDur))")
 [Console]::Out.WriteLine("Tokens (deduped): $(Format-Commas $dedupTok) (raw sum: $(Format-Commas $rawTok))")
@@ -2234,3 +2233,8 @@ function Write-GroupTable {
 Write-GroupTable 'By scene' $byScene
 Write-GroupTable 'By model' $byModel
 Write-GroupTable 'By repo' $byRepo
+  $cct = Get-PropString $r 'claude_session_title'
+  if ($cct) { [Console]::Out.WriteLine("cc_title       : $cct") }
+  if ($ccs -and $cce) { [Console]::Out.WriteLine("cc_entrypoint  : $cce") }
+    $cctTxt = Get-PropString $r 'claude_session_title'
+           ($cctTxt.IndexOf($script:GrepFilter, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or

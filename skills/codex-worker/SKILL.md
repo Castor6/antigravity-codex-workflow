@@ -134,11 +134,11 @@ Everything above applies to any coordinator agent; host-specific mechanics live 
 
 - **Claude Code**
   - Codex calls routinely outlast the Bash tool's 2-minute default timeout (10-minute max). Run `plan`, `backend`, `imagegen`, and `review.l2` / `review.l3` calls with the Bash tool's `run_in_background: true`, keep working meanwhile (e.g., draft your own blind plan), and read the wrapper's stdout when the completion notification arrives instead of polling. A short `review.l1` may run in the foreground with `timeout: 600000`.
-  - The wrapper records `caller: "claude-code"` plus `CLAUDE_CODE_SESSION_ID` as `claude_session_id`. In audit reports, link a run back as `claude --resume <claude_session_id>` (run from the recorded `repo_root`); the transcript is `~/.claude/projects/<project-slug>/<claude_session_id>.jsonl`.
+  - The wrapper records `caller: "claude-code"`, `CLAUDE_CODE_SESSION_ID` as `claude_session_id`, and (fail-open from the tail of `${CLAUDE_CONFIG_DIR:-~/.claude}/projects/*/<claude_session_id>.jsonl`, preferring `custom-title` over `ai-title`) `claude_session_title`. In audit reports, link a run back as `claude --resume <claude_session_id>` (run from the recorded `repo_root`).
   - When installed as a plugin, `<skill_dir>` is the base directory Claude Code reports when it loads this skill; never hard-code a versioned plugin cache path for the user.
 - **Antigravity**
   - The wrapper records `caller: "antigravity"`, `ANTIGRAVITY_CONVERSATION_ID` as `antigravity_conversation_id`, and (fail-open via loopback `ConversationService/GetConversation` when `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are present) `antigravity_conversation_title`. Link runs back with `[<title_or_label>](conversation://<antigravity_conversation_id>)`.
-- **Other agents**: runs are recorded as `caller: "manual"`; the workflow is otherwise identical.
+- **Other agents**: runs are recorded as `caller: "other"`; the workflow is otherwise identical.
 
 ## Audit & Review (`audit_codex.sh` / `audit_codex.ps1`)
 

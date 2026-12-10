@@ -19,7 +19,7 @@ export CODEX_WORKER_CONFIG=""
 export CODEX_WORKER_AUDIT="off"
 export CODEX_WORKER_AUDIT_DIR="$TMP_ROOT/audit-isolated"
 # Isolate caller detection from the host agent running this test (e.g. Claude Code or Antigravity).
-unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_PROJECT_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN 2>/dev/null || true
+unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT CLAUDE_CONFIG_DIR ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_PROJECT_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN 2>/dev/null || true
 
 FAKE_BIN="$TMP_ROOT/bin"
 WORK_REPO="$TMP_ROOT/repo"
@@ -605,6 +605,35 @@ RC_EMPTY_LABEL=$?
 set -e
 assert_eq "$RC_EMPTY_LABEL" "2" "rejects empty --label with exit 2"
 assert_contains "$ERR_EMPTY_LABEL" "missing value for --label" "prints missing value error for --label"
+
+# 10c. Host fallback records caller=other and Claude Code session title is read fail-open from CLAUDE_CONFIG_DIR
+HOST_AUDIT_DIR="$TMP_ROOT/audit-host-meta"
+ARGS_OTHER="$TMP_ROOT/args_other.txt"
+OUT_OTHER="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_OTHER" \
+  CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$HOST_AUDIT_DIR" \
+  bash "$WRAPPER" --scene plan --cwd "$WORK_REPO" --prompt "No host env run"
+)"
+RUN_OTHER="$(grep -m1 '^run_id:' <<<"$OUT_OTHER" | sed 's/^run_id:[[:space:]]*//')"
+LINE_OTHER="$(grep -F "\"run_id\":\"$RUN_OTHER\"" "$HOST_AUDIT_DIR/audit.jsonl")"
+assert_contains "$LINE_OTHER" '"caller":"other"' "run with no host env records caller=other"
+assert_contains "$LINE_OTHER" '"claude_session_title":""' "non-Claude run records empty claude_session_title"
+
+CC_CFG_DIR="$TMP_ROOT/fake-claude"
+CC_UUID_1="11111111-aaaa-bbbb-cccc-111111111111"
+mkdir -p -- "$CC_CFG_DIR/projects/proj-one"
+printf '{"type":"ai-title","aiTitle":"Wrapper AI Title","sessionId":"%s"}\n' "$CC_UUID_1" \
+  >"$CC_CFG_DIR/projects/proj-one/${CC_UUID_1}.jsonl"
+ARGS_CC_TITLE="$TMP_ROOT/args_cc_title.txt"
+OUT_CC_TITLE="$(
+  PATH="$FAKE_BIN:$PATH" MOCK_CODEX_ARGS_FILE="$ARGS_CC_TITLE" \
+  CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$HOST_AUDIT_DIR" \
+  CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_UUID_1" CLAUDE_CONFIG_DIR="$CC_CFG_DIR" \
+  bash "$WRAPPER" --scene review.l1 --cwd "$WORK_REPO" --prompt "Claude title run"
+)"
+RUN_CC_TITLE="$(grep -m1 '^run_id:' <<<"$OUT_CC_TITLE" | sed 's/^run_id:[[:space:]]*//')"
+LINE_CC_TITLE="$(grep -F "\"run_id\":\"$RUN_CC_TITLE\"" "$HOST_AUDIT_DIR/audit.jsonl")"
+assert_contains "$LINE_CC_TITLE" '"claude_session_title":"Wrapper AI Title"' "run_codex.sh records claude_session_title from CLAUDE_CONFIG_DIR"
 
 # 11. Agent Skills spec guard: SKILL.md frontmatter description must be <= 1024 characters
 DESC_LEN="$(awk '

@@ -55,7 +55,7 @@ Filters (combine with --recent or --stats):
   --scene <name>            Filter by scene (plan|backend|review.l1|review.l2|review.l3|imagegen)
   --mode <name>             Filter by mode (exec|resume|review)
   --status <name>           Filter by status (ok|failed|interrupted)
-  --caller <name>           Filter by caller (antigravity|claude-code|manual)
+  --caller <name>           Filter by caller (antigravity|claude-code|other)
   --conversation <id>       Filter by host conversation/session ID
                             (Antigravity conversation or Claude Code session)
   --session <uuid>          Filter by Codex session_id or resumed_session_id
@@ -342,8 +342,8 @@ fi
 
 if [[ -n "$CALLER_FILTER" ]]; then
   case "$CALLER_FILTER" in
-    antigravity|claude-code|manual) ;;
-    *) echo "error: unsupported --caller '$CALLER_FILTER' (expected antigravity|claude-code|manual)" >&2; exit 2 ;;
+    antigravity|claude-code|other) ;;
+    *) echo "error: unsupported --caller '$CALLER_FILTER' (expected antigravity|claude-code|other)" >&2; exit 2 ;;
   esac
 fi
 
@@ -2649,7 +2649,7 @@ if [[ ! -f "$AUDIT_FILE" ]]; then
   elif [[ "$ACTION" == "stats" && "$JSON_OUT" -eq 1 ]]; then
     ESC_AUDIT_DIR="${AUDIT_DIR//\\/\\\\}"
     ESC_AUDIT_DIR="${ESC_AUDIT_DIR//\"/\\\"}"
-    printf '{"audit_dir":"%s","matching_runs":0,"ok_runs":0,"failed_runs":0,"interrupted_runs":0,"unique_sessions":0,"resumed_runs":0,"l3_runs":0,"antigravity_runs":0,"claude_code_runs":0,"manual_runs":0,"unique_conversations":0,"total_duration_ms":0,"avg_duration_ms":0,"deduped_tokens":0,"raw_tokens":0,"by_scene":{},"by_model":{},"by_repo":{}}\n' "$ESC_AUDIT_DIR"
+    printf '{"audit_dir":"%s","matching_runs":0,"ok_runs":0,"failed_runs":0,"interrupted_runs":0,"unique_sessions":0,"resumed_runs":0,"l3_runs":0,"antigravity_runs":0,"claude_code_runs":0,"other_runs":0,"unique_conversations":0,"total_duration_ms":0,"avg_duration_ms":0,"deduped_tokens":0,"raw_tokens":0,"by_scene":{},"by_model":{},"by_repo":{}}\n' "$ESC_AUDIT_DIR"
     exit 0
   elif [[ "$JSON_OUT" -eq 1 ]]; then
     exit 0
@@ -2831,7 +2831,7 @@ if [[ "$ACTION" == "show" ]]; then
   fi
 
   R_RUN_ID="" R_STARTED="" R_FINISHED="" R_DUR="" R_CALLER="" R_CONV="" R_CONV_TITLE="" R_TRAJ="" R_PROJ=""
-  R_CC_SESSION="" R_CC_ENTRY=""
+  R_CC_SESSION="" R_CC_TITLE="" R_CC_ENTRY=""
   R_MODE="" R_SCENE="" R_LABEL="" R_REQ_MODEL="" R_EFF_MODEL="" R_REQ_EFFORT="" R_EFF_EFFORT=""
   R_SANDBOX="" R_WORKTREE="" R_REVFLAG="" R_REPO="" R_CWD="" R_EFF_CWD="" R_BRANCH="" R_HEAD=""
   R_SESSION="" R_RESUMED="" R_STATUS="" R_EXIT="" R_TOKENS="" R_RUN_DIR="" R_PROMPT_FILE="" R_OUT_FILE="" R_LOG_FILE=""
@@ -2898,7 +2898,6 @@ if [[ "$ACTION" == "show" ]]; then
     else
       echo "claude-code    : claude --resume $R_CC_SESSION"
     fi
-    [[ -n "$R_CC_ENTRY" ]] && echo "cc_entrypoint  : $R_CC_ENTRY"
   fi
   echo "mode / scene   : $R_MODE / ${R_SCENE:--}"
   [[ -n "$R_LABEL" ]] && echo "label          : $R_LABEL"
@@ -3199,7 +3198,7 @@ awk '
     total_ledger = 0
     match_count = 0
     ok_runs = 0; fail_runs = 0; int_runs = 0
-    resumed_runs = 0; l3_runs = 0; agy_runs = 0; cc_runs = 0; man_runs = 0
+    resumed_runs = 0; l3_runs = 0; agy_runs = 0; cc_runs = 0; other_runs = 0
     tot_dur = 0; dedup_tok = 0; raw_tok = 0
   }
   {
@@ -3283,7 +3282,7 @@ awk '
       if (r["scene"] == "review.l3") l3_runs++
       if (r["caller"] == "antigravity") agy_runs++
       else if (r["caller"] == "claude-code") cc_runs++
-      else man_runs++
+      else other_runs++
       if (conv_id != "") uniq_conv[conv_id] = 1
 
       tot_dur += (r["duration_ms"] + 0)
@@ -3342,8 +3341,8 @@ awk '
     succ_pct = (match_count > 0 ? (ok_runs * 100.0 / match_count) : 0.0)
 
     if (json_out) {
-      printf "{\"audit_dir\":%s,\"matching_runs\":%d,\"ok_runs\":%d,\"failed_runs\":%d,\"interrupted_runs\":%d,\"unique_sessions\":%d,\"resumed_runs\":%d,\"l3_runs\":%d,\"antigravity_runs\":%d,\"claude_code_runs\":%d,\"manual_runs\":%d,\"unique_conversations\":%d,\"total_duration_ms\":%.0f,\"avg_duration_ms\":%.0f,\"deduped_tokens\":%.0f,\"raw_tokens\":%.0f,\"by_scene\":", \
-        jstr(audit_dir), match_count, ok_runs, fail_runs, int_runs, u_sess, resumed_runs, l3_runs, agy_runs, cc_runs, man_runs, u_conv, tot_dur, avg_dur, dedup_tok, raw_tok
+      printf "{\"audit_dir\":%s,\"matching_runs\":%d,\"ok_runs\":%d,\"failed_runs\":%d,\"interrupted_runs\":%d,\"unique_sessions\":%d,\"resumed_runs\":%d,\"l3_runs\":%d,\"antigravity_runs\":%d,\"claude_code_runs\":%d,\"other_runs\":%d,\"unique_conversations\":%d,\"total_duration_ms\":%.0f,\"avg_duration_ms\":%.0f,\"deduped_tokens\":%.0f,\"raw_tokens\":%.0f,\"by_scene\":", \
+        jstr(audit_dir), match_count, ok_runs, fail_runs, int_runs, u_sess, resumed_runs, l3_runs, agy_runs, cc_runs, other_runs, u_conv, tot_dur, avg_dur, dedup_tok, raw_tok
       emit_group_json(sc_cnt, sc_ok, sc_tok)
       printf ",\"by_model\":"
       emit_group_json(md_cnt, md_ok, md_tok)
@@ -3359,7 +3358,7 @@ awk '
     printf "Matching runs   : %d (ok: %d, failed: %d, interrupted: %d; success rate: %.1f%%)\n", match_count, ok_runs, fail_runs, int_runs, succ_pct
     printf "Unique sessions : %d (resumed runs: %d)\n", u_sess, resumed_runs
     printf "Frontier L3 runs: %d\n", l3_runs
-    printf "Callers         : antigravity=%d, claude-code=%d, manual=%d\n", agy_runs, cc_runs, man_runs
+    printf "Callers         : antigravity=%d, claude-code=%d, other=%d\n", agy_runs, cc_runs, other_runs
     printf "Conversations   : %d unique host conversation(s)\n", u_conv
     printf "Total duration  : %s (avg: %s)\n", fmt_dur(tot_dur), fmt_dur(avg_dur)
     printf "Tokens (deduped): %s (raw sum: %s)\n", fmt_commas(dedup_tok), fmt_commas(raw_tok)
@@ -3369,3 +3368,7 @@ awk '
     print_group_table("By repo", rp_cnt, rp_ok, rp_tok)
   }
 ' "$AUDIT_FILE"
+          claude_session_title) R_CC_TITLE="$v" ;;
+  [[ -n "$R_CC_TITLE" ]] && echo "cc_title       : $R_CC_TITLE"
+  [[ -n "$R_CC_SESSION" && -n "$R_CC_ENTRY" ]] && echo "cc_entrypoint  : $R_CC_ENTRY"
+          index(tolower(r["claude_session_title"]), f_grep) == 0 &&

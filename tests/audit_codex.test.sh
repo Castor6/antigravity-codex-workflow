@@ -24,7 +24,7 @@ AUDIT_DIR="$TMP_ROOT/audit-home"
 mkdir -p -- "$RUN_TMP" "$FAKE_BIN" "$REPO_A/subdir" "$REPO_B"
 
 # Isolate caller detection from the host agent running this test (e.g. Claude Code or Antigravity).
-unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_PROJECT_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN 2>/dev/null || true
+unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT CLAUDE_CONFIG_DIR ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_PROJECT_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN 2>/dev/null || true
 
 # Isolate git commands from any caller GIT_DIR/GIT_WORK_TREE/signing/hook environment.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT 2>/dev/null || true
@@ -254,7 +254,7 @@ OUT_2="$(
 RUN_ID_2="$(grep -m1 '^run_id:' <<<"$OUT_2" | sed 's/^run_id:[[:space:]]*//')"
 assert_contains "$OUT_2" "status: ok (exit 0)" "resumed run 2 succeeds"
 
-# 3. Manual caller run in REPO_B with Frontier L3 scene
+# 3. Other caller run in REPO_B with Frontier L3 scene
 SESS_2="22222222-2222-3333-4444-555555555555"
 OUT_3="$(
   PATH="$FAKE_BIN:$PATH" \
@@ -275,7 +275,7 @@ OUT_3="$(
     --prompt "Final release gate audit"
 )"
 RUN_ID_3="$(grep -m1 '^run_id:' <<<"$OUT_3" | sed 's/^run_id:[[:space:]]*//')"
-assert_contains "$OUT_3" "status: ok (exit 0)" "manual L3 run 3 succeeds"
+assert_contains "$OUT_3" "status: ok (exit 0)" "other caller L3 run 3 succeeds"
 
 # 4. Failed run keeps raw.log under raw_log=on-error
 SESS_3="33333333-2222-3333-4444-555555555555"
@@ -365,9 +365,16 @@ assert_contains "$CONV_OUT" "Showing 2 of 2 matching run(s)" "--conversation mat
 SESS_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --session "$SESS_1" --recent 20)"
 assert_contains "$SESS_OUT" "Showing 2 of 2 matching run(s)" "--session matches exec + resume runs"
 
-MAN_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --caller manual --recent 20)"
-assert_contains "$MAN_OUT" "$RUN_ID_3" "--caller manual finds manual run"
-assert_contains "$MAN_OUT" "Showing 1 of 1 matching run(s)" "--caller manual excludes antigravity runs"
+OTHER_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --caller other --recent 20)"
+assert_contains "$OTHER_OUT" "$RUN_ID_3" "--caller other finds other run"
+assert_contains "$OTHER_OUT" "Showing 1 of 1 matching run(s)" "--caller other excludes antigravity runs"
+
+set +e
+ERR_CALLER_MANUAL="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --caller manual --recent 5 2>&1)"
+RC_CALLER_MANUAL=$?
+set -e
+assert_eq "$RC_CALLER_MANUAL" "2" "--caller manual is rejected with exit 2"
+assert_contains "$ERR_CALLER_MANUAL" "expected antigravity|claude-code|other" "--caller manual error lists other"
 
 INT_FILTER_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --status interrupted --recent 20)"
 assert_contains "$INT_FILTER_OUT" "$RUN_ID_5" "--status interrupted matches interrupted run"
@@ -385,7 +392,7 @@ STATS_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --stats)"
 assert_contains "$STATS_OUT" "Matching runs   : 5 (ok: 3, failed: 1, interrupted: 1; success rate: 60.0%)" "--stats counts statuses accurately"
 assert_contains "$STATS_OUT" "Unique sessions : 4 (resumed runs: 1)" "--stats counts unique sessions and resumes"
 assert_contains "$STATS_OUT" "Frontier L3 runs: 1" "--stats highlights Frontier L3 count"
-assert_contains "$STATS_OUT" "Callers         : antigravity=4, claude-code=0, manual=1" "--stats counts callers accurately"
+assert_contains "$STATS_OUT" "Callers         : antigravity=4, claude-code=0, other=1" "--stats counts callers accurately"
 assert_contains "$STATS_OUT" "Conversations   : 3 unique host conversation(s)" "--stats counts unique Antigravity conversations"
 assert_contains "$STATS_OUT" "Tokens (deduped): 49,000 (raw sum: 69,000)" "--stats deduplicates resumed session tokens"
 
@@ -464,16 +471,16 @@ CC_OUT_3="$(
   PATH="$FAKE_BIN:$PATH" \
   CODEX_WORKER_AUDIT_DIR="$CC_AUDIT" \
   MOCK_CODEX_SESSION="99999999-2222-3333-4444-555555555555" \
-  bash "$WRAPPER" --mode exec --scene review.l1 --sandbox read-only --cwd "$REPO_A" --prompt "Manual pass"
+  bash "$WRAPPER" --mode exec --scene review.l1 --sandbox read-only --cwd "$REPO_A" --prompt "Other pass"
 )"
 CC_RUN_3="$(grep -m1 '^run_id:' <<<"$CC_OUT_3" | sed 's/^run_id:[[:space:]]*//')"
 CC_LINE_3="$(grep -F "\"run_id\":\"$CC_RUN_3\"" "$CC_AUDIT/audit.jsonl")"
-assert_contains "$CC_LINE_3" '"caller":"manual"' "no host env records caller=manual"
-assert_contains "$CC_LINE_3" '"claude_session_id":""' "manual run records empty claude_session_id"
+assert_contains "$CC_LINE_3" '"caller":"other"' "no host env records caller=other"
+assert_contains "$CC_LINE_3" '"claude_session_id":""' "other run records empty claude_session_id"
 
 CC_CALLER_OUT="$(bash "$AUDITOR" --dir "$CC_AUDIT" --caller claude-code --recent 20)"
 assert_contains "$CC_CALLER_OUT" "Showing 2 of 2 matching run(s)" "--caller claude-code filters Claude Code runs"
-assert_not_contains "$CC_CALLER_OUT" "$CC_RUN_3" "--caller claude-code excludes manual runs"
+assert_not_contains "$CC_CALLER_OUT" "$CC_RUN_3" "--caller claude-code excludes other runs"
 assert_contains "$CC_CALLER_OUT" "eeeeeeee" "--recent CONV column prefers the Claude Code session when nested"
 
 CC_CONV_OUT="$(bash "$AUDITOR" --dir "$CC_AUDIT" --conversation "$CC_SESS_1" --recent 20)"
@@ -481,10 +488,10 @@ assert_contains "$CC_CONV_OUT" "Showing 1 of 1 matching run(s)" "--conversation 
 assert_contains "$CC_CONV_OUT" "$CC_RUN_1" "--conversation returns the matching Claude Code run"
 
 CC_STATS_OUT="$(bash "$AUDITOR" --dir "$CC_AUDIT" --stats)"
-assert_contains "$CC_STATS_OUT" "Callers         : antigravity=0, claude-code=2, manual=1" "--stats counts Claude Code callers"
+assert_contains "$CC_STATS_OUT" "Callers         : antigravity=0, claude-code=2, other=1" "--stats counts Claude Code callers"
 assert_contains "$CC_STATS_OUT" "Conversations   : 2 unique host conversation(s)" "--stats counts Claude Code sessions as host conversations"
 CC_STATS_JSON="$(bash "$AUDITOR" --dir "$CC_AUDIT" --stats --json)"
-assert_contains "$CC_STATS_JSON" '"antigravity_runs":0,"claude_code_runs":2,"manual_runs":1' "--stats --json reports claude_code_runs"
+assert_contains "$CC_STATS_JSON" '"antigravity_runs":0,"claude_code_runs":2,"other_runs":1' "--stats --json reports claude_code_runs and other_runs"
 
 CC_SHOW_OUT="$(bash "$AUDITOR" --dir "$CC_AUDIT" --show "$CC_RUN_1")"
 assert_contains "$CC_SHOW_OUT" "caller         : claude-code" "--show prints claude-code caller"
@@ -497,7 +504,7 @@ ERR_CALLER="$(bash "$AUDITOR" --dir "$CC_AUDIT" --caller bogus --recent 5 2>&1)"
 RC_CALLER=$?
 set -e
 assert_eq "$RC_CALLER" "2" "--caller rejects unknown values"
-assert_contains "$ERR_CALLER" "expected antigravity|claude-code|manual" "--caller error lists claude-code"
+assert_contains "$ERR_CALLER" "expected antigravity|claude-code|other" "--caller error lists antigravity|claude-code|other"
 
 # 9. --prune --dry-run and real --prune (preserves audit.jsonl and recent snapshots)
 OLD_RUN_DIR="$AUDIT_DIR/runs/2020-01/20200101T000000Z_old00001"
@@ -659,7 +666,7 @@ assert_contains "$OUT_OFF_UNACC" "status: ok (exit 0)" "audit=off skips resolvin
 # 11j. Long repo/model names truncate within column width including ellipsis
 LONG_AUDIT="$TMP_ROOT/audit-colwidth"
 mkdir -p -- "$LONG_AUDIT"
-printf '{"schema_version":1,"run_id":"20261202T140000Z_wide0001","started_at":"2026-12-02T14:00:00Z","finished_at":"2026-12-02T14:00:01Z","duration_ms":100,"caller":"manual","antigravity_conversation_id":"","antigravity_trajectory_id":"","antigravity_project_id":"","mode":"exec","scene":"review.l2","requested_model":"","effective_model":"very-long-model-name-v2","requested_effort":"high","effective_effort":"high","sandbox":"read-only","worktree":false,"review_flag":"","repo_root":"/tmp/antigravity-codex-workflow","cwd":"/tmp/antigravity-codex-workflow","effective_cwd":"/tmp/antigravity-codex-workflow","git_branch":"main","git_head":"abc1234","session_id":"66666666-2222-3333-4444-555555555555","resumed_session_id":"","status":"ok","exit_code":0,"tokens_used":100,"prompt_chars":2,"output_chars":2,"prompt_preview":"hi","run_dir":"","prompt_file":"","out_file":"","log_file":""}\n' >"$LONG_AUDIT/audit.jsonl"
+printf '{"schema_version":1,"run_id":"20261202T140000Z_wide0001","started_at":"2026-12-02T14:00:00Z","finished_at":"2026-12-02T14:00:01Z","duration_ms":100,"caller":"other","antigravity_conversation_id":"","antigravity_trajectory_id":"","antigravity_project_id":"","mode":"exec","scene":"review.l2","requested_model":"","effective_model":"very-long-model-name-v2","requested_effort":"high","effective_effort":"high","sandbox":"read-only","worktree":false,"review_flag":"","repo_root":"/tmp/antigravity-codex-workflow","cwd":"/tmp/antigravity-codex-workflow","effective_cwd":"/tmp/antigravity-codex-workflow","git_branch":"main","git_head":"abc1234","session_id":"66666666-2222-3333-4444-555555555555","resumed_session_id":"","status":"ok","exit_code":0,"tokens_used":100,"prompt_chars":2,"output_chars":2,"prompt_preview":"hi","run_dir":"","prompt_file":"","out_file":"","log_file":""}\n' >"$LONG_AUDIT/audit.jsonl"
 WIDE_OUT="$(bash "$AUDITOR" --dir "$LONG_AUDIT" --recent 5)"
 assert_contains "$WIDE_OUT" "antigravity-c... review.l2 very-long-m..." "long repo/model values fit column width including ellipsis"
 
@@ -845,6 +852,7 @@ JS
   SESS_SYM_UUID="99999999-2222-3333-4444-555555555555"
   printf '{"schema_version":1,"run_id":"20261202T150002Z_symtrc01","started_at":"2026-12-02T15:00:02Z","status":"ok","session_id":"%s","prompt_preview":"symtrace","prompt_file":"","out_file":"","log_file":""}\n' "$SESS_SYM_UUID" >>"$AUDIT_DIR/audit.jsonl"
   ln -s "$SECRET_FILE" "$FAKE_CODEX_HOME/sessions/$TODAY_PATH/rollout-2026-12-02T15-00-02-$SESS_SYM_UUID.jsonl"
+  printf '{"schema_version":1,"run_id":"20261202T150001Z_cctitl01","started_at":"2026-12-02T15:00:01Z","status":"ok","caller":"claude-code","claude_session_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","claude_session_title":"Serve Ledger Claude Title","prompt_preview":"cc","prompt_file":"","out_file":"","log_file":""}\n' >>"$AUDIT_DIR/audit.jsonl"
   ROLLOUT_1="$FAKE_CODEX_HOME/sessions/$TODAY_PATH/rollout-2026-12-02T14-00-00-$SESS_1.jsonl"
   cat >"$ROLLOUT_1" <<'RJSONL'
 {"timestamp":"2026-12-02T14:00:00Z","type":"session_meta","payload":{"id":"meta","base_instructions":"BASE_INSTR_SHOULD_STRIP"}}
@@ -1235,6 +1243,7 @@ RJSONL
   LS_PORT="$(pick_free_port)"
   LS_LOG="$TMP_ROOT/mock-ls-calls.log"
   : >"$LS_LOG"
+      assert_contains "$ledger_res" '"claude_session_title":"Serve Ledger Claude Title"' "--serve ($label) /api/ledger passes claude_session_title through"
   if [[ -n "$TEST_NODE" ]]; then
     "$TEST_NODE" -e '
       const fs = require("fs");
@@ -1436,3 +1445,158 @@ echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
   exit 1
 fi
+
+  # 16. Claude Code session title capture (ai-title, custom-title precedence, mid-run append, sanitization, symlink guard, --show, --grep, --recent --json)
+  CC_TITLE_AUDIT="$TMP_ROOT/audit-cc-title"
+  CC_CFG="$TMP_ROOT/claude-cfg"
+  CC_PROJ_A="$CC_CFG/projects/project-alpha"
+  CC_PROJ_B="$CC_CFG/projects/project-beta"
+  mkdir -p -- "$CC_PROJ_A" "$CC_PROJ_B"
+
+  # 16a. Transcript with only ai-title: captured in both active record and final ledger
+  CC_SID_AI="11111111-1111-4111-8111-111111111111"
+  printf '{"type":"user","message":"hello"}\n{"type":"ai-title","aiTitle":"Auto Generated Claude Title","sessionId":"%s"}\n' "$CC_SID_AI" \
+    >"$CC_PROJ_A/${CC_SID_AI}.jsonl"
+  CC_AI_GATE="$TMP_ROOT/cc-ai.gate"
+  CC_AI_OUT_FILE="$TMP_ROOT/cc-ai.out"
+  (
+    PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+    CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+    CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_AI" CLAUDE_CONFIG_DIR="$CC_CFG" \
+    MOCK_CODEX_GATE_FILE="$CC_AI_GATE" \
+    bash "$WRAPPER" --scene plan --cwd "$REPO_A" --prompt "Claude AI title" \
+      >"$CC_AI_OUT_FILE" 2>&1
+  ) &
+  CC_AI_PID=$!
+  CC_ACTIVE_AI=""
+  for _ in $(seq 1 80); do
+    for f in "$CC_TITLE_AUDIT/active"/*.json; do
+      [[ -f "$f" ]] || continue
+      CC_ACTIVE_AI="$(cat "$f" 2>/dev/null || true)"
+      [[ -n "$CC_ACTIVE_AI" ]] && break
+    done
+    [[ -n "$CC_ACTIVE_AI" ]] && break
+    sleep 0.05
+  done
+  : >"$CC_AI_GATE"
+  wait "$CC_AI_PID"
+  CC_AI_OUT="$(cat "$CC_AI_OUT_FILE")"
+  CC_AI_RUN="$(grep -m1 '^run_id:' <<<"$CC_AI_OUT" | sed 's/^run_id:[[:space:]]*//')"
+  assert_contains "$CC_ACTIVE_AI" '"claude_session_title":"Auto Generated Claude Title"' "active record captures Claude ai-title at start"
+  CC_AI_LINE="$(grep -F "\"run_id\":\"$CC_AI_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+  assert_contains "$CC_AI_LINE" '"claude_session_title":"Auto Generated Claude Title"' "ledger record captures Claude ai-title"
+
+  # 16b. custom-title wins over ai-title; mismatched sessionId is ignored; malformed lines are skipped
+  CC_SID_CUST="22222222-2222-4222-8222-222222222222"
+  cat >"$CC_PROJ_A/${CC_SID_CUST}.jsonl" <<EOF
+{not valid json at all
+{"type":"ai-title","aiTitle":"Initial AI Title","sessionId":"$CC_SID_CUST"}
+{"type":"custom-title","customTitle":"Renamed User Title","sessionId":"$CC_SID_CUST"}
+{"type":"custom-title","customTitle":"Other Session Title","sessionId":"99999999-9999-4999-8999-999999999999"}
+{"type":"ai-title","aiTitle":"Later AI Title","sessionId":"$CC_SID_CUST"}
+EOF
+  CC_CUST_OUT="$(
+    PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+    CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+    CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_CUST" CLAUDE_CONFIG_DIR="$CC_CFG" \
+    bash "$WRAPPER" --scene backend --cwd "$REPO_A" --prompt "Claude custom title"
+  )"
+  CC_CUST_RUN="$(grep -m1 '^run_id:' <<<"$CC_CUST_OUT" | sed 's/^run_id:[[:space:]]*//')"
+  CC_CUST_LINE="$(grep -F "\"run_id\":\"$CC_CUST_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+  assert_contains "$CC_CUST_LINE" '"claude_session_title":"Renamed User Title"' "custom-title wins over ai-title and ignores mismatched sessionId"
+
+  # 16c. Title appended between start and finish is captured on ledger write
+  CC_SID_LATE="33333333-3333-4333-8333-333333333333"
+  printf '{"type":"user","message":"first turn"}\n' >"$CC_PROJ_A/${CC_SID_LATE}.jsonl"
+  CC_LATE_GATE="$TMP_ROOT/cc-late.gate"
+  CC_LATE_OUT_FILE="$TMP_ROOT/cc-late.out"
+  (
+    PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+    CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+    CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_LATE" CLAUDE_CONFIG_DIR="$CC_CFG" \
+    MOCK_CODEX_GATE_FILE="$CC_LATE_GATE" \
+    bash "$WRAPPER" --scene review.l1 --cwd "$REPO_A" --prompt "Claude late title" \
+      >"$CC_LATE_OUT_FILE" 2>&1
+  ) &
+  CC_LATE_PID=$!
+  CC_ACTIVE_LATE=""
+  for _ in $(seq 1 80); do
+    for f in "$CC_TITLE_AUDIT/active"/*.json; do
+      [[ -f "$f" ]] || continue
+      CC_ACTIVE_LATE="$(cat "$f" 2>/dev/null || true)"
+      [[ -n "$CC_ACTIVE_LATE" ]] && break
+    done
+    [[ -n "$CC_ACTIVE_LATE" ]] && break
+    sleep 0.05
+  done
+  printf '{"type":"ai-title","aiTitle":"Late Generated Title","sessionId":"%s"}\n' "$CC_SID_LATE" \
+    >>"$CC_PROJ_A/${CC_SID_LATE}.jsonl"
+  : >"$CC_LATE_GATE"
+  wait "$CC_LATE_PID"
+  CC_LATE_OUT="$(cat "$CC_LATE_OUT_FILE")"
+  CC_LATE_RUN="$(grep -m1 '^run_id:' <<<"$CC_LATE_OUT" | sed 's/^run_id:[[:space:]]*//')"
+  assert_contains "$CC_ACTIVE_LATE" '"claude_session_title":""' "active record has empty title before transcript title is written"
+  CC_LATE_LINE="$(grep -F "\"run_id\":\"$CC_LATE_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+  assert_contains "$CC_LATE_LINE" '"claude_session_title":"Late Generated Title"' "final ledger picks up title appended during run"
+
+  # 16d. Non-UUID id, missing file, control chars / >120 chars sanitization, and symlink escape guard
+  CC_SID_BAD="not-a-uuid"
+  printf '{"type":"ai-title","aiTitle":"Should Not Read","sessionId":"not-a-uuid"}\n' >"$CC_PROJ_A/${CC_SID_BAD}.jsonl"
+  CC_BAD_OUT="$(
+    PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+    CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+    CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_BAD" CLAUDE_CONFIG_DIR="$CC_CFG" \
+    bash "$WRAPPER" --scene review.l1 --cwd "$REPO_A" --prompt "Non-UUID session"
+  )"
+  CC_BAD_RUN="$(grep -m1 '^run_id:' <<<"$CC_BAD_OUT" | sed 's/^run_id:[[:space:]]*//')"
+  CC_BAD_LINE="$(grep -F "\"run_id\":\"$CC_BAD_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+  assert_contains "$CC_BAD_LINE" '"claude_session_title":""' "non-UUID CLAUDE_CODE_SESSION_ID skips lookup"
+
+  CC_SID_MISS="44444444-4444-4444-8444-444444444444"
+  CC_MISS_OUT="$(
+    PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+    CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+    CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_MISS" CLAUDE_CONFIG_DIR="$CC_CFG" \
+    bash "$WRAPPER" --scene review.l1 --cwd "$REPO_A" --prompt "Missing transcript"
+  )"
+  CC_MISS_RUN="$(grep -m1 '^run_id:' <<<"$CC_MISS_OUT" | sed 's/^run_id:[[:space:]]*//')"
+  CC_MISS_LINE="$(grep -F "\"run_id\":\"$CC_MISS_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+  assert_contains "$CC_MISS_LINE" '"claude_session_title":""' "missing transcript fails open with empty title"
+
+  CC_SID_LONG="55555555-5555-4555-8555-555555555555"
+  LONG_RAW="Line1\n\tLine2 $(printf 'x%.0s' $(seq 1 140))"
+  printf '{"type":"custom-title","customTitle":"%s","sessionId":"%s"}\n' "$LONG_RAW" "$CC_SID_LONG" \
+    >"$CC_PROJ_A/${CC_SID_LONG}.jsonl"
+  CC_LONG_OUT="$(
+    PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+    CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+    CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_LONG" CLAUDE_CONFIG_DIR="$CC_CFG" \
+    bash "$WRAPPER" --scene review.l1 --cwd "$REPO_A" --prompt "Long control title"
+  )"
+  CC_LONG_RUN="$(grep -m1 '^run_id:' <<<"$CC_LONG_OUT" | sed 's/^run_id:[[:space:]]*//')"
+  CC_LONG_LINE="$(grep -F "\"run_id\":\"$CC_LONG_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+  assert_contains "$CC_LONG_LINE" '"claude_session_title":"Line1 Line2 ' "control chars in claude_session_title are collapsed to single line"
+  assert_contains "$CC_LONG_LINE" '..."' "overlong claude_session_title is truncated to 120 chars with ellipsis"
+
+  CC_SID_SYM="66666666-6666-4666-8666-666666666666"
+  CC_OUTSIDE="$TMP_ROOT/outside-transcript.jsonl"
+  printf '{"type":"ai-title","aiTitle":"Escaped Symlink Title","sessionId":"%s"}\n' "$CC_SID_SYM" >"$CC_OUTSIDE"
+  ln -s "$CC_OUTSIDE" "$CC_PROJ_B/${CC_SID_SYM}.jsonl"
+  if [[ -L "$CC_PROJ_B/${CC_SID_SYM}.jsonl" ]]; then
+    CC_SYM_OUT="$(
+      PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+      CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+      CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_SYM" CLAUDE_CONFIG_DIR="$CC_CFG" \
+      bash "$WRAPPER" --scene review.l1 --cwd "$REPO_A" --prompt "Symlink outside projects"
+    )"
+    CC_SYM_RUN="$(grep -m1 '^run_id:' <<<"$CC_SYM_OUT" | sed 's/^run_id:[[:space:]]*//')"
+    CC_SYM_LINE="$(grep -F "\"run_id\":\"$CC_SYM_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+    assert_contains "$CC_SYM_LINE" '"claude_session_title":""' "symlink pointing outside projects/ is skipped"
+  fi
+
+  # 16e. --show prints cc_title, --grep matches it, --recent --json passes it through
+  SHOW_CC_CUST="$(bash "$AUDITOR" --dir "$CC_TITLE_AUDIT" --show "$CC_CUST_RUN")"
+  assert_contains "$SHOW_CC_CUST" "cc_title       : Renamed User Title" "--show prints cc_title"
+  GREP_CC_TITLE="$(bash "$AUDITOR" --dir "$CC_TITLE_AUDIT" --recent 10 --grep "renamed user title" --json)"
+  assert_contains "$GREP_CC_TITLE" "\"run_id\":\"$CC_CUST_RUN\"" "--grep matches claude_session_title case-insensitively"
+  assert_contains "$GREP_CC_TITLE" '"claude_session_title":"Renamed User Title"' "--recent --json preserves claude_session_title"

@@ -68,6 +68,7 @@ EFFECTIVE_EFFORT=""
 EFFECTIVE_SANDBOX=""
 AGY_CONV_TITLE=""
 AGY_CONV_TITLE_FINAL=0
+CC_SESSION_TITLE=""
 FINALIZED=0
 
 cleanup() {
@@ -147,7 +148,7 @@ detect_caller() {
   elif [[ "${ANTIGRAVITY_AGENT:-}" == "1" || -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]]; then
     printf 'antigravity'
   else
-    printf 'manual'
+    printf 'other'
   fi
 }
 
@@ -295,11 +296,209 @@ except Exception:
   fi
 }
 
+# Look up the Claude Code session title from local project transcripts (fail-open).
+refresh_claude_session_title() {
+  local session_id="${CLAUDE_CODE_SESSION_ID:-}"
+  local uuid_re='^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
+  [[ "$session_id" =~ $uuid_re ]] || return 0
+
+  local cfg_dir="${CLAUDE_CONFIG_DIR:-}"
+  if [[ -z "$cfg_dir" ]]; then
+    [[ -n "${HOME:-}" ]] || return 0
+    cfg_dir="${HOME%/}/.claude"
+  else
+    cfg_dir="$(expand_tilde_path "$cfg_dir")"
+  fi
+  local projects_dir="${cfg_dir%/}/projects"
+  [[ -d "$projects_dir" ]] || return 0
+
+  local raw_title=""
+  if command -v node >/dev/null 2>&1; then
+    raw_title="$(
+      node -e '
+        const fs = require("fs");
+        const path = require("path");
+        const MAX_BYTES = 2 * 1024 * 1024;
+        try {
+          const projectsDir = process.argv[1] || "";
+          const sid = process.argv[2] || "";
+          if (!projectsDir || !sid) process.exit(0);
+          const projectsReal = fs.realpathSync(projectsDir);
+          const isInside = (target) => {
+            const rel = path.relative(projectsReal, target);
+            return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+          };
+          let bestPath = "";
+          let bestMtime = -1;
+          for (const ent of fs.readdirSync(projectsReal, { withFileTypes: true })) {
+            const subdir = path.join(projectsReal, ent.name);
+            let subdirReal;
+            try {
+              subdirReal = fs.realpathSync(subdir);
+              if (!isInside(subdirReal) || !fs.statSync(subdirReal).isDirectory()) continue;
+            } catch {
+              continue;
+            }
+            const cand = path.join(subdirReal, sid + ".jsonl");
+            try {
+              const candReal = fs.realpathSync(cand);
+              if (!isInside(candReal)) continue;
+              const st = fs.statSync(candReal);
+              if (!st.isFile()) continue;
+              if (st.mtimeMs > bestMtime) {
+                bestMtime = st.mtimeMs;
+                bestPath = candReal;
+              }
+            } catch {
+              continue;
+            }
+          }
+          if (!bestPath) process.exit(0);
+          const fd = fs.openSync(bestPath, "r");
+          let text = "";
+          try {
+            const size = fs.fstatSync(fd).size;
+            if (size <= 0) process.exit(0);
+            const start = size > MAX_BYTES ? size - MAX_BYTES : 0;
+            const len = size - start;
+            const buf = Buffer.allocUnsafe(len);
+            let off = 0;
+            while (off < len) {
+              const n = fs.readSync(fd, buf, off, len - off, start + off);
+              if (n <= 0) break;
+              off += n;
+            }
+            text = buf.subarray(0, off).toString("utf8");
+            if (start > 0) {
+              const nl = text.indexOf("\n");
+              if (nl >= 0) text = text.slice(nl + 1);
+            }
+          } finally {
+            fs.closeSync(fd);
+          }
+          const lines = text.split(/\r?\n/);
+          let customTitle = "";
+          let aiTitle = "";
+          for (let i = lines.length - 1; i >= 0; i--) {
+            const ln = lines[i];
+            if (!ln || (!ln.includes("custom-title") && !ln.includes("ai-title"))) continue;
+            let obj;
+            try {
+              obj = JSON.parse(ln);
+            } catch {
+              continue;
+            }
+            if (!obj || typeof obj !== "object") continue;
+            if (Object.prototype.hasOwnProperty.call(obj, "sessionId") && obj.sessionId !== undefined && obj.sessionId !== null && obj.sessionId !== sid) {
+              continue;
+            }
+            if (obj.type === "custom-title" && typeof obj.customTitle === "string") {
+              const v = obj.customTitle.replace(/[\x00-\x1F\x7F]+/g, " ").trim();
+              if (v) {
+                customTitle = obj.customTitle;
+                break;
+              }
+            } else if (!aiTitle && obj.type === "ai-title" && typeof obj.aiTitle === "string") {
+              const v = obj.aiTitle.replace(/[\x00-\x1F\x7F]+/g, " ").trim();
+              if (v) aiTitle = obj.aiTitle;
+            }
+          }
+          const chosen = customTitle || aiTitle;
+          if (chosen) process.stdout.write(chosen);
+        } catch {}
+      ' -- "$projects_dir" "$session_id" 2>/dev/null || true
+    )"
+  elif command -v python3 >/dev/null 2>&1; then
+    raw_title="$(
+      python3 -I -c '
+import json, os, re, sys
+MAX_BYTES = 2 * 1024 * 1024
+try:
+    projects_dir = sys.argv[1] if len(sys.argv) > 1 else ""
+    sid = sys.argv[2] if len(sys.argv) > 2 else ""
+    if not projects_dir or not sid:
+        sys.exit(0)
+    projects_real = os.path.realpath(projects_dir)
+    if not os.path.isdir(projects_real):
+        sys.exit(0)
+    def is_inside(target):
+        try:
+            return os.path.commonpath([projects_real, target]) == projects_real and target != projects_real
+        except ValueError:
+            return False
+    best_path = ""
+    best_mtime = -1.0
+    for name in os.listdir(projects_real):
+        subdir = os.path.join(projects_real, name)
+        subdir_real = os.path.realpath(subdir)
+        if not is_inside(subdir_real) or not os.path.isdir(subdir_real):
+            continue
+        cand = os.path.join(subdir_real, sid + ".jsonl")
+        if not os.path.exists(cand):
+            continue
+        cand_real = os.path.realpath(cand)
+        if not is_inside(cand_real) or not os.path.isfile(cand_real):
+            continue
+        st = os.stat(cand_real)
+        if st.st_mtime > best_mtime:
+            best_mtime = st.st_mtime
+            best_path = cand_real
+    if not best_path:
+        sys.exit(0)
+    with open(best_path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        if size <= 0:
+            sys.exit(0)
+        start = size - MAX_BYTES if size > MAX_BYTES else 0
+        f.seek(start)
+        data = f.read(size - start)
+    text = data.decode("utf-8", errors="replace")
+    if start > 0:
+        nl = text.find("\n")
+        if nl >= 0:
+            text = text[nl + 1:]
+    custom_title = ""
+    ai_title = ""
+    for ln in reversed(text.splitlines()):
+        if not ln or ("custom-title" not in ln and "ai-title" not in ln):
+            continue
+        try:
+            obj = json.loads(ln)
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if "sessionId" in obj and obj["sessionId"] is not None and obj["sessionId"] != sid:
+            continue
+        t = obj.get("type")
+        if t == "custom-title" and isinstance(obj.get("customTitle"), str):
+            if re.sub(r"[\x00-\x1f\x7f]+", " ", obj["customTitle"]).strip():
+                custom_title = obj["customTitle"]
+                break
+        elif not ai_title and t == "ai-title" and isinstance(obj.get("aiTitle"), str):
+            if re.sub(r"[\x00-\x1f\x7f]+", " ", obj["aiTitle"]).strip():
+                ai_title = obj["aiTitle"]
+    chosen = custom_title or ai_title
+    if chosen:
+        sys.stdout.write(chosen)
+except Exception:
+    pass
+' "$projects_dir" "$session_id" 2>/dev/null || true
+    )"
+  fi
+  [[ -n "$raw_title" ]] || return 0
+  local clean_title=""
+  clean_title="$(sanitize_single_line "$raw_title" 120)"
+  [[ -n "$clean_title" ]] || return 0
+  CC_SESSION_TITLE="$clean_title"
+}
+
 write_active_record() {
   if [[ -z "$ACTIVE_BASE" || -L "$ACTIVE_BASE" || "$FINALIZED" -eq 1 || "$TERMINATING" -eq 1 ]]; then
     return 0
   fi
-  local old_umask caller="manual" caller_cwd="$CWD" repo_root="" git_branch="" git_head=""
+  local old_umask caller="other" caller_cwd="$CWD" repo_root="" git_branch="" git_head=""
   local review_flag_str="" record_session="" resumed_session="" prompt_chars=0 prompt_preview=""
   local sandbox_val="$SANDBOX" worktree_bool="false" active_log_ref="" json_line=""
   local tmp_file="${ACTIVE_BASE}/.${RUN_ID}.json.tmp"
@@ -310,6 +509,7 @@ write_active_record() {
 
   caller="$(detect_caller)"
   refresh_antigravity_conversation_title
+  refresh_claude_session_title
   if [[ "$MODE" == "resume" && "$CWD_SET" -eq 0 ]]; then
     caller_cwd=""
   fi
@@ -354,6 +554,7 @@ write_active_record() {
     A_AGY_TRAJ="${ANTIGRAVITY_TRAJECTORY_ID:-}" \
     A_AGY_PROJ="${ANTIGRAVITY_PROJECT_ID:-}" \
     A_CC_SESSION="${CLAUDE_CODE_SESSION_ID:-}" \
+    A_CC_TITLE="$CC_SESSION_TITLE" \
     A_CC_ENTRY="${CLAUDE_CODE_ENTRYPOINT:-}" \
     A_MODE="$MODE" \
     A_SCENE="$SCENE" \
@@ -403,6 +604,7 @@ write_active_record() {
         printf ",\"antigravity_trajectory_id\":%s", jstr(ENVIRON["A_AGY_TRAJ"])
         printf ",\"antigravity_project_id\":%s", jstr(ENVIRON["A_AGY_PROJ"])
         printf ",\"claude_session_id\":%s", jstr(ENVIRON["A_CC_SESSION"])
+        printf ",\"claude_session_title\":%s", jstr(ENVIRON["A_CC_TITLE"])
         printf ",\"claude_entrypoint\":%s", jstr(ENVIRON["A_CC_ENTRY"])
         printf ",\"mode\":%s", jstr(ENVIRON["A_MODE"])
         printf ",\"scene\":%s", jstr(ENVIRON["A_SCENE"])
@@ -781,6 +983,9 @@ record_audit() {
   if [[ "$norm_status" != "interrupted" && "$AGY_CONV_TITLE_FINAL" -eq 0 ]]; then
     refresh_antigravity_conversation_title
   fi
+  if [[ "$norm_status" != "interrupted" ]]; then
+    refresh_claude_session_title
+  fi
 
   local caller_cwd="$CWD"
   if [[ "$MODE" == "resume" && "$CWD_SET" -eq 0 ]]; then
@@ -851,6 +1056,7 @@ record_audit() {
       A_AGY_TRAJ="${ANTIGRAVITY_TRAJECTORY_ID:-}" \
       A_AGY_PROJ="${ANTIGRAVITY_PROJECT_ID:-}" \
       A_CC_SESSION="${CLAUDE_CODE_SESSION_ID:-}" \
+      A_CC_TITLE="$CC_SESSION_TITLE" \
       A_CC_ENTRY="${CLAUDE_CODE_ENTRYPOINT:-}" \
       A_MODE="$MODE" \
       A_SCENE="$SCENE" \
@@ -906,6 +1112,7 @@ record_audit() {
           printf ",\"antigravity_trajectory_id\":%s", jstr(ENVIRON["A_AGY_TRAJ"])
           printf ",\"antigravity_project_id\":%s", jstr(ENVIRON["A_AGY_PROJ"])
           printf ",\"claude_session_id\":%s", jstr(ENVIRON["A_CC_SESSION"])
+          printf ",\"claude_session_title\":%s", jstr(ENVIRON["A_CC_TITLE"])
           printf ",\"claude_entrypoint\":%s", jstr(ENVIRON["A_CC_ENTRY"])
           printf ",\"mode\":%s", jstr(ENVIRON["A_MODE"])
           printf ",\"scene\":%s", jstr(ENVIRON["A_SCENE"])

@@ -76,6 +76,7 @@ $script:EffectiveEffort = ''
 $script:EffectiveSandbox = ''
 $script:AgyConvTitle = ''
 $script:AgyConvTitleFinal = $false
+$script:CcSessionTitle = ''
 $script:Finalized = $false
 
 function Show-Usage {
@@ -445,7 +446,7 @@ function Get-EnvString {
 function Get-CallerKind {
   if ((Get-EnvString 'CLAUDECODE') -eq '1' -or (Get-EnvString 'CLAUDE_CODE_SESSION_ID')) { return 'claude-code' }
   if ((Get-EnvString 'ANTIGRAVITY_AGENT') -eq '1' -or (Get-EnvString 'ANTIGRAVITY_CONVERSATION_ID')) { return 'antigravity' }
-  return 'manual'
+  return 'other'
 }
 
 function Expand-UserHomePath {
@@ -636,6 +637,118 @@ function Update-AntigravityConversationTitle {
   }
 }
 
+function Update-ClaudeSessionTitle {
+  # Look up the Claude Code session title from local project transcripts (fail-open).
+  $ccSession = Get-EnvString 'CLAUDE_CODE_SESSION_ID'
+  if ($ccSession -notmatch '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') { return }
+
+  try {
+    $userHome = [Environment]::GetFolderPath('UserProfile')
+    if (-not $userHome) { $userHome = $HOME }
+    $cfgDir = Get-EnvString 'CLAUDE_CONFIG_DIR'
+    if ($cfgDir) {
+      $cfgDir = Expand-UserHomePath $cfgDir $userHome
+    } elseif ($userHome) {
+      $cfgDir = Join-Path $userHome '.claude'
+    }
+    if (-not $cfgDir) { return }
+    $projectsDir = Join-Path $cfgDir 'projects'
+    $projectsPhys = Resolve-ExistingDir $projectsDir
+    if (-not $projectsPhys) { return }
+    $projectsPrefix = $projectsPhys.TrimEnd('\') + '\'
+
+    $bestPath = ''
+    $bestTicks = [long]-1
+    $subdirs = @(Get-ChildItem -LiteralPath $projectsPhys -Directory -ErrorAction SilentlyContinue)
+    foreach ($sub in $subdirs) {
+      if ((Test-IsReparsePoint $sub.FullName) -and -not (Resolve-ReparseOnce $sub.FullName)) { continue }
+      $subPhys = Resolve-ExistingDir $sub.FullName
+      if (-not $subPhys -or -not $subPhys.StartsWith($projectsPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+
+      $cand = Join-Path $subPhys ($ccSession + '.jsonl')
+      if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { continue }
+      if ((Test-IsReparsePoint $cand) -and -not (Resolve-ReparseOnce $cand)) { continue }
+      $candPhys = Resolve-PhysicalPath $cand
+      if (-not $candPhys.StartsWith($projectsPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+      if (-not (Test-Path -LiteralPath $candPhys -PathType Leaf)) { continue }
+      $fi = Get-Item -LiteralPath $candPhys -Force -ErrorAction SilentlyContinue
+      if ($null -eq $fi -or $fi.PSIsContainer) { continue }
+      $ticks = $fi.LastWriteTimeUtc.Ticks
+      if ($ticks -gt $bestTicks) {
+        $bestTicks = $ticks
+        $bestPath = $candPhys
+      }
+    }
+    if (-not $bestPath) { return }
+
+    $maxBytes = 2 * 1024 * 1024
+    $text = ''
+    $fs = [System.IO.File]::Open(
+      $bestPath,
+      [System.IO.FileMode]::Open,
+      [System.IO.FileAccess]::Read,
+      ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+    )
+    try {
+      $len = $fs.Length
+      if ($len -le 0) { return }
+      $start = if ($len -gt $maxBytes) { $len - $maxBytes } else { [long]0 }
+      if ($start -gt 0) { [void]$fs.Seek($start, [System.IO.SeekOrigin]::Begin) }
+      $toRead = [int]($len - $start)
+      $buf = New-Object byte[] $toRead
+      $off = 0
+      while ($off -lt $toRead) {
+        $n = $fs.Read($buf, $off, $toRead - $off)
+        if ($n -le 0) { break }
+        $off += $n
+      }
+      $text = $utf8NoBom.GetString($buf, 0, $off)
+      if ($start -gt 0) {
+        $nl = $text.IndexOf("`n")
+        if ($nl -ge 0) { $text = $text.Substring($nl + 1) }
+      }
+    } finally {
+      $fs.Dispose()
+    }
+
+    $lines = $text -split "`r?`n"
+    $customTitle = ''
+    $aiTitle = ''
+    for ($i = $lines.Length - 1; $i -ge 0; $i--) {
+      $ln = $lines[$i]
+      if (-not $ln -or (($ln.IndexOf('custom-title', [System.StringComparison]::Ordinal) -lt 0) -and ($ln.IndexOf('ai-title', [System.StringComparison]::Ordinal) -lt 0))) {
+        continue
+      }
+      $obj = $null
+      try { $obj = $ln | ConvertFrom-Json } catch { continue }
+      if ($null -eq $obj) { continue }
+      $entrySid = Get-JsonProp $obj 'sessionId'
+      if ($null -ne $entrySid -and [string]$entrySid -cne $ccSession) { continue }
+      $entryType = Get-JsonProp $obj 'type'
+      if ($entryType -ceq 'custom-title') {
+        $raw = Get-JsonProp $obj 'customTitle'
+        if ($raw -is [string]) {
+          $clean = Format-SingleLineText $raw 120
+          if ($clean) {
+            $customTitle = $clean
+            break
+          }
+        }
+      } elseif (-not $aiTitle -and $entryType -ceq 'ai-title') {
+        $raw = Get-JsonProp $obj 'aiTitle'
+        if ($raw -is [string]) {
+          $clean = Format-SingleLineText $raw 120
+          if ($clean) { $aiTitle = $clean }
+        }
+      }
+    }
+    $chosen = if ($customTitle) { $customTitle } else { $aiTitle }
+    if ($chosen) { $script:CcSessionTitle = $chosen }
+  } catch {
+    # Fail-open silently so transcript lookup never blocks or fails Codex execution.
+  }
+}
+
 function Get-PromptPreview {
   param([string]$FilePath)
   if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return '' }
@@ -765,6 +878,7 @@ function Write-ActiveRecord {
     $ccEntry = Get-EnvString 'CLAUDE_CODE_ENTRYPOINT'
     $caller = Get-CallerKind
     Update-AntigravityConversationTitle
+    Update-ClaudeSessionTitle
     $callerCwd = if ($script:Mode -eq 'resume' -and -not $script:CwdSet) { '' } else { $script:Cwd }
     $repoRoot = ''
     $gitBranch = ''
@@ -809,6 +923,7 @@ function Write-ActiveRecord {
       antigravity_trajectory_id      = $agyTraj
       antigravity_project_id         = $agyProj
       claude_session_id              = $ccSession
+      claude_session_title           = $script:CcSessionTitle
       claude_entrypoint              = $ccEntry
       mode                           = $script:Mode
       scene                          = $script:Scene
@@ -906,6 +1021,9 @@ function Record-Audit {
     if ($NormStatus -ne 'interrupted' -and -not $script:AgyConvTitleFinal) {
       Update-AntigravityConversationTitle
     }
+    if ($NormStatus -ne 'interrupted') {
+      Update-ClaudeSessionTitle
+    }
 
     $callerCwd = if ($script:Mode -eq 'resume' -and -not $script:CwdSet) { '' } else { $script:Cwd }
     $effectiveCwd = if ($script:ExtractedWorkdir) { $script:ExtractedWorkdir } else { $callerCwd }
@@ -962,6 +1080,7 @@ function Record-Audit {
       antigravity_trajectory_id      = $agyTraj
       antigravity_project_id         = $agyProj
       claude_session_id              = $ccSession
+      claude_session_title           = $script:CcSessionTitle
       claude_entrypoint              = $ccEntry
       mode                           = $script:Mode
       scene                          = $script:Scene
