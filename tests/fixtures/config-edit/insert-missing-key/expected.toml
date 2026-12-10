@@ -1,0 +1,8 @@
+[backend]
+model = "codex#fast"
+effort = ""
+# trailing comment before next section
+
+[audit]
+mode = "index"
+raw_log = "always"

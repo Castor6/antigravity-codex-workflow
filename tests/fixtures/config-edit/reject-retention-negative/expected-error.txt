@@ -1,0 +1,1 @@
+audit.retention_days must be an integer

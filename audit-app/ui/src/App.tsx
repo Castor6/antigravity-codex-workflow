@@ -96,6 +96,7 @@ function revealRun(prev: Filters, run: Run, now: number): Filters {
   const next = { ...prev };
   if (next.host !== 'all' && next.host !== run.host) next.host = run.host;
   if (next.project !== null && next.project !== run.projectKey) next.project = null;
+  if (next.status !== 'all' && next.status !== run.status) next.status = 'all';
   if (next.scene !== null && next.scene !== (run.scene || '')) next.scene = null;
   if (next.model !== null && next.model !== (run.model || '')) next.model = null;
   if (next.query && !next.query.toLowerCase().split(/\s+/).every((term) => run.hay.includes(term))) next.query = '';

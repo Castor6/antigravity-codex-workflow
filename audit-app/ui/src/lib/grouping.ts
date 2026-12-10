@@ -3,6 +3,7 @@ import { shortId } from './format';
 import { cleanTitle, conversationKey, hostConversationTitle, type Run, type RunStatus } from './model';
 
 export type HostFilter = HostKind | 'all';
+export type StatusFilter = 'all' | 'ok' | 'failed' | 'interrupted' | 'running';
 
 export interface Filters {
   host: HostFilter;
@@ -10,6 +11,7 @@ export interface Filters {
   project: string | null;
   /** Rolling window in days; `null` = all time. */
   rangeDays: number | null;
+  status: StatusFilter;
   query: string;
   scene: string | null;
   model: string | null;
@@ -19,6 +21,7 @@ export const DEFAULT_FILTERS: Filters = {
   host: 'all',
   project: null,
   rangeDays: 30,
+  status: 'all',
   query: '',
   scene: null,
   model: null,
@@ -241,6 +244,7 @@ export function applyFilters(runs: Run[], filters: Filters, now: number): Groupi
       const ts = runLastTs(run, now);
       if (ts === null || ts < cutoff) return false;
     }
+    if (filters.status !== 'all' && run.status !== filters.status) return false;
     if (filters.scene !== null && (run.scene || '') !== filters.scene) return false;
     if (filters.model !== null && (run.model || '') !== filters.model) return false;
     if (terms.length > 0 && !matchesQuery(run, terms)) return false;

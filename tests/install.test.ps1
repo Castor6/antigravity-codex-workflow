@@ -118,6 +118,7 @@ try {
   Copy-Item -LiteralPath (Join-Path $RootDir 'skills\codex-worker') -Destination (Join-Path $archiveStage 'skills\codex-worker') -Recurse -Force
   Copy-Item -LiteralPath (Join-Path $RootDir 'tests\run_codex.test.ps1') -Destination (Join-Path $archiveStage 'tests\run_codex.test.ps1') -Force
   Copy-Item -LiteralPath (Join-Path $RootDir 'tests\audit_codex.test.ps1') -Destination (Join-Path $archiveStage 'tests\audit_codex.test.ps1') -Force
+  Copy-Item -LiteralPath (Join-Path $RootDir 'tests\fixtures') -Destination (Join-Path $archiveStage 'tests\fixtures') -Recurse -Force
 
   $archiveV1 = Join-Path $TmpRoot 'repo-v1.zip'
   Compress-Archive -Path $archiveStage -DestinationPath $archiveV1 -Force

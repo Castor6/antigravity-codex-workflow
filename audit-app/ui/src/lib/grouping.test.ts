@@ -153,6 +153,19 @@ test('time range, facets and search compose', () => {
     applyFilters(runs, filters({ query: 'billing SOL' }), NOW).visibleRuns.map((r) => r.label),
     ['Billing fix'],
   );
+
+  const statusRuns = buildRuns(
+    [
+      rec({ status: 'ok', label: 's-ok' }),
+      rec({ status: 'failed', label: 's-fail' }),
+      rec({ status: 'interrupted', label: 's-int' }),
+    ],
+    [{ run_id: 'live-st', started_at: new Date(NOW - 30_000).toISOString(), label: 's-run', caller: 'antigravity' } as AuditRecord],
+  );
+  assert.deepEqual(applyFilters(statusRuns, filters({ status: 'failed' }), NOW).visibleRuns.map((r) => r.label), ['s-fail']);
+  assert.deepEqual(applyFilters(statusRuns, filters({ status: 'interrupted' }), NOW).visibleRuns.map((r) => r.label), ['s-int']);
+  assert.deepEqual(applyFilters(statusRuns, filters({ status: 'running' }), NOW).visibleRuns.map((r) => r.label), ['s-run']);
+  assert.equal(applyFilters(statusRuns, filters({ status: 'all' }), NOW).visibleRuns.length, 4);
 });
 
 test('threadRunsFor returns the whole Codex thread regardless of filters', () => {

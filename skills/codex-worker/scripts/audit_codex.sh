@@ -466,7 +466,7 @@ if [[ "$ACTION" == "serve" ]]; then
   fi
   if [[ -z "$PYTHON_BIN" && -z "$NODE_BIN" ]]; then
     echo "error: --serve requires python3 (3.8+) or node on PATH (all other audit_codex actions stay zero-dependency)." >&2
-    echo "offline fallback: open $VIEWER_HTML in a browser and drop in $AUDIT_FILE" >&2
+    echo "hint: use audit_codex --recent or audit_codex --stats instead." >&2
     exit 1
   fi
 
@@ -483,19 +483,25 @@ if [[ "$ACTION" == "serve" ]]; then
     fi
   fi
 
+  CONFIG_TEMPLATE_FILE="$SCRIPT_DIR/../config.example.toml"
+
   if [[ -n "$PYTHON_BIN" ]]; then
     # Feed the server source over stdin (avoids argv quoting limits in python launchers/shims).
-    exec "$PYTHON_BIN" - "$AUDIT_DIR" "$AUDIT_FILE" "$VIEWER_HTML" "$SERVE_PORT" "$SERVE_PORT_EXPLICIT" "$NO_OPEN" "$CYGPATH_BIN" "$SESSIONS_DIR" "$NO_SESSIONS" <<'PY'
+    exec "$PYTHON_BIN" - "$AUDIT_DIR" "$AUDIT_FILE" "$VIEWER_HTML" "$SERVE_PORT" "$SERVE_PORT_EXPLICIT" "$NO_OPEN" "$CYGPATH_BIN" "$SESSIONS_DIR" "$NO_SESSIONS" "$CONFIG_TEMPLATE_FILE" <<'PY'
 import ctypes
 import datetime
 import errno
+import hashlib
+import hmac
 import http.client
 import http.server
 import json
 import os
 import re
+import secrets
 import shutil
 import socketserver
+import stat
 import subprocess
 import sys
 import threading
@@ -503,9 +509,10 @@ import time
 import urllib.parse
 import webbrowser
 
-raw_audit_dir, raw_audit_file, raw_viewer_html, base_port, port_explicit, no_open, cygpath_bin, raw_sessions_dir, no_sessions_flag = sys.argv[1:10]
+raw_audit_dir, raw_audit_file, raw_viewer_html, base_port, port_explicit, no_open, cygpath_bin, raw_sessions_dir, no_sessions_flag, raw_config_template = sys.argv[1:11]
 base_port = int(base_port)
 sessions_enabled = (no_sessions_flag != "1" and bool(raw_sessions_dir))
+WRITE_TOKEN = secrets.token_hex(32)
 SNAPSHOT_MAX = 2097152
 LOG_TAIL_MAX = 262144
 ACTIVE_JSON_MAX = 262144
@@ -514,6 +521,25 @@ TRACE_CHUNK_MAX = 8388608
 TRACE_LINE_SKIP_MAX = 33554432
 TRACE_TEXT_MAX = 16384
 TRACE_MAX_EVENTS = 1500
+CONFIG_MAX_BYTES = 262144
+MODELS_CACHE_MAX_BYTES = 4194304
+CONFIG_BODY_MAX_BYTES = 16384
+MISSING_ETAG = "missing"
+WORKER_CONFIG_SCENES = ("default", "plan", "backend", "review.l1", "review.l2", "review.l3", "imagegen")
+BUILTIN_SCENE_EFFORT = {
+    "plan": "xhigh",
+    "backend": "high",
+    "review.l1": "high",
+    "review.l2": "xhigh",
+    "review.l3": "max",
+    "imagegen": "medium",
+}
+ALLOWED_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+AUDIT_MODES = ("off", "index", "full")
+AUDIT_RAW_LOG_MODES = ("always", "on-error", "never")
+MODEL_SLUG_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}\Z")
+RETENTION_DAYS_RE = re.compile(r"\A(0|[1-9][0-9]{0,5})\Z")
+MAX_CONFIG_CHANGES = 32
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 SKIP_LINE_RE = re.compile(rb'^\s*\{.{0,180}"type"\s*:\s*"(world_state|session_meta)"')
 USER_BOILERPLATE_PREFIXES = (
@@ -1332,6 +1358,399 @@ def open_browser(target_url, detached_only=False):
         sys.stderr.write("warning: unable to open a browser automatically; visit %s\n" % target_url)
 
 
+class WorkerConfigError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+def expand_home(p):
+    if not p:
+        return ""
+    home = os.path.expanduser("~")
+    if p == "~":
+        return home
+    if p.startswith("~/") or p.startswith("~\\"):
+        return os.path.join(home, p[2:])
+    return to_native(p)
+
+
+def resolve_worker_config_path():
+    if "CODEX_WORKER_CONFIG" in os.environ:
+        raw = (os.environ.get("CODEX_WORKER_CONFIG") or "").strip()
+        return (os.path.abspath(expand_home(raw)) if raw else "", not bool(raw))
+    return (os.path.join(os.path.expanduser("~"), ".codex-worker", "config.toml"), False)
+
+
+def resolve_codex_home():
+    raw = os.environ.get("CODEX_HOME") or ""
+    if raw:
+        return os.path.abspath(expand_home(raw))
+    return os.path.abspath(os.path.join(os.path.expanduser("~"), ".codex"))
+
+
+def read_small_regular_file(p, max_bytes):
+    try:
+        st = os.lstat(p)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            return None
+        with open(p, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def strip_bom(text):
+    return text[1:] if text.startswith("\ufeff") else text
+
+
+def split_config_text(text):
+    bom = text.startswith("\ufeff")
+    body = text[1:] if bom else text
+    eol = "\r\n" if "\r\n" in body else "\n"
+    trailing_nl = (len(body) == 0) or body.endswith("\n")
+    lines = re.split(r"\r?\n", body)
+    if trailing_nl and lines and lines[-1] == "":
+        lines.pop()
+    return lines, bom, eol, trailing_nl
+
+
+def join_config_text(lines, bom, eol, trailing_nl):
+    body = eol.join(lines) + (eol if (trailing_nl and lines) else "")
+    return ("\ufeff" if bom else "") + body
+
+
+def parse_value_token(raw, start):
+    i = start
+    n = len(raw)
+    while i < n and raw[i] in (" ", "\t"):
+        i += 1
+    if i >= n:
+        return "", i
+    q = raw[i]
+    if q in ('"', "'"):
+        out = []
+        esc = False
+        for j in range(i + 1, n):
+            c = raw[j]
+            if q == '"' and esc:
+                out.append("\n" if c == "n" else ("\t" if c == "t" else c))
+                esc = False
+            elif q == '"' and c == "\\":
+                esc = True
+            elif c == q:
+                return "".join(out), j + 1
+            else:
+                out.append(c)
+        return "".join(out), n
+    hash_idx = raw.find("#", i)
+    end = hash_idx if hash_idx >= 0 else n
+    while end > i and raw[end - 1] in (" ", "\t"):
+        end -= 1
+    return raw[i:end].strip(), end
+
+
+def analyze_config_lines(lines):
+    infos = []
+    values = {}
+    section = "default"
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            infos.append({"section": section, "kind": "blank"})
+            continue
+        if line.startswith("#"):
+            infos.append({"section": section, "kind": "comment"})
+            continue
+        if line.startswith("["):
+            end = line.find("]")
+            if end > 0:
+                section = line[1:end].strip()
+            infos.append({"section": section, "kind": "header"})
+            continue
+        eq_raw = raw.find("=")
+        eq_trim = line.find("=")
+        if eq_trim > 0 and eq_raw >= 0:
+            key = raw[:eq_raw].strip()
+            val, val_end = parse_value_token(raw, eq_raw + 1)
+            infos.append({"section": section, "kind": "kv", "key": key, "value_end": val_end})
+            values[section + "\x00" + key] = val
+            continue
+        infos.append({"section": section, "kind": "other"})
+    return infos, values
+
+
+def parse_worker_config(text):
+    lines, _, _, _ = split_config_text(text)
+    _, values = analyze_config_lines(lines)
+    scenes = {}
+    for sc in WORKER_CONFIG_SCENES:
+        scenes[sc] = {
+            "model": values.get(sc + "\x00model", ""),
+            "effort": values.get(sc + "\x00effort", ""),
+        }
+    audit = {
+        "mode": values.get("audit\x00mode", ""),
+        "raw_log": values.get("audit\x00raw_log", ""),
+        "retention_days": values.get("audit\x00retention_days", ""),
+        "dir": values.get("audit\x00dir", ""),
+    }
+    return {"scenes": scenes, "audit": audit}
+
+
+def parse_codex_top_level(text):
+    lines, _, _, _ = split_config_text(text)
+    model = ""
+    effort = ""
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            break
+        eq = raw.find("=")
+        if eq <= 0:
+            continue
+        key = raw[:eq].strip()
+        if key not in ("model", "model_reasoning_effort"):
+            continue
+        val, _ = parse_value_token(raw, eq + 1)
+        if key == "model":
+            model = val
+        else:
+            effort = val
+    return {"model": model, "effort": effort}
+
+
+def validate_config_change(change):
+    if not isinstance(change, dict):
+        raise WorkerConfigError(400, "INVALID_ARGUMENT", "each change must be an object")
+    section = change.get("section")
+    key = change.get("key")
+    value = change.get("value")
+    if not isinstance(section, str) or not isinstance(key, str) or not isinstance(value, str):
+        raise WorkerConfigError(400, "INVALID_ARGUMENT", "invalid value for %s.%s" % (section, key))
+    if section == "audit":
+        if key == "mode":
+            if value != "" and value not in AUDIT_MODES:
+                raise WorkerConfigError(400, "INVALID_ARGUMENT", "audit.mode must be one of " + "|".join(AUDIT_MODES))
+            return
+        if key == "raw_log":
+            if value != "" and value not in AUDIT_RAW_LOG_MODES:
+                raise WorkerConfigError(400, "INVALID_ARGUMENT", "audit.raw_log must be one of " + "|".join(AUDIT_RAW_LOG_MODES))
+            return
+        if key == "retention_days":
+            if value != "" and not RETENTION_DAYS_RE.match(value):
+                raise WorkerConfigError(400, "INVALID_ARGUMENT", "audit.retention_days must be an integer between 0 and 999999")
+            return
+        raise WorkerConfigError(400, "INVALID_ARGUMENT", "audit.%s cannot be edited here" % key)
+    if section not in WORKER_CONFIG_SCENES:
+        raise WorkerConfigError(400, "INVALID_ARGUMENT", "unknown section '%s'" % section)
+    if key == "model":
+        if value != "" and not MODEL_SLUG_RE.match(value):
+            raise WorkerConfigError(400, "INVALID_ARGUMENT", "%s.model must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$" % section)
+        return
+    if key == "effort":
+        if value != "" and value not in ALLOWED_EFFORTS:
+            raise WorkerConfigError(400, "INVALID_ARGUMENT", "%s.effort must be one of %s" % (section, "|".join(ALLOWED_EFFORTS)))
+        return
+    raise WorkerConfigError(400, "INVALID_ARGUMENT", "%s.%s is not an editable key" % (section, key))
+
+
+def format_config_value(key, value):
+    if key == "retention_days":
+        return "0" if value == "" else value
+    return '"' + value + '"'
+
+
+def apply_one_config_change(lines, change):
+    infos, _ = analyze_config_lines(lines)
+    section = change["section"]
+    key = change["key"]
+    new_val = format_config_value(key, change["value"])
+    last_kv = -1
+    for i, info in enumerate(infos):
+        if info["kind"] == "kv" and info["section"] == section and info["key"] == key:
+            last_kv = i
+    if last_kv >= 0:
+        raw = lines[last_kv]
+        m = re.match(r"^\s*", raw)
+        indent = m.group(0) if m else ""
+        rest = raw[infos[last_kv]["value_end"]:]
+        out = list(lines)
+        out[last_kv] = "%s%s = %s%s" % (indent, key, new_val, rest)
+        return out
+    last_header = -1
+    for i, info in enumerate(infos):
+        if info["kind"] == "header" and info["section"] == section:
+            last_header = i
+    new_line = "%s = %s" % (key, new_val)
+    if last_header >= 0:
+        insert_at = last_header + 1
+        i = last_header + 1
+        while i < len(infos) and infos[i]["kind"] != "header":
+            if infos[i]["kind"] == "kv":
+                insert_at = i + 1
+            i += 1
+        out = list(lines)
+        out.insert(insert_at, new_line)
+        return out
+    out = list(lines)
+    if out and out[-1].strip() != "":
+        out.append("")
+    out.append("[%s]" % section)
+    out.append(new_line)
+    return out
+
+
+def apply_config_changes(text, changes):
+    if not isinstance(changes, list) or len(changes) == 0:
+        raise WorkerConfigError(400, "INVALID_ARGUMENT", "no changes to apply")
+    if len(changes) > MAX_CONFIG_CHANGES:
+        raise WorkerConfigError(400, "INVALID_ARGUMENT", "at most %d changes per save" % MAX_CONFIG_CHANGES)
+    for ch in changes:
+        validate_config_change(ch)
+    lines, bom, eol, _ = split_config_text(text)
+    for ch in changes:
+        lines = apply_one_config_change(lines, ch)
+    return join_config_text(lines, bom, eol, True)
+
+
+def parse_models_cache(raw_bytes):
+    if not raw_bytes:
+        return [], None
+    try:
+        obj = json.loads(strip_bom(raw_bytes.decode("utf-8", "replace")))
+    except Exception:
+        return [], None
+    if not isinstance(obj, dict):
+        return [], None
+    items = obj.get("models")
+    if not isinstance(items, list):
+        items = []
+    models = []
+    for m in items:
+        if not isinstance(m, dict):
+            continue
+        slug = m.get("slug") if isinstance(m.get("slug"), str) else ""
+        vis = m.get("visibility")
+        if not slug or (isinstance(vis, str) and vis != "list"):
+            continue
+        raw_levels = m.get("supported_reasoning_levels")
+        efforts = []
+        if isinstance(raw_levels, list):
+            for lvl in raw_levels:
+                e = lvl.get("effort") if isinstance(lvl, dict) else lvl
+                if isinstance(e, str) and e in ALLOWED_EFFORTS:
+                    efforts.append(e)
+        models.append({
+            "slug": slug,
+            "display_name": m.get("display_name") if isinstance(m.get("display_name"), str) else slug,
+            "description": m.get("description") if isinstance(m.get("description"), str) else "",
+            "default_effort": m.get("default_reasoning_level") if isinstance(m.get("default_reasoning_level"), str) else "",
+            "efforts": efforts,
+        })
+    fetched_at = obj.get("fetched_at") if isinstance(obj.get("fetched_at"), str) else None
+    return models, fetched_at
+
+
+def read_config_template():
+    tpl_path = to_native(raw_config_template)
+    data = read_small_regular_file(tpl_path, CONFIG_MAX_BYTES)
+    return data.decode("utf-8", "replace") if data is not None else ""
+
+
+def get_worker_config_snapshot():
+    cfg_path, disabled = resolve_worker_config_path()
+    buf = read_small_regular_file(cfg_path, CONFIG_MAX_BYTES) if cfg_path else None
+    text = strip_bom(buf.decode("utf-8", "replace")) if buf is not None else ""
+    parsed = parse_worker_config(text)
+
+    codex_home = resolve_codex_home()
+    codex_cfg_path = os.path.join(codex_home, "config.toml")
+    codex_buf = read_small_regular_file(codex_cfg_path, CONFIG_MAX_BYTES)
+    codex_top = parse_codex_top_level(strip_bom(codex_buf.decode("utf-8", "replace"))) if codex_buf is not None else {"model": "", "effort": ""}
+
+    models_path = os.path.join(codex_home, "models_cache.json")
+    models, fetched_at = parse_models_cache(read_small_regular_file(models_path, MODELS_CACHE_MAX_BYTES))
+
+    return {
+        "path": cfg_path,
+        "exists": buf is not None,
+        "disabled": disabled,
+        "writable": (not disabled) and bool(cfg_path),
+        "etag": hashlib.sha256(buf).hexdigest() if buf is not None else MISSING_ETAG,
+        "scenes": parsed["scenes"],
+        "audit": parsed["audit"],
+        "builtin_effort": dict(BUILTIN_SCENE_EFFORT),
+        "codex_defaults": {
+            "model": codex_top["model"],
+            "effort": codex_top["effort"],
+            "config_path": codex_cfg_path,
+            "found": codex_buf is not None,
+        },
+        "models": models,
+        "models_source": models_path if models else "",
+        "models_fetched_at": fetched_at,
+        "allowed_efforts": list(ALLOWED_EFFORTS),
+    }
+
+
+def save_worker_config(req):
+    cfg_path, disabled = resolve_worker_config_path()
+    if disabled or not cfg_path:
+        raise WorkerConfigError(403, "DISABLED", "config file is disabled (CODEX_WORKER_CONFIG is set to an empty value)")
+    if not isinstance(req, dict) or not isinstance(req.get("base_etag"), str) or not isinstance(req.get("changes"), list):
+        raise WorkerConfigError(400, "INVALID_ARGUMENT", "base_etag and changes are required")
+    current = read_small_regular_file(cfg_path, CONFIG_MAX_BYTES)
+    if current is None and os.path.lexists(cfg_path):
+        raise WorkerConfigError(500, "IO", "config path is not a regular file or is too large: %s" % cfg_path)
+    current_etag = hashlib.sha256(current).hexdigest() if current is not None else MISSING_ETAG
+    if current_etag != req["base_etag"]:
+        raise WorkerConfigError(409, "CONFLICT", "config.toml changed since it was loaded; reload and try again")
+    base_text = current.decode("utf-8", "replace") if current is not None else read_config_template()
+    next_text = apply_config_changes(base_text, req["changes"])
+
+    parent_dir = os.path.dirname(cfg_path) or "."
+    tmp_path = os.path.join(parent_dir, ".config.toml.%d.%s.tmp" % (os.getpid(), secrets.token_hex(6)))
+    fd = None
+    try:
+        os.makedirs(parent_dir, mode=0o700, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
+        fd = os.open(tmp_path, flags, 0o600)
+        data_bytes = next_text.encode("utf-8")
+        view = memoryview(data_bytes)
+        written = 0
+        while written < len(data_bytes):
+            written += os.write(fd, view[written:])
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        try:
+            os.replace(tmp_path, cfg_path)
+        except OSError:
+            if os.name != "nt":
+                raise
+            shutil.copyfile(tmp_path, cfg_path)
+            os.remove(tmp_path)
+    except OSError as exc:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            if os.path.lexists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        raise WorkerConfigError(500, "IO", "failed to write %s: %s" % (cfg_path, exc))
+    return get_worker_config_snapshot()
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "codex-worker-audit"
     sys_version = ""
@@ -1340,7 +1759,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _send(self, code, ctype, body, csp=None):
+    def _send(self, code, ctype, body, csp=None, allow=None):
         self.send_response(code)
         if ctype:
             self.send_header("Content-Type", ctype)
@@ -1350,7 +1769,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         if code == 405:
-            self.send_header("Allow", "GET, HEAD")
+            self.send_header("Allow", allow or "GET, HEAD")
         if csp:
             self.send_header("Content-Security-Policy", csp)
         self.send_header("Connection", "close")
@@ -1358,8 +1777,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.command != "HEAD" and body:
             self.wfile.write(body)
 
-    def _json(self, code, obj):
-        self._send(code, "application/json; charset=utf-8", json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+    def _json(self, code, obj, allow=None):
+        self._send(code, "application/json; charset=utf-8", json.dumps(obj, ensure_ascii=False).encode("utf-8"), allow=allow)
+
+    def _route_allow(self):
+        path = urllib.parse.urlsplit(self.path).path
+        return "GET, HEAD, POST" if path == "/api/config" else "GET, HEAD"
 
     def _host_ok(self):
         # DNS-rebinding guard: require a single loopback Host header for this exact port.
@@ -1379,9 +1802,65 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _not_allowed(self):
         if self._host_ok():
-            self._json(405, {"error": "method not allowed"})
+            self._json(405, {"error": "method not allowed"}, allow=self._route_allow())
 
-    do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _not_allowed
+    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _not_allowed
+
+    def do_POST(self):
+        if not self._host_ok():
+            return
+        path = urllib.parse.urlsplit(self.path).path
+        if path != "/api/config":
+            self._json(405, {"error": "method not allowed"}, allow="GET, HEAD")
+            return
+        port = bound["port"]
+        allowed_origins = {"http://127.0.0.1:%d" % port, "http://localhost:%d" % port}
+        if port == 80:
+            allowed_origins.update(("http://127.0.0.1", "http://localhost"))
+        origins = self.headers.get_all("Origin") or []
+        if len(origins) != 1 or origins[0].strip().lower() not in allowed_origins:
+            self._json(403, {"error": "forbidden origin", "code": "FORBIDDEN"})
+            return
+        tokens = self.headers.get_all("X-CW-Write-Token") or []
+        if len(tokens) != 1 or not hmac.compare_digest(tokens[0].strip(), WRITE_TOKEN):
+            self._json(403, {"error": "invalid write token", "code": "FORBIDDEN"})
+            return
+        ctypes = self.headers.get_all("Content-Type") or []
+        media = ctypes[0].split(";", 1)[0].strip().lower() if len(ctypes) == 1 else ""
+        if media != "application/json":
+            self._json(415, {"error": "content-type must be application/json", "code": "INVALID_ARGUMENT"})
+            return
+        if self.headers.get_all("Transfer-Encoding"):
+            self._json(411, {"error": "content-length required", "code": "INVALID_ARGUMENT"})
+            return
+        clens = self.headers.get_all("Content-Length") or []
+        if len(clens) != 1 or not re.fullmatch(r"[0-9]+", clens[0].strip()):
+            self._json(411, {"error": "content-length required", "code": "INVALID_ARGUMENT"})
+            return
+        clen = int(clens[0].strip())
+        if clen > CONFIG_BODY_MAX_BYTES:
+            self._json(413, {"error": "request body too large", "code": "INVALID_ARGUMENT"})
+            return
+        try:
+            raw_body = self.rfile.read(clen) if clen > 0 else b""
+        except OSError:
+            self._json(400, {"error": "failed to read request body", "code": "INVALID_ARGUMENT"})
+            return
+        if len(raw_body) != clen:
+            self._json(400, {"error": "incomplete request body", "code": "INVALID_ARGUMENT"})
+            return
+        try:
+            req_obj = json.loads(raw_body.decode("utf-8"))
+        except Exception:
+            self._json(400, {"error": "invalid JSON body", "code": "INVALID_ARGUMENT"})
+            return
+        try:
+            snap = save_worker_config(req_obj)
+            self._json(200, snap)
+        except WorkerConfigError as exc:
+            self._json(exc.status, {"error": str(exc), "code": exc.code})
+        except Exception as exc:
+            self._json(500, {"error": str(exc), "code": "IO"})
 
     def do_HEAD(self):
         self.do_GET()
@@ -1403,11 +1882,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "ledger_bytes": os.path.getsize(audit_file) if exists else 0,
                 "sessions_enabled": sessions_enabled,
                 "active_supported": True,
+                "config_supported": True,
+                "write_token": WRITE_TOKEN,
                 "server": "audit_codex.sh",
                 "script_path": os.environ.get("ACW_SERVE_SCRIPT", ""),
                 "runtime": "python3",
                 "api_version": 1,
             })
+        elif path == "/api/config":
+            self._json(200, get_worker_config_snapshot())
         elif path == "/api/ledger":
             body = read_bytes(audit_file)[0] if os.path.isfile(audit_file) else b""
             self._send(200, "application/x-ndjson; charset=utf-8", body)
@@ -1597,16 +2080,19 @@ PY
   fi
 
   # Fallback when python3 is absent (or only an uninstalled macOS/Windows stub): zero-dep Node.js server.
-  exec "$NODE_BIN" - "$AUDIT_DIR" "$AUDIT_FILE" "$VIEWER_HTML" "$SERVE_PORT" "$SERVE_PORT_EXPLICIT" "$NO_OPEN" "$CYGPATH_BIN" "$SESSIONS_DIR" "$NO_SESSIONS" <<'JS'
+  exec "$NODE_BIN" - "$AUDIT_DIR" "$AUDIT_FILE" "$VIEWER_HTML" "$SERVE_PORT" "$SERVE_PORT_EXPLICIT" "$NO_OPEN" "$CYGPATH_BIN" "$SESSIONS_DIR" "$NO_SESSIONS" "$CONFIG_TEMPLATE_FILE" <<'JS'
 'use strict';
 const cp = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const os = require('os');
 const path = require('path');
 
-const [rawAuditDir, rawAuditFile, rawViewerHtml, basePortRaw, portExplicit, noOpen, cygpathBin, rawSessionsDir, noSessionsFlag] = process.argv.slice(2);
+const [rawAuditDir, rawAuditFile, rawViewerHtml, basePortRaw, portExplicit, noOpen, cygpathBin, rawSessionsDir, noSessionsFlag, rawConfigTemplate] = process.argv.slice(2);
 const basePort = Number(basePortRaw);
 const sessionsEnabled = noSessionsFlag !== '1' && Boolean(rawSessionsDir);
+const WRITE_TOKEN = crypto.randomBytes(32).toString('hex');
 const SNAPSHOT_MAX = 2097152;
 const LOG_TAIL_MAX = 262144;
 const ACTIVE_JSON_MAX = 262144;
@@ -1615,6 +2101,25 @@ const TRACE_CHUNK_MAX = 8388608;
 const TRACE_LINE_SKIP_MAX = 33554432;
 const TRACE_TEXT_MAX = 16384;
 const TRACE_MAX_EVENTS = 1500;
+const CONFIG_MAX_BYTES = 262144;
+const MODELS_CACHE_MAX_BYTES = 4194304;
+const CONFIG_BODY_MAX_BYTES = 16384;
+const MISSING_ETAG = 'missing';
+const WORKER_CONFIG_SCENES = ['default', 'plan', 'backend', 'review.l1', 'review.l2', 'review.l3', 'imagegen'];
+const BUILTIN_SCENE_EFFORT = {
+  plan: 'xhigh',
+  backend: 'high',
+  'review.l1': 'high',
+  'review.l2': 'xhigh',
+  'review.l3': 'max',
+  imagegen: 'medium',
+};
+const ALLOWED_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const AUDIT_MODES = ['off', 'index', 'full'];
+const AUDIT_RAW_LOG_MODES = ['always', 'on-error', 'never'];
+const MODEL_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/;
+const RETENTION_DAYS_RE = /^(0|[1-9][0-9]{0,5})$/;
+const MAX_CONFIG_CHANGES = 32;
 const RUN_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const SKIP_LINE_RE = /^\s*\{.{0,180}"type"\s*:\s*"(world_state|session_meta)"/;
@@ -2248,7 +2753,380 @@ function readTraceChunk(filePath, startOffset, isActive) {
   }
 }
 
-function send(res, code, ctype, body, headOnly, csp) {
+class WorkerConfigError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function expandHome(p) {
+  if (!p) return '';
+  const home = os.homedir();
+  if (p === '~') return home;
+  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(home, p.slice(2));
+  return toNative(p);
+}
+
+function resolveWorkerConfigPath() {
+  if (Object.prototype.hasOwnProperty.call(process.env, 'CODEX_WORKER_CONFIG')) {
+    const raw = (process.env.CODEX_WORKER_CONFIG || '').trim();
+    return { path: raw ? path.resolve(expandHome(raw)) : '', disabled: !raw };
+  }
+  return { path: path.join(os.homedir(), '.codex-worker', 'config.toml'), disabled: false };
+}
+
+function resolveCodexHome() {
+  const raw = process.env.CODEX_HOME || '';
+  if (raw) return path.resolve(expandHome(raw));
+  return path.resolve(path.join(os.homedir(), '.codex'));
+}
+
+function readSmallRegularFile(p, maxBytes) {
+  try {
+    const st = fs.lstatSync(p);
+    if (!st.isFile() || st.size > maxBytes) return null;
+    return fs.readFileSync(p);
+  } catch (_) {
+    return null;
+  }
+}
+
+function stripBom(text) {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+function splitConfigText(text) {
+  const bom = text.charCodeAt(0) === 0xfeff;
+  const body = bom ? text.slice(1) : text;
+  const eol = body.includes('\r\n') ? '\r\n' : '\n';
+  const trailingNewline = body.length === 0 || /\r?\n$/.test(body);
+  const lines = body.split(/\r?\n/);
+  if (trailingNewline && lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  return { lines, bom, eol, trailingNewline };
+}
+
+function joinConfigText(lines, bom, eol, trailingNewline) {
+  const body = lines.join(eol) + (trailingNewline && lines.length > 0 ? eol : '');
+  return (bom ? '\ufeff' : '') + body;
+}
+
+function parseValueToken(raw, start) {
+  let i = start;
+  while (i < raw.length && (raw[i] === ' ' || raw[i] === '\t')) i += 1;
+  if (i >= raw.length) return { value: '', end: i };
+  const q = raw[i];
+  if (q === '"' || q === "'") {
+    let out = '';
+    let esc = false;
+    for (let j = i + 1; j < raw.length; j += 1) {
+      const c = raw[j];
+      if (q === '"' && esc) {
+        out += c === 'n' ? '\n' : c === 't' ? '\t' : c;
+        esc = false;
+      } else if (q === '"' && c === '\\') {
+        esc = true;
+      } else if (c === q) {
+        return { value: out, end: j + 1 };
+      } else {
+        out += c;
+      }
+    }
+    return { value: out, end: raw.length };
+  }
+  const hash = raw.indexOf('#', i);
+  let end = hash >= 0 ? hash : raw.length;
+  while (end > i && (raw[end - 1] === ' ' || raw[end - 1] === '\t')) end -= 1;
+  return { value: raw.slice(i, end).trim(), end };
+}
+
+function analyzeConfigLines(lines) {
+  const infos = [];
+  const values = new Map();
+  let section = 'default';
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) { infos.push({ section, kind: 'blank' }); continue; }
+    if (line.startsWith('#')) { infos.push({ section, kind: 'comment' }); continue; }
+    if (line.startsWith('[')) {
+      const end = line.indexOf(']');
+      if (end > 0) section = line.slice(1, end).trim();
+      infos.push({ section, kind: 'header' });
+      continue;
+    }
+    const eqRaw = raw.indexOf('=');
+    const eqTrim = line.indexOf('=');
+    if (eqTrim > 0 && eqRaw >= 0) {
+      const key = raw.slice(0, eqRaw).trim();
+      const token = parseValueToken(raw, eqRaw + 1);
+      infos.push({ section, kind: 'kv', key, valueEnd: token.end });
+      values.set(`${section}\u0000${key}`, token.value);
+      continue;
+    }
+    infos.push({ section, kind: 'other' });
+  }
+  return { infos, values };
+}
+
+function parseWorkerConfig(text) {
+  const { lines } = splitConfigText(text);
+  const { values } = analyzeConfigLines(lines);
+  const get = (section, key) => values.get(`${section}\u0000${key}`) || '';
+  const scenes = {};
+  for (const sc of WORKER_CONFIG_SCENES) scenes[sc] = { model: get(sc, 'model'), effort: get(sc, 'effort') };
+  const audit = {
+    mode: get('audit', 'mode'),
+    raw_log: get('audit', 'raw_log'),
+    retention_days: get('audit', 'retention_days'),
+    dir: get('audit', 'dir'),
+  };
+  return { scenes, audit };
+}
+
+function parseCodexTopLevel(text) {
+  const { lines } = splitConfigText(text);
+  let model = '';
+  let effort = '';
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('[')) break;
+    const eq = raw.indexOf('=');
+    if (eq <= 0) continue;
+    const key = raw.slice(0, eq).trim();
+    if (key !== 'model' && key !== 'model_reasoning_effort') continue;
+    const { value } = parseValueToken(raw, eq + 1);
+    if (key === 'model') model = value;
+    else effort = value;
+  }
+  return { model, effort };
+}
+
+function validateConfigChange(change) {
+  if (!change || typeof change !== 'object' || Array.isArray(change)) {
+    throw new WorkerConfigError(400, 'INVALID_ARGUMENT', 'each change must be an object');
+  }
+  const { section, key, value } = change;
+  if (typeof section !== 'string' || typeof key !== 'string' || typeof value !== 'string') {
+    throw new WorkerConfigError(400, 'INVALID_ARGUMENT', `invalid value for ${section}.${key}`);
+  }
+  if (section === 'audit') {
+    if (key === 'mode') {
+      if (value !== '' && !AUDIT_MODES.includes(value)) throw new WorkerConfigError(400, 'INVALID_ARGUMENT', `audit.mode must be one of ${AUDIT_MODES.join('|')}`);
+      return;
+    }
+    if (key === 'raw_log') {
+      if (value !== '' && !AUDIT_RAW_LOG_MODES.includes(value)) throw new WorkerConfigError(400, 'INVALID_ARGUMENT', `audit.raw_log must be one of ${AUDIT_RAW_LOG_MODES.join('|')}`);
+      return;
+    }
+    if (key === 'retention_days') {
+      if (value !== '' && !RETENTION_DAYS_RE.test(value)) throw new WorkerConfigError(400, 'INVALID_ARGUMENT', 'audit.retention_days must be an integer between 0 and 999999');
+      return;
+    }
+    throw new WorkerConfigError(400, 'INVALID_ARGUMENT', `audit.${key} cannot be edited here`);
+  }
+  if (!WORKER_CONFIG_SCENES.includes(section)) throw new WorkerConfigError(400, 'INVALID_ARGUMENT', `unknown section '${section}'`);
+  if (key === 'model') {
+    if (value !== '' && !MODEL_SLUG_RE.test(value)) throw new WorkerConfigError(400, 'INVALID_ARGUMENT', `${section}.model must match ${MODEL_SLUG_RE.source}`);
+    return;
+  }
+  if (key === 'effort') {
+    if (value !== '' && !ALLOWED_EFFORTS.includes(value)) throw new WorkerConfigError(400, 'INVALID_ARGUMENT', `${section}.effort must be one of ${ALLOWED_EFFORTS.join('|')}`);
+    return;
+  }
+  throw new WorkerConfigError(400, 'INVALID_ARGUMENT', `${section}.${key} is not an editable key`);
+}
+
+function formatConfigValue(key, value) {
+  if (key === 'retention_days') return value === '' ? '0' : value;
+  return `"${value}"`;
+}
+
+function applyOneConfigChange(lines, change) {
+  const { infos } = analyzeConfigLines(lines);
+  const newValue = formatConfigValue(change.key, change.value);
+  let lastKv = -1;
+  for (let i = 0; i < infos.length; i += 1) {
+    const info = infos[i];
+    if (info.kind === 'kv' && info.section === change.section && info.key === change.key) lastKv = i;
+  }
+  if (lastKv >= 0) {
+    const raw = lines[lastKv];
+    const m = /^\s*/.exec(raw);
+    const indent = m ? m[0] : '';
+    const rest = raw.slice(infos[lastKv].valueEnd);
+    const out = lines.slice();
+    out[lastKv] = `${indent}${change.key} = ${newValue}${rest}`;
+    return out;
+  }
+  let lastHeader = -1;
+  for (let i = 0; i < infos.length; i += 1) {
+    if (infos[i].kind === 'header' && infos[i].section === change.section) lastHeader = i;
+  }
+  const newLine = `${change.key} = ${newValue}`;
+  if (lastHeader >= 0) {
+    let insertAt = lastHeader + 1;
+    for (let i = lastHeader + 1; i < infos.length && infos[i].kind !== 'header'; i += 1) {
+      if (infos[i].kind === 'kv') insertAt = i + 1;
+    }
+    const out = lines.slice();
+    out.splice(insertAt, 0, newLine);
+    return out;
+  }
+  const out = lines.slice();
+  if (out.length > 0 && out[out.length - 1].trim() !== '') out.push('');
+  out.push(`[${change.section}]`, newLine);
+  return out;
+}
+
+function applyConfigChanges(text, changes) {
+  if (!Array.isArray(changes) || changes.length === 0) throw new WorkerConfigError(400, 'INVALID_ARGUMENT', 'no changes to apply');
+  if (changes.length > MAX_CONFIG_CHANGES) throw new WorkerConfigError(400, 'INVALID_ARGUMENT', `at most ${MAX_CONFIG_CHANGES} changes per save`);
+  for (const ch of changes) validateConfigChange(ch);
+  const split = splitConfigText(text);
+  let lines = split.lines;
+  for (const ch of changes) lines = applyOneConfigChange(lines, ch);
+  return joinConfigText(lines, split.bom, split.eol, true);
+}
+
+function parseModelsCache(buf) {
+  if (!buf) return { models: [], fetchedAt: null };
+  let obj;
+  try { obj = JSON.parse(stripBom(buf.toString('utf8'))); } catch (_) { return { models: [], fetchedAt: null }; }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { models: [], fetchedAt: null };
+  const list = Array.isArray(obj.models) ? obj.models : [];
+  const models = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const slug = typeof item.slug === 'string' ? item.slug : '';
+    if (!slug || (typeof item.visibility === 'string' && item.visibility !== 'list')) continue;
+    const efforts = Array.isArray(item.supported_reasoning_levels)
+      ? item.supported_reasoning_levels
+          .map((lvl) => (lvl && typeof lvl === 'object' ? lvl.effort : lvl))
+          .filter((e) => typeof e === 'string' && ALLOWED_EFFORTS.includes(e))
+      : [];
+    models.push({
+      slug,
+      display_name: typeof item.display_name === 'string' ? item.display_name : slug,
+      description: typeof item.description === 'string' ? item.description : '',
+      default_effort: typeof item.default_reasoning_level === 'string' ? item.default_reasoning_level : '',
+      efforts,
+    });
+  }
+  return { models, fetchedAt: typeof obj.fetched_at === 'string' ? obj.fetched_at : null };
+}
+
+function readConfigTemplate() {
+  const buf = readSmallRegularFile(toNative(rawConfigTemplate || ''), CONFIG_MAX_BYTES);
+  return buf ? buf.toString('utf8') : '';
+}
+
+function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function pathLexExists(p) {
+  try { fs.lstatSync(p); return true; } catch (_) { return false; }
+}
+
+function getWorkerConfigSnapshot() {
+  const loc = resolveWorkerConfigPath();
+  const buf = loc.path ? readSmallRegularFile(loc.path, CONFIG_MAX_BYTES) : null;
+  const text = buf ? stripBom(buf.toString('utf8')) : '';
+  const parsed = parseWorkerConfig(text);
+
+  const codexHome = resolveCodexHome();
+  const codexCfgPath = path.join(codexHome, 'config.toml');
+  const codexBuf = readSmallRegularFile(codexCfgPath, CONFIG_MAX_BYTES);
+  const codexTop = codexBuf ? parseCodexTopLevel(stripBom(codexBuf.toString('utf8'))) : { model: '', effort: '' };
+
+  const modelsPath = path.join(codexHome, 'models_cache.json');
+  const catalog = parseModelsCache(readSmallRegularFile(modelsPath, MODELS_CACHE_MAX_BYTES));
+
+  return {
+    path: loc.path,
+    exists: Boolean(buf),
+    disabled: loc.disabled,
+    writable: !loc.disabled && Boolean(loc.path),
+    etag: buf ? sha256Hex(buf) : MISSING_ETAG,
+    scenes: parsed.scenes,
+    audit: parsed.audit,
+    builtin_effort: Object.assign({}, BUILTIN_SCENE_EFFORT),
+    codex_defaults: {
+      model: codexTop.model,
+      effort: codexTop.effort,
+      config_path: codexCfgPath,
+      found: Boolean(codexBuf),
+    },
+    models: catalog.models,
+    models_source: catalog.models.length > 0 ? modelsPath : '',
+    models_fetched_at: catalog.fetchedAt,
+    allowed_efforts: ALLOWED_EFFORTS.slice(),
+  };
+}
+
+function saveWorkerConfig(req) {
+  const loc = resolveWorkerConfigPath();
+  if (loc.disabled || !loc.path) {
+    throw new WorkerConfigError(403, 'DISABLED', 'config file is disabled (CODEX_WORKER_CONFIG is set to an empty value)');
+  }
+  if (!req || typeof req !== 'object' || Array.isArray(req) || typeof req.base_etag !== 'string' || !Array.isArray(req.changes)) {
+    throw new WorkerConfigError(400, 'INVALID_ARGUMENT', 'base_etag and changes are required');
+  }
+  const current = readSmallRegularFile(loc.path, CONFIG_MAX_BYTES);
+  if (!current && pathLexExists(loc.path)) {
+    throw new WorkerConfigError(500, 'IO', `config path is not a regular file or is too large: ${loc.path}`);
+  }
+  const currentEtag = current ? sha256Hex(current) : MISSING_ETAG;
+  if (currentEtag !== req.base_etag) {
+    throw new WorkerConfigError(409, 'CONFLICT', 'config.toml changed since it was loaded; reload and try again');
+  }
+  const baseText = current ? current.toString('utf8') : readConfigTemplate();
+  const nextText = applyConfigChanges(baseText, req.changes);
+
+  const dir = path.dirname(loc.path);
+  const tmp = path.join(dir, `.config.toml.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+  let fd = null;
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fd = fs.openSync(tmp, 'wx', 0o600);
+    fs.writeFileSync(fd, nextText, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    try {
+      fs.renameSync(tmp, loc.path);
+    } catch (err) {
+      if (process.platform !== 'win32') throw err;
+      fs.copyFileSync(tmp, loc.path);
+      fs.rmSync(tmp, { force: true });
+    }
+  } catch (err) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch (_) {} }
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    throw new WorkerConfigError(500, 'IO', `failed to write ${loc.path}: ${err && err.message ? err.message : err}`);
+  }
+  return getWorkerConfigSnapshot();
+}
+
+function getRawHeaders(req, name) {
+  const target = name.toLowerCase();
+  const out = [];
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    if (req.rawHeaders[i].toLowerCase() === target) out.push(req.rawHeaders[i + 1]);
+  }
+  return out;
+}
+
+function safeTokenEqual(a, b) {
+  const ab = Buffer.from(String(a), 'utf8');
+  const bb = Buffer.from(String(b), 'utf8');
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+function send(res, code, ctype, body, headOnly, csp, allow) {
   const buf = body || Buffer.alloc(0);
   const headers = {
     'Content-Length': String(buf.length),
@@ -2259,22 +3137,19 @@ function send(res, code, ctype, body, headOnly, csp) {
     'Connection': 'close',
   };
   if (ctype) headers['Content-Type'] = ctype;
-  if (code === 405) headers['Allow'] = 'GET, HEAD';
+  if (code === 405) headers['Allow'] = allow || 'GET, HEAD';
   if (csp) headers['Content-Security-Policy'] = csp;
   res.writeHead(code, headers);
   if (!headOnly && buf.length > 0) res.end(buf);
   else res.end();
 }
 
-function sendJson(res, code, obj, headOnly) {
-  send(res, code, 'application/json; charset=utf-8', Buffer.from(JSON.stringify(obj), 'utf8'), headOnly);
+function sendJson(res, code, obj, headOnly, allow) {
+  send(res, code, 'application/json; charset=utf-8', Buffer.from(JSON.stringify(obj), 'utf8'), headOnly, null, allow);
 }
 
 function hostOk(req, res) {
-  const hosts = [];
-  for (let i = 0; i < req.rawHeaders.length; i += 2) {
-    if (req.rawHeaders[i].toLowerCase() === 'host') hosts.push(req.rawHeaders[i + 1].trim().toLowerCase());
-  }
+  const hosts = getRawHeaders(req, 'host').map((h) => h.trim().toLowerCase());
   const ok = hosts.length === 1 && (
     hosts[0] === `127.0.0.1:${boundPort}` ||
     hosts[0] === `localhost:${boundPort}` ||
@@ -2284,19 +3159,106 @@ function hostOk(req, res) {
   return ok;
 }
 
+function handlePostConfig(req, res) {
+  const allowedOrigins = new Set([`http://127.0.0.1:${boundPort}`, `http://localhost:${boundPort}`]);
+  if (boundPort === 80) {
+    allowedOrigins.add('http://127.0.0.1');
+    allowedOrigins.add('http://localhost');
+  }
+  const origins = getRawHeaders(req, 'origin');
+  if (origins.length !== 1 || !allowedOrigins.has(origins[0].trim().toLowerCase())) {
+    sendJson(res, 403, { error: 'forbidden origin', code: 'FORBIDDEN' }, false);
+    return;
+  }
+  const tokens = getRawHeaders(req, 'x-cw-write-token');
+  if (tokens.length !== 1 || !safeTokenEqual(tokens[0].trim(), WRITE_TOKEN)) {
+    sendJson(res, 403, { error: 'invalid write token', code: 'FORBIDDEN' }, false);
+    return;
+  }
+  const ctypes = getRawHeaders(req, 'content-type');
+  const media = ctypes.length === 1 ? ctypes[0].split(';', 1)[0].trim().toLowerCase() : '';
+  if (media !== 'application/json') {
+    sendJson(res, 415, { error: 'content-type must be application/json', code: 'INVALID_ARGUMENT' }, false);
+    return;
+  }
+  if (getRawHeaders(req, 'transfer-encoding').length > 0) {
+    sendJson(res, 411, { error: 'content-length required', code: 'INVALID_ARGUMENT' }, false);
+    return;
+  }
+  const clens = getRawHeaders(req, 'content-length');
+  if (clens.length !== 1 || !/^[0-9]+$/.test(clens[0].trim())) {
+    sendJson(res, 411, { error: 'content-length required', code: 'INVALID_ARGUMENT' }, false);
+    return;
+  }
+  const clen = Number(clens[0].trim());
+  if (!Number.isFinite(clen) || clen > CONFIG_BODY_MAX_BYTES) {
+    sendJson(res, 413, { error: 'request body too large', code: 'INVALID_ARGUMENT' }, false);
+    return;
+  }
+  const chunks = [];
+  let total = 0;
+  let done = false;
+  const finishErr = (status, code, msg) => {
+    if (done) return;
+    done = true;
+    if (!res.headersSent) sendJson(res, status, { error: msg, code }, false);
+  };
+  req.on('data', (chunk) => {
+    if (done) return;
+    total += chunk.length;
+    if (total > CONFIG_BODY_MAX_BYTES) {
+      finishErr(413, 'INVALID_ARGUMENT', 'request body too large');
+      req.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
+  req.on('error', () => finishErr(400, 'INVALID_ARGUMENT', 'failed to read request body'));
+  req.on('end', () => {
+    if (done) return;
+    done = true;
+    const buf = Buffer.concat(chunks);
+    if (buf.length !== clen) {
+      sendJson(res, 400, { error: 'incomplete request body', code: 'INVALID_ARGUMENT' }, false);
+      return;
+    }
+    let bodyObj;
+    try {
+      bodyObj = JSON.parse(buf.toString('utf8'));
+    } catch (_) {
+      sendJson(res, 400, { error: 'invalid JSON body', code: 'INVALID_ARGUMENT' }, false);
+      return;
+    }
+    try {
+      const snap = saveWorkerConfig(bodyObj);
+      sendJson(res, 200, snap, false);
+    } catch (err) {
+      if (err instanceof WorkerConfigError) {
+        sendJson(res, err.status, { error: err.message, code: err.code }, false);
+      } else {
+        sendJson(res, 500, { error: err && err.message ? err.message : String(err), code: 'IO' }, false);
+      }
+    }
+  });
+}
+
 function handleRequest(req, res) {
   if (!hostOk(req, res)) return;
   const headOnly = req.method === 'HEAD';
-  if (req.method !== 'GET' && !headOnly) {
-    sendJson(res, 405, { error: 'method not allowed' }, false);
-    return;
-  }
   let parsed;
   try { parsed = new URL(req.url || '/', 'http://127.0.0.1'); } catch (_) {
     send(res, 400, 'text/plain; charset=utf-8', Buffer.from('bad request'), headOnly);
     return;
   }
   const p = parsed.pathname;
+  if (req.method === 'POST' && p === '/api/config') {
+    handlePostConfig(req, res);
+    return;
+  }
+  if (req.method !== 'GET' && !headOnly) {
+    sendJson(res, 405, { error: 'method not allowed' }, false, p === '/api/config' ? 'GET, HEAD, POST' : 'GET, HEAD');
+    return;
+  }
   if (p === '/' || p === '/index.html') {
     send(res, 200, 'text/html; charset=utf-8', readBytes(viewerHtml, 0, false).buf, headOnly, CSP);
   } else if (p === '/api/meta') {
@@ -2308,11 +3270,15 @@ function handleRequest(req, res) {
       ledger_bytes: exists ? fs.statSync(auditFile).size : 0,
       sessions_enabled: sessionsEnabled,
       active_supported: true,
+      config_supported: true,
+      write_token: WRITE_TOKEN,
       server: 'audit_codex.sh',
       script_path: process.env.ACW_SERVE_SCRIPT || '',
       runtime: 'node',
       api_version: 1,
     }, headOnly);
+  } else if (p === '/api/config') {
+    sendJson(res, 200, getWorkerConfigSnapshot(), headOnly);
   } else if (p === '/api/ledger') {
     const body = isFile(auditFile) ? readBytes(auditFile, 0, false).buf : Buffer.alloc(0);
     send(res, 200, 'application/x-ndjson; charset=utf-8', body, headOnly);
@@ -2853,6 +3819,7 @@ if [[ "$ACTION" == "show" ]]; then
           antigravity_trajectory_id) R_TRAJ="$v" ;;
           antigravity_project_id) R_PROJ="$v" ;;
           claude_session_id) R_CC_SESSION="$v" ;;
+          claude_session_title) R_CC_TITLE="$v" ;;
           claude_entrypoint) R_CC_ENTRY="$v" ;;
           mode) R_MODE="$v" ;;
           scene) R_SCENE="$v" ;;
@@ -2899,6 +3866,8 @@ if [[ "$ACTION" == "show" ]]; then
       echo "claude-code    : claude --resume $R_CC_SESSION"
     fi
   fi
+  [[ -n "$R_CC_TITLE" ]] && echo "cc_title       : $R_CC_TITLE"
+  [[ -n "$R_CC_SESSION" && -n "$R_CC_ENTRY" ]] && echo "cc_entrypoint  : $R_CC_ENTRY"
   echo "mode / scene   : $R_MODE / ${R_SCENE:--}"
   [[ -n "$R_LABEL" ]] && echo "label          : $R_LABEL"
   echo "model / effort : ${R_EFF_MODEL:--} (req: ${R_REQ_MODEL:--}) / ${R_EFF_EFFORT:--} (req: ${R_REQ_EFFORT:--})"
@@ -3246,6 +4215,7 @@ awk '
     if (f_grep != "") {
       if (index(tolower(r["label"]), f_grep) == 0 &&
           index(tolower(r["antigravity_conversation_title"]), f_grep) == 0 &&
+          index(tolower(r["claude_session_title"]), f_grep) == 0 &&
           index(tolower(r["prompt_preview"]), f_grep) == 0 &&
           !file_contains_ci(r["prompt_file"], f_grep) &&
           !file_contains_ci(r["out_file"], f_grep)) {
@@ -3368,7 +4338,3 @@ awk '
     print_group_table("By repo", rp_cnt, rp_ok, rp_tok)
   }
 ' "$AUDIT_FILE"
-          claude_session_title) R_CC_TITLE="$v" ;;
-  [[ -n "$R_CC_TITLE" ]] && echo "cc_title       : $R_CC_TITLE"
-  [[ -n "$R_CC_SESSION" && -n "$R_CC_ENTRY" ]] && echo "cc_entrypoint  : $R_CC_ENTRY"
-          index(tolower(r["claude_session_title"]), f_grep) == 0 &&

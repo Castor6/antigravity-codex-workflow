@@ -1,5 +1,5 @@
 import { FolderGit2, Layers, X } from 'lucide-react';
-import type { Filters, HostFilter, ProjectSummary } from '../../lib/grouping';
+import type { Filters, HostFilter, ProjectSummary, StatusFilter } from '../../lib/grouping';
 import { useI18n } from '../../lib/i18n';
 import { formatRelative } from '../../lib/format';
 import { useNow } from '../../lib/polling';
@@ -52,6 +52,29 @@ export function RangeSelect({ value, onChange }: { value: number | null; onChang
       value={current}
       onChange={(v) => onChange(v === 'all' ? null : Number(v))}
       options={options}
+    />
+  );
+}
+
+const STATUS_OPTIONS: {
+  value: StatusFilter;
+  key: 'status_all' | 'status_ok' | 'status_failed' | 'status_interrupted' | 'status_running';
+}[] = [
+  { value: 'all', key: 'status_all' },
+  { value: 'ok', key: 'status_ok' },
+  { value: 'failed', key: 'status_failed' },
+  { value: 'interrupted', key: 'status_interrupted' },
+  { value: 'running', key: 'status_running' },
+];
+
+export function StatusSelect({ value, onChange }: { value: StatusFilter; onChange: (status: StatusFilter) => void }) {
+  const { t } = useI18n();
+  return (
+    <Select
+      ariaLabel={t('filter_status')}
+      value={value}
+      onChange={(v) => onChange(v as StatusFilter)}
+      options={STATUS_OPTIONS.map((o) => ({ value: o.value, label: t(o.key) }))}
     />
   );
 }

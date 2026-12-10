@@ -20,6 +20,7 @@ jobs:
     outputs:
       run_unix: ${{ steps.changes.outputs.run_unix }}
       run_windows: ${{ steps.changes.outputs.run_windows }}
+      run_audit_app: ${{ steps.changes.outputs.run_audit_app }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -122,31 +123,33 @@ jobs:
           before = os.environ.get("PUSH_BEFORE", "")
           sha = os.environ.get("GITHUB_SHA", "")
 
-          def write_outputs(run_unix: bool, run_windows: bool, reason: str) -> None:
+          def write_outputs(run_unix: bool, run_windows: bool, run_audit_app: bool, reason: str) -> None:
               unix_val = "true" if run_unix else "false"
               win_val = "true" if run_windows else "false"
+              app_val = "true" if run_audit_app else "false"
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                   fh.write(f"run_unix={unix_val}\n")
                   fh.write(f"run_windows={win_val}\n")
-              print(f"run_unix={unix_val}, run_windows={win_val} ({reason})")
+                  fh.write(f"run_audit_app={app_val}\n")
+              print(f"run_unix={unix_val}, run_windows={win_val}, run_audit_app={app_val} ({reason})")
 
           if event == "workflow_dispatch":
-              write_outputs(True, True, "manual workflow_dispatch always runs full test suite")
+              write_outputs(True, True, True, "manual workflow_dispatch always runs full test suite")
               sys.exit(0)
 
           if event == "pull_request":
               proc = subprocess.run(["git", "rev-parse", "HEAD^1"], capture_output=True, text=True)
               if proc.returncode != 0:
-                  write_outputs(True, True, "unable to resolve PR merge base")
+                  write_outputs(True, True, True, "unable to resolve PR merge base")
                   sys.exit(0)
               base, head = proc.stdout.strip(), "HEAD"
           elif event == "push":
               if not before or set(before) == {"0"}:
-                  write_outputs(True, True, "no previous push SHA available")
+                  write_outputs(True, True, True, "no previous push SHA available")
                   sys.exit(0)
               base, head = before, sha or "HEAD"
           else:
-              write_outputs(True, True, f"unhandled event {event!r}")
+              write_outputs(True, True, True, f"unhandled event {event!r}")
               sys.exit(0)
 
           diff = subprocess.run(
@@ -154,12 +157,12 @@ jobs:
               capture_output=True,
           )
           if diff.returncode != 0:
-              write_outputs(True, True, "git diff failed; falling back to full test suite")
+              write_outputs(True, True, True, "git diff failed; falling back to full test suite")
               sys.exit(0)
 
           changed = [p for p in diff.stdout.decode("utf-8", errors="surrogateescape").split("\0") if p]
           if not changed:
-              write_outputs(True, True, "no changed paths detected; falling back to full test suite")
+              write_outputs(True, True, True, "no changed paths detected; falling back to full test suite")
               sys.exit(0)
 
           DOC_ONLY_EXACT = {"AGENTS.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE"}
@@ -187,13 +190,25 @@ jobs:
               re.compile(r"\Atests/[^/]+\.test\.ps1\Z"),
           )
 
+          AUDIT_APP_ONLY_EXACT = {
+              "mcp_config.json",
+              "scripts/audit-app.html",
+              "scripts/mcp-server.mjs",
+          }
+          AUDIT_APP_ONLY_PATTERNS = (
+              re.compile(r"\Aaudit-app/.+\Z"),
+              re.compile(r"\A\.antigravity-plugin/.+\Z"),
+          )
+
           def matches(path: str, exact: set, patterns: tuple) -> bool:
               return path in exact or any(p.match(path) for p in patterns)
 
           run_unix = False
           run_windows = False
+          run_audit_app = False
           unix_triggers = []
           win_triggers = []
+          app_triggers = []
 
           for path in changed:
               if matches(path, DOC_ONLY_EXACT, DOC_ONLY_PATTERNS):
@@ -204,22 +219,29 @@ jobs:
               elif matches(path, set(), WINDOWS_ONLY_PATTERNS):
                   run_windows = True
                   win_triggers.append(path)
+              elif matches(path, AUDIT_APP_ONLY_EXACT, AUDIT_APP_ONLY_PATTERNS):
+                  run_audit_app = True
+                  app_triggers.append(path)
               else:
-                  # Fail-closed: shared or unrecognized paths trigger both Unix and Windows suites.
+                  # Fail-closed: shared or unrecognized paths trigger all suites.
                   run_unix = True
                   run_windows = True
+                  run_audit_app = True
                   unix_triggers.append(path)
                   win_triggers.append(path)
+                  app_triggers.append(path)
 
-          if not run_unix and not run_windows:
-              write_outputs(False, False, f"docs-only changes: {', '.join(changed)}")
+          if not run_unix and not run_windows and not run_audit_app:
+              write_outputs(False, False, False, f"docs-only changes: {', '.join(changed)}")
           else:
               parts = []
               if unix_triggers:
                   parts.append(f"unix=[{', '.join(unix_triggers)}]")
               if win_triggers:
                   parts.append(f"windows=[{', '.join(win_triggers)}]")
-              write_outputs(run_unix, run_windows, "; ".join(parts))
+              if app_triggers:
+                  parts.append(f"audit_app=[{', '.join(app_triggers)}]")
+              write_outputs(run_unix, run_windows, run_audit_app, "; ".join(parts))
           EOF
 
   test-linux:
@@ -286,10 +308,33 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File tests/install.test.ps1
 
+  test-audit-app:
+    needs: [preflight]
+    if: needs.preflight.outputs.run_audit_app == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: audit-app/package-lock.json
+      - name: Install dependencies and verify audit-app
+        working-directory: audit-app
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm run test:mcp
+          npm run test:ui
+      - name: Verify committed build artifacts are up to date
+        run: |
+          git diff --exit-code -- scripts/audit-app.html scripts/mcp-server.mjs skills/codex-worker/scripts/audit_viewer.html
+
   validate:
     name: validate
     if: always()
-    needs: [preflight, test-linux, test-macos-bash32, test-windows-ps51, test-windows-pwsh]
+    needs: [preflight, test-linux, test-macos-bash32, test-windows-ps51, test-windows-pwsh, test-audit-app]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all required checks succeeded
@@ -307,18 +352,21 @@ jobs:
           outputs = needs.get("preflight", {}).get("outputs", {})
           run_unix = outputs.get("run_unix")
           run_windows = outputs.get("run_windows")
-          if run_unix not in ("true", "false") or run_windows not in ("true", "false"):
-              print(f"Unexpected preflight outputs: run_unix={run_unix!r}, run_windows={run_windows!r}", file=sys.stderr)
+          run_audit_app = outputs.get("run_audit_app")
+          if run_unix not in ("true", "false") or run_windows not in ("true", "false") or run_audit_app not in ("true", "false"):
+              print(f"Unexpected preflight outputs: run_unix={run_unix!r}, run_windows={run_windows!r}, run_audit_app={run_audit_app!r}", file=sys.stderr)
               sys.exit(1)
 
           unix_allowed = {"success"} if run_unix == "true" else {"skipped", "success"}
           win_allowed = {"success"} if run_windows == "true" else {"skipped", "success"}
+          app_allowed = {"success"} if run_audit_app == "true" else {"skipped", "success"}
 
           expectations = {
               "test-linux": unix_allowed,
               "test-macos-bash32": unix_allowed,
               "test-windows-ps51": win_allowed,
               "test-windows-pwsh": win_allowed,
+              "test-audit-app": app_allowed,
           }
           failed = {
               name: needs.get(name, {}).get("result")
@@ -330,7 +378,7 @@ jobs:
               sys.exit(1)
 
           print(
-              f"CI gate passed (run_unix={run_unix}, run_windows={run_windows}):",
+              f"CI gate passed (run_unix={run_unix}, run_windows={run_windows}, run_audit_app={run_audit_app}):",
               {k: v.get("result") for k, v in needs.items()},
           )
           EOF

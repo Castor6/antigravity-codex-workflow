@@ -14,7 +14,7 @@
 - **跨平台零依赖封装**：功能完全对等的 `run_codex.sh`（macOS/Linux Bash 3.2+）与 `run_codex.ps1`（Windows PowerShell 5.1 / 7+），无需 Node.js 或额外运行环境。
 - **6 条开箱护栏**：隔离刷屏日志只回传干净终稿（省主 Agent 上下文）、双盲独立规划、前后端分工与小活不派阈值、防过度防御与测试预算、L0–L3 分级只读审查（2 轮熔断），以及统一批量 `imagegen` 出图。
 - **按场景配置额度**：可选的 `~/.codex-worker/config.toml` 统一管理各场景（`plan`、`backend`、`review.l1`–`l3`、`imagegen`）的模型与推理强度。
-- **本地审计账本与可视化面板**：每次调用自动静默记账到 `~/.codex-worker/audit.jsonl`，配套只读的 Codex 风格本地浏览器面板（`audit_codex --serve`），支持按会话实时回放 rollout 轨迹。
+- **本地审计账本与可视化面板**：每次调用自动静默记账到 `~/.codex-worker/audit.jsonl`，配套统一的单文件本地浏览器面板（`audit_codex --serve`）与 Antigravity 插件视图，支持按会话实时回放 rollout 轨迹与可视化编辑 `config.toml` 模型配置。
 - **零常驻注入**：不带 Hook、不启 MCP Server、不修改全局 Rules，也不留后台常驻进程。
 
 ### 为什么不直接调 `codex exec`？
@@ -314,8 +314,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\co
 
 - **启动参数与复用**：默认端口段遇到同一审计目录且 `--no-sessions` 设置一致的已有实例会自动复用；可用 `--port <N>` 指定端口、`--no-open` 跳过自动打开浏览器、`--no-sessions` 禁止读取 `$CODEX_HOME/sessions` 并关闭轨迹时间线。
 - **快捷键与直达链接**：`/` 或 `Ctrl/⌘+K` 打开搜索面板；`j`/`k` 切换会话；`Esc` 先关闭详情抽屉、再按一次返回概览；兼容旧的 `#run=<id>` 链接直达对应会话。
-- **单文件离线查看**：整个页面打包在单文件 [`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html)（无 CDN、无需构建），直接用浏览器打开并拖入 `audit.jsonl` 即可离线浏览。
-- **只读与安全隔离**：仅监听 `127.0.0.1`，拒绝非本机 `Host` 头（防 DNS rebinding）、不返回任何 CORS 头、只读取审计目录内的快照文件，并在未传 `--no-sessions` 时仅按已登记/活跃任务的 `session_id` UUID 精确只读 `$CODEX_HOME/sessions` 中对应的 `rollout-*-<session_id>.jsonl`（拒绝符号链接与路径越界，自动剔除 `encrypted_content`/`world_state` 等大字段）。
+- **统一单文件与模型配置编辑**：整个页面打包在单文件 [`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html)（与 Antigravity 插件共用同一套 UI，无 CDN），支持在「模型配置」页直接可视化修改 `~/.codex-worker/config.toml`（当 `CODEX_WORKER_CONFIG` 设为空时自动只读）。
+- **本机安全隔离边界**：仅监听 `127.0.0.1`，拒绝非本机 `Host` 头（防 DNS rebinding）、不返回任何 CORS 头；`POST /api/config` 受同源 `Origin`、进程随机 `X-CW-Write-Token`、`Content-Type`、16 KiB 体积上限及 ETag 并发冲突保护；快照只读取审计目录内文件，并在未传 `--no-sessions` 时仅按已登记/活跃任务的 `session_id` UUID 精确只读 `$CODEX_HOME/sessions` 中对应的 `rollout-*-<session_id>.jsonl`（拒绝符号链接与路径越界，自动剔除 `encrypted_content`/`world_state` 等大字段）。
 
 </details>
 

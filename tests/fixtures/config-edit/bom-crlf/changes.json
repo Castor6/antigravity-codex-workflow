@@ -1,0 +1,12 @@
+[
+  {
+    "section": "default",
+    "key": "effort",
+    "value": "low"
+  },
+  {
+    "section": "audit",
+    "key": "mode",
+    "value": "full"
+  }
+]

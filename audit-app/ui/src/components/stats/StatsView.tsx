@@ -6,7 +6,7 @@ import { useI18n } from '../../lib/i18n';
 import type { Run } from '../../lib/model';
 import { useElementWidth } from '../../lib/useElementWidth';
 import { cx, Segmented } from '../common/primitives';
-import { FacetChips, RangeSelect } from '../layout/controls';
+import { FacetChips, RangeSelect, StatusSelect } from '../layout/controls';
 
 interface Bucket {
   start: number;
@@ -326,6 +326,7 @@ export function StatsView({
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <div className="flex flex-wrap items-center gap-2 px-3 pt-2.5 pb-2">
         <RangeSelect value={filters.rangeDays} onChange={(rangeDays) => onFilters({ rangeDays })} />
+        <StatusSelect value={filters.status} onChange={(status) => onFilters({ status })} />
         <FacetChips filters={filters} onChange={onFilters} />
       </div>
       <div className="flex flex-col gap-3 px-3 pb-4">

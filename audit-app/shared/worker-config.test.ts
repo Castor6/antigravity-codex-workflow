@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   applyConfigChanges,
   parseCodexTopLevel,
@@ -7,6 +10,22 @@ import {
   resolveEffective,
   validateConfigChange,
 } from './worker-config';
+import type { WorkerConfigChange } from './types';
+
+function findRepoRoot(): string {
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 8; i += 1) {
+    if (fs.existsSync(path.join(dir, 'tests', 'fixtures', 'config-edit'))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  throw new Error('Could not locate tests/fixtures/config-edit from ' + import.meta.url);
+}
+
+const REPO_ROOT = findRepoRoot();
+const FIXTURES_DIR = path.join(REPO_ROOT, 'tests', 'fixtures', 'config-edit');
+const TEMPLATE_PATH = path.join(REPO_ROOT, 'skills', 'codex-worker', 'config.example.toml');
 
 const SAMPLE = [
   'model = "early-default"   # before any header counts as [default]',
@@ -42,56 +61,68 @@ test('parseWorkerConfig mirrors the wrapper parser semantics', () => {
   assert.equal(parsed.audit.retention_days, '90');
 });
 
-test('applyConfigChanges edits in place and keeps comments, quoting style for new lines', () => {
-  const out = applyConfigChanges(SAMPLE, [
-    { section: 'default', key: 'model', value: 'gpt-7' },
-    { section: 'review.l1', key: 'effort', value: 'xhigh' },
-    { section: 'plan', key: 'effort', value: 'max' },
-    { section: 'backend', key: 'effort', value: '' },
-    { section: 'audit', key: 'retention_days', value: '30' },
-  ]);
-  const lines = out.split('\n');
-  assert.ok(lines.includes('model = "gpt-7"  # keep me'), 'replaces the value but keeps the trailing comment');
-  assert.ok(lines.includes('model = "early-default"   # before any header counts as [default]'), 'only the last occurrence is rewritten');
-  assert.ok(lines.includes('effort = medium # bare value with comment'), 'earlier duplicate stays untouched');
-  assert.ok(lines.includes('effort = "xhigh"'), 'last duplicate is the one rewritten');
-  assert.match(out, /\[backend\]\nmodel = "codex#fast"\neffort = ""\n/);
-  assert.match(out, /\n\n\[plan\]\neffort = "max"\n$/);
-  assert.ok(lines.includes('retention_days = 30'));
+test('shared config-edit fixtures match applyConfigChanges and validation', () => {
+  const cases = fs
+    .readdirSync(FIXTURES_DIR, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort();
+  assert.ok(cases.length >= 15, `expected shared fixture cases, found ${cases.length}`);
 
-  const reparsed = parseWorkerConfig(out);
-  assert.equal(reparsed.scenes.default.model, 'gpt-7');
-  assert.equal(reparsed.scenes['review.l1'].effort, 'xhigh');
-  assert.equal(reparsed.scenes.plan.effort, 'max');
-  assert.equal(reparsed.audit.retention_days, '30');
-});
+  for (const name of cases) {
+    const dir = path.join(FIXTURES_DIR, name);
+    const inputPath = path.join(dir, 'input.toml');
+    const changesPath = path.join(dir, 'changes.json');
+    const expectedPath = path.join(dir, 'expected.toml');
+    const errorPath = path.join(dir, 'expected-error.txt');
 
-test('applyConfigChanges preserves BOM and CRLF line endings', () => {
-  const crlf = '﻿[default]\r\nmodel = "a"\r\n';
-  const out = applyConfigChanges(crlf, [
-    { section: 'default', key: 'effort', value: 'low' },
-    { section: 'audit', key: 'mode', value: 'full' },
-  ]);
-  assert.equal(out, '﻿[default]\r\nmodel = "a"\r\neffort = "low"\r\n\r\n[audit]\r\nmode = "full"\r\n');
-});
+    const hasInput = fs.existsSync(inputPath);
+    const baseText = hasInput
+      ? fs.readFileSync(inputPath, 'utf8')
+      : fs.readFileSync(TEMPLATE_PATH, 'utf8');
+    const changes = JSON.parse(fs.readFileSync(changesPath, 'utf8')) as WorkerConfigChange[];
 
-test('validateConfigChange rejects injection and out-of-range values', () => {
-  const bad = [
-    { section: 'default', key: 'model', value: 'x"\n[audit]' },
-    { section: 'default', key: 'model', value: '-leading-dash' },
-    { section: 'default', key: 'effort', value: 'extreme' },
-    { section: 'audit', key: 'mode', value: 'verbose' },
-    { section: 'audit', key: 'raw_log', value: 'sometimes' },
-    { section: 'audit', key: 'retention_days', value: '-1' },
-    { section: 'audit', key: 'retention_days', value: '1e3' },
-    { section: 'audit', key: 'dir', value: '/tmp' },
-    { section: 'audit', key: 'model', value: 'gpt' },
-    { section: 'imagegen', key: 'mode', value: 'full' },
-    { section: 'unknown', key: 'model', value: 'gpt' },
-  ];
-  for (const change of bad) {
-    assert.throws(() => validateConfigChange(change as never), Error, JSON.stringify(change));
+    if (fs.existsSync(errorPath)) {
+      const expectedErr = fs.readFileSync(errorPath, 'utf8').trim();
+      assert.throws(
+        () => applyConfigChanges(baseText, changes),
+        (err: unknown) => {
+          assert.ok(err instanceof Error, `fixture ${name}: expected Error`);
+          assert.ok(
+            err.message.includes(expectedErr),
+            `fixture ${name}: expected "${err.message}" to include "${expectedErr}"`,
+          );
+          return true;
+        },
+        `fixture ${name} should reject`,
+      );
+    } else {
+      const actual = applyConfigChanges(baseText, changes);
+      const expected = fs.readFileSync(expectedPath, 'utf8');
+      if (hasInput) {
+        assert.equal(actual, expected, `fixture ${name} byte-for-byte output`);
+      } else {
+        // Missing-file case seeds from config.example.toml whose checkout EOL may be CRLF on Windows.
+        assert.equal(
+          actual.replace(/\r\n/g, '\n'),
+          expected.replace(/\r\n/g, '\n'),
+          `fixture ${name} seeded template output`,
+        );
+      }
+      // Every valid edit output must parse cleanly with the changed values applied.
+      const reparsed = parseWorkerConfig(actual);
+      for (const ch of changes) {
+        const expectedVal = ch.key === 'retention_days' && ch.value === '' ? '0' : ch.value;
+        if (ch.section === 'audit') {
+          assert.equal(reparsed.audit[ch.key as keyof typeof reparsed.audit], expectedVal, `${name} reparsed audit.${ch.key}`);
+        } else {
+          assert.equal(reparsed.scenes[ch.section][ch.key as 'model' | 'effort'], expectedVal, `${name} reparsed ${ch.section}.${ch.key}`);
+        }
+      }
+    }
   }
+
+  // Positive edge checks for valid values not covered by rejection fixtures.
   validateConfigChange({ section: 'review.l3', key: 'model', value: 'openai/gpt-6.2:latest' });
   validateConfigChange({ section: 'default', key: 'effort', value: '' });
   validateConfigChange({ section: 'audit', key: 'retention_days', value: '0' });

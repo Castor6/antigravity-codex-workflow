@@ -8,6 +8,16 @@ const outFile = path.resolve(__dirname, '../../scripts/mcp-server.mjs');
 
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 
+const normalizeTomlLf = {
+  name: 'normalize-toml-lf',
+  setup(buildApi) {
+    buildApi.onLoad({ filter: /\.toml$/ }, (args) => ({
+      contents: fs.readFileSync(args.path, 'utf8').replace(/\r\n/g, '\n'),
+      loader: 'text',
+    }));
+  },
+};
+
 await build({
   entryPoints: [path.resolve(__dirname, 'server.ts')],
   outfile: outFile,
@@ -16,7 +26,7 @@ await build({
   format: 'esm',
   target: 'node20',
   minify: false,
-  loader: { '.toml': 'text' },
+  plugins: [normalizeTomlLf],
   banner: {
     js: [
       '#!/usr/bin/env node',
@@ -26,6 +36,9 @@ await build({
     ].join('\n'),
   },
 });
+
+const built = fs.readFileSync(outFile, 'utf8').replace(/\r\n/g, '\n');
+fs.writeFileSync(outFile, built, 'utf8');
 
 if (process.platform !== 'win32') {
   fs.chmodSync(outFile, 0o755);

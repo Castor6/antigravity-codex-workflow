@@ -1,0 +1,8 @@
+[default]
+model = "gpt-6.2-sol"
+
+[plan]
+effort = "max"
+
+[review.l3]
+model = "gpt-pro"

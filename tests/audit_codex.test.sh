@@ -680,7 +680,7 @@ set -e
 assert_eq "$RC_BAD_PORT" "2" "--serve rejects --port above 65535"
 assert_eq "$RC_SERVE_CONFLICT" "2" "--serve conflicts with --stats"
 
-# Missing/stubbed runtimes exit 1 with offline viewer guidance (no crash).
+# Missing/stubbed runtimes exit 1 with CLI fallback guidance (no crash).
 NO_RT_BIN="$TMP_ROOT/no-rt-bin"
 mkdir -p -- "$NO_RT_BIN"
 for rt in python3 python node; do
@@ -694,7 +694,8 @@ set -e
 assert_eq "$RC_NO_RT" "1" "--serve exits 1 when python3/python/node are unusable stubs"
 assert_contains "$NO_RT_OUT" "requires python3" "--serve missing-runtime error names python3 and node"
 assert_contains "$NO_RT_OUT" "or node" "--serve missing-runtime error mentions node fallback"
-assert_contains "$NO_RT_OUT" "offline fallback:" "--serve missing-runtime error includes offline viewer fallback"
+assert_contains "$NO_RT_OUT" "--recent" "--serve missing-runtime error suggests --recent"
+assert_contains "$NO_RT_OUT" "--stats" "--serve missing-runtime error suggests --stats"
 
 TEST_PYTHON=""
 TEST_IS_DARWIN=0
@@ -844,15 +845,19 @@ JS
   FAKE_CODEX_HOME="$TMP_ROOT/fake-codex-home"
   TODAY_PATH="$(date -u '+%Y/%m/%d')"
   mkdir -p -- "$FAKE_CODEX_HOME/sessions/$TODAY_PATH" "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01"
+  printf 'model = "gpt-codex-default"\nmodel_reasoning_effort = "medium"\n\n[tui]\nmodel = "ignored"\n' >"$FAKE_CODEX_HOME/config.toml"
+  cat >"$FAKE_CODEX_HOME/models_cache.json" <<'MCJSON'
+{"fetched_at":"2026-12-07T15:51:03Z","models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","description":"Fast","default_reasoning_level":"low","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"ultra"}]},{"slug":"hidden-model","visibility":"hide","supported_reasoning_levels":[]}]}
+MCJSON
   ln -s "$SECRET_FILE" "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01/prompt.txt"
   printf '{"schema_version":1,"run_id":"20261202T150000Z_escape01","started_at":"2026-12-02T15:00:00Z","status":"ok","prompt_preview":"escape","prompt_file":"%s","out_file":"","log_file":""}\n' "$SECRET_FILE" >>"$AUDIT_DIR/audit.jsonl"
   printf '{"schema_version":1,"run_id":"20261202T150000Z_symlnk01","started_at":"2026-12-02T15:00:00Z","status":"ok","prompt_preview":"symlink","prompt_file":"%s","out_file":"","log_file":""}\n' "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01/prompt.txt" >>"$AUDIT_DIR/audit.jsonl"
+  printf '{"schema_version":1,"run_id":"20261202T150001Z_cctitl01","started_at":"2026-12-02T15:00:01Z","status":"ok","caller":"claude-code","claude_session_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","claude_session_title":"Serve Ledger Claude Title","prompt_preview":"cc","prompt_file":"","out_file":"","log_file":""}\n' >>"$AUDIT_DIR/audit.jsonl"
 
   # Synthetic rollout fixture for RUN_ID_1 ($SESS_1) + symlinked rollout escape fixture.
   SESS_SYM_UUID="99999999-2222-3333-4444-555555555555"
   printf '{"schema_version":1,"run_id":"20261202T150002Z_symtrc01","started_at":"2026-12-02T15:00:02Z","status":"ok","session_id":"%s","prompt_preview":"symtrace","prompt_file":"","out_file":"","log_file":""}\n' "$SESS_SYM_UUID" >>"$AUDIT_DIR/audit.jsonl"
   ln -s "$SECRET_FILE" "$FAKE_CODEX_HOME/sessions/$TODAY_PATH/rollout-2026-12-02T15-00-02-$SESS_SYM_UUID.jsonl"
-  printf '{"schema_version":1,"run_id":"20261202T150001Z_cctitl01","started_at":"2026-12-02T15:00:01Z","status":"ok","caller":"claude-code","claude_session_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","claude_session_title":"Serve Ledger Claude Title","prompt_preview":"cc","prompt_file":"","out_file":"","log_file":""}\n' >>"$AUDIT_DIR/audit.jsonl"
   ROLLOUT_1="$FAKE_CODEX_HOME/sessions/$TODAY_PATH/rollout-2026-12-02T14-00-00-$SESS_1.jsonl"
   cat >"$ROLLOUT_1" <<'RJSONL'
 {"timestamp":"2026-12-02T14:00:00Z","type":"session_meta","payload":{"id":"meta","base_instructions":"BASE_INSTR_SHOULD_STRIP"}}
@@ -869,19 +874,340 @@ JS
 {"timestamp":"2026-12-02T14:00:08Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","duration_ms":7000}}
 RJSONL
 
+  run_config_http_suite() {
+    local port="$1"
+    local cfg_file="$2"
+    local disabled_port="$3"
+    local label="$4"
+    local fixtures_dir="$ROOT_DIR/tests/fixtures/config-edit"
+    local runner_out=""
+    local runner_rc=0
+    set +e
+    if [[ -n "$TEST_PYTHON" ]]; then
+      runner_out="$("$TEST_PYTHON" - "$port" "$cfg_file" "$disabled_port" "$fixtures_dir" <<'PY' 2>&1
+import json, os, re, socket, sys
+
+port = int(sys.argv[1])
+cfg_file = sys.argv[2]
+disabled_port = int(sys.argv[3])
+fixtures_dir = sys.argv[4]
+
+def raw_req(p, method, path, headers=None, body=b""):
+    hdrs = ["%s %s HTTP/1.1" % (method, path), "Host: 127.0.0.1:%d" % p]
+    for k, v in (headers or []):
+        hdrs.append("%s: %s" % (k, v))
+    hdrs.append("Connection: close")
+    payload = ("\r\n".join(hdrs) + "\r\n\r\n").encode("ascii") + body
+    s = socket.create_connection(("127.0.0.1", p), timeout=10)
+    try:
+        s.sendall(payload)
+        chunks = []
+        while True:
+            buf = s.recv(65536)
+            if not buf:
+                break
+            chunks.append(buf)
+    finally:
+        s.close()
+    raw = b"".join(chunks)
+    sep = raw.find(b"\r\n\r\n")
+    head = raw[:sep].decode("ascii", "replace") if sep >= 0 else raw.decode("ascii", "replace")
+    bdata = raw[sep + 4:] if sep >= 0 else b""
+    lines = head.split("\r\n")
+    status = int(lines[0].split(" ")[1]) if lines and len(lines[0].split(" ")) >= 2 else 0
+    hmap = {}
+    for ln in lines[1:]:
+        k, _, v = ln.partition(":")
+        hmap[k.strip().lower()] = v.strip()
+    return status, hmap, bdata
+
+fails = []
+checks = 0
+def check(cond, msg):
+    global checks
+    checks += 1
+    if not cond:
+        fails.append(msg)
+
+# 1. /api/meta exposes config_supported and 64-hex write_token
+st, _, b = raw_req(port, "GET", "/api/meta")
+meta = json.loads(b.decode("utf-8"))
+check(st == 200 and meta.get("config_supported") is True, "/api/meta config_supported=true")
+tok = meta.get("write_token", "")
+check(isinstance(tok, str) and bool(re.fullmatch(r"[0-9a-f]{64}", tok)), "/api/meta write_token is 64-hex")
+
+# 2. GET /api/config exposes codex_defaults and filtered models_cache
+st, _, b = raw_req(port, "GET", "/api/config")
+snap = json.loads(b.decode("utf-8"))
+check(st == 200, "GET /api/config returns 200")
+check(snap.get("codex_defaults", {}).get("model") == "gpt-codex-default", "codex_defaults.model")
+check(snap.get("codex_defaults", {}).get("effort") == "medium", "codex_defaults.effort")
+check(snap.get("codex_defaults", {}).get("found") is True, "codex_defaults.found")
+slugs = [m.get("slug") for m in snap.get("models", [])]
+check(slugs == ["gpt-6.2-sol"], "models filters visibility==list, got %r" % (slugs,))
+
+# 3. Run all shared fixtures in tests/fixtures/config-edit/
+origin = "http://127.0.0.1:%d" % port
+for name in sorted(os.listdir(fixtures_dir)):
+    cdir = os.path.join(fixtures_dir, name)
+    if not os.path.isdir(cdir):
+        continue
+    in_path = os.path.join(cdir, "input.toml")
+    ch_path = os.path.join(cdir, "changes.json")
+    exp_path = os.path.join(cdir, "expected.toml")
+    err_path = os.path.join(cdir, "expected-error.txt")
+    has_input = os.path.isfile(in_path)
+    if has_input:
+        with open(in_path, "rb") as f:
+            in_bytes = f.read()
+        with open(cfg_file, "wb") as f:
+            f.write(in_bytes)
+    else:
+        if os.path.lexists(cfg_file):
+            os.remove(cfg_file)
+    st, _, b = raw_req(port, "GET", "/api/config")
+    g = json.loads(b.decode("utf-8"))
+    check(st == 200, "fixture %s GET /api/config 200" % name)
+    if not has_input:
+        check(g.get("exists") is False and g.get("etag") == "missing", "fixture %s missing etag" % name)
+    with open(ch_path, "r", encoding="utf-8") as f:
+        changes = json.load(f)
+    body = json.dumps({"base_etag": g["etag"], "changes": changes}).encode("utf-8")
+    hdrs = [
+        ("Origin", origin),
+        ("X-CW-Write-Token", tok),
+        ("Content-Type", "application/json; charset=utf-8"),
+        ("Content-Length", str(len(body))),
+    ]
+    st, _, b = raw_req(port, "POST", "/api/config", hdrs, body)
+    resp = json.loads(b.decode("utf-8"))
+    if os.path.isfile(err_path):
+        with open(err_path, "r", encoding="utf-8") as f:
+            exp_err = f.read().strip()
+        check(st == 400 and resp.get("code") == "INVALID_ARGUMENT", "fixture %s expected 400 INVALID_ARGUMENT, got %s %r" % (name, st, resp))
+        check(exp_err in str(resp.get("error", "")), "fixture %s error %r missing %r" % (name, resp.get("error"), exp_err))
+    else:
+        check(st == 200, "fixture %s expected 200, got %s %r" % (name, st, resp))
+        with open(cfg_file, "rb") as f:
+            actual = f.read()
+        with open(exp_path, "rb") as f:
+            expected = f.read()
+        if has_input:
+            check(actual == expected, "fixture %s byte mismatch" % name)
+        else:
+            check(actual.replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n"), "fixture %s seeded mismatch" % name)
+
+# 4. HTTP guard & conflict cases
+with open(cfg_file, "wb") as f:
+    f.write(b'[default]\nmodel = "base"\n')
+st, _, b = raw_req(port, "GET", "/api/config")
+good_etag = json.loads(b.decode("utf-8"))["etag"]
+valid_body = json.dumps({"base_etag": good_etag, "changes": [{"section": "default", "key": "model", "value": "gpt-next"}]}).encode("utf-8")
+
+# 4a. Etag conflict
+conflict_body = json.dumps({"base_etag": "0" * 64, "changes": [{"section": "default", "key": "model", "value": "gpt-next"}]}).encode("utf-8")
+st, _, b = raw_req(port, "POST", "/api/config", [("Origin", origin), ("X-CW-Write-Token", tok), ("Content-Type", "application/json"), ("Content-Length", str(len(conflict_body)))], conflict_body)
+check(st == 409 and json.loads(b).get("code") == "CONFLICT", "etag conflict -> 409 CONFLICT, got %s" % st)
+
+# 4b. Wrong token
+st, _, b = raw_req(port, "POST", "/api/config", [("Origin", origin), ("X-CW-Write-Token", "0" * 64), ("Content-Type", "application/json"), ("Content-Length", str(len(valid_body)))], valid_body)
+check(st == 403 and json.loads(b).get("code") == "FORBIDDEN", "wrong token -> 403 FORBIDDEN, got %s" % st)
+
+# 4c. Wrong or missing Origin
+st, _, b = raw_req(port, "POST", "/api/config", [("Origin", "http://evil.example"), ("X-CW-Write-Token", tok), ("Content-Type", "application/json"), ("Content-Length", str(len(valid_body)))], valid_body)
+check(st == 403 and json.loads(b).get("code") == "FORBIDDEN", "wrong origin -> 403 FORBIDDEN, got %s" % st)
+st, _, b = raw_req(port, "POST", "/api/config", [("X-CW-Write-Token", tok), ("Content-Type", "application/json"), ("Content-Length", str(len(valid_body)))], valid_body)
+check(st == 403 and json.loads(b).get("code") == "FORBIDDEN", "missing origin -> 403 FORBIDDEN, got %s" % st)
+
+# 4d. Wrong Content-Type
+st, _, b = raw_req(port, "POST", "/api/config", [("Origin", origin), ("X-CW-Write-Token", tok), ("Content-Type", "text/plain"), ("Content-Length", str(len(valid_body)))], valid_body)
+check(st == 415 and json.loads(b).get("code") == "INVALID_ARGUMENT", "wrong content-type -> 415, got %s" % st)
+
+# 4e. Oversize body (> 16 KiB)
+big_body = b"{" + b" " * 17000 + b"}"
+st, _, b = raw_req(port, "POST", "/api/config", [("Origin", origin), ("X-CW-Write-Token", tok), ("Content-Type", "application/json"), ("Content-Length", str(len(big_body)))], b"")
+check(st == 413 and json.loads(b).get("code") == "INVALID_ARGUMENT", "oversize body -> 413, got %s" % st)
+
+# 4f. Missing Content-Length / chunked
+st, _, b = raw_req(port, "POST", "/api/config", [("Origin", origin), ("X-CW-Write-Token", tok), ("Content-Type", "application/json"), ("Transfer-Encoding", "chunked")], b"0\r\n\r\n")
+check(st == 411 and json.loads(b).get("code") == "INVALID_ARGUMENT", "chunked body -> 411, got %s" % st)
+
+# 4g. OPTIONS returns 405 with per-route Allow
+st, hmap, _ = raw_req(port, "OPTIONS", "/api/config", [("Origin", origin)])
+check(st == 405 and "POST" in hmap.get("allow", ""), "OPTIONS /api/config -> 405 Allow POST, got %s %r" % (st, hmap.get("allow")))
+st, hmap, _ = raw_req(port, "OPTIONS", "/api/meta", [("Origin", origin)])
+check(st == 405 and "POST" not in hmap.get("allow", ""), "OPTIONS /api/meta -> 405 Allow GET, HEAD, got %s %r" % (st, hmap.get("allow")))
+
+# 4h. Disabled config (CODEX_WORKER_CONFIG="")
+st, _, b = raw_req(disabled_port, "GET", "/api/meta")
+dtok = json.loads(b.decode("utf-8")).get("write_token", "")
+st, _, b = raw_req(disabled_port, "GET", "/api/config")
+dsnap = json.loads(b.decode("utf-8"))
+check(st == 200 and dsnap.get("disabled") is True and dsnap.get("writable") is False, "disabled GET /api/config")
+dbody = json.dumps({"base_etag": "missing", "changes": [{"section": "default", "key": "model", "value": "gpt-x"}]}).encode("utf-8")
+st, _, b = raw_req(disabled_port, "POST", "/api/config", [("Origin", "http://127.0.0.1:%d" % disabled_port), ("X-CW-Write-Token", dtok), ("Content-Type", "application/json"), ("Content-Length", str(len(dbody)))], dbody)
+check(st == 403 and json.loads(b).get("code") == "DISABLED", "disabled POST /api/config -> 403 DISABLED, got %s" % st)
+
+if fails:
+    sys.stderr.write("\n".join(fails) + "\n")
+    sys.exit(1)
+print("OK %d" % checks)
+PY
+)"
+      runner_rc=$?
+    else
+      runner_out="$(node - "$port" "$cfg_file" "$disabled_port" "$fixtures_dir" <<'JS' 2>&1
+const fs = require('fs');
+const net = require('net');
+const path = require('path');
+
+const port = Number(process.argv[2]);
+const cfgFile = process.argv[3];
+const disabledPort = Number(process.argv[4]);
+const fixturesDir = process.argv[5];
+
+function rawReq(p, method, reqPath, headers = [], body = Buffer.alloc(0)) {
+  return new Promise((resolve, reject) => {
+    const hdrs = [`${method} ${reqPath} HTTP/1.1`, `Host: 127.0.0.1:${p}`];
+    for (const [k, v] of headers) hdrs.push(`${k}: ${v}`);
+    hdrs.push('Connection: close');
+    const payload = Buffer.concat([Buffer.from(hdrs.join('\r\n') + '\r\n\r\n', 'ascii'), body]);
+    const sock = net.createConnection({ host: '127.0.0.1', port: p });
+    sock.setTimeout(10000, () => { sock.destroy(); reject(new Error('timeout')); });
+    const chunks = [];
+    sock.on('connect', () => sock.write(payload));
+    sock.on('data', (c) => chunks.push(c));
+    sock.on('error', reject);
+    sock.on('end', () => {
+      const raw = Buffer.concat(chunks);
+      const sep = raw.indexOf('\r\n\r\n');
+      const head = (sep >= 0 ? raw.subarray(0, sep) : raw).toString('ascii');
+      const bdata = sep >= 0 ? raw.subarray(sep + 4) : Buffer.alloc(0);
+      const lines = head.split('\r\n');
+      const status = Number((lines[0] || '').split(' ')[1] || '0');
+      const hmap = {};
+      for (const ln of lines.slice(1)) {
+        const idx = ln.indexOf(':');
+        if (idx >= 0) hmap[ln.slice(0, idx).trim().toLowerCase()] = ln.slice(idx + 1).trim();
+      }
+      resolve({ status, headers: hmap, body: bdata });
+    });
+  });
+}
+
+(async () => {
+  const fails = [];
+  let checks = 0;
+  const check = (cond, msg) => { checks += 1; if (!cond) fails.push(msg); };
+
+  let r = await rawReq(port, 'GET', '/api/meta');
+  const meta = JSON.parse(r.body.toString('utf8'));
+  check(r.status === 200 && meta.config_supported === true, '/api/meta config_supported=true');
+  const tok = meta.write_token || '';
+  check(typeof tok === 'string' && /^[0-9a-f]{64}$/.test(tok), '/api/meta write_token 64-hex');
+
+  r = await rawReq(port, 'GET', '/api/config');
+  const snap = JSON.parse(r.body.toString('utf8'));
+  check(r.status === 200, 'GET /api/config 200');
+  check(snap.codex_defaults && snap.codex_defaults.model === 'gpt-codex-default', 'codex_defaults.model');
+  check(snap.codex_defaults && snap.codex_defaults.effort === 'medium', 'codex_defaults.effort');
+  check(Array.isArray(snap.models) && snap.models.length === 1 && snap.models[0].slug === 'gpt-6.2-sol', 'models filtered');
+
+  const origin = `http://127.0.0.1:${port}`;
+  for (const name of fs.readdirSync(fixturesDir).sort()) {
+    const cdir = path.join(fixturesDir, name);
+    if (!fs.statSync(cdir).isDirectory()) continue;
+    const inPath = path.join(cdir, 'input.toml');
+    const chPath = path.join(cdir, 'changes.json');
+    const expPath = path.join(cdir, 'expected.toml');
+    const errPath = path.join(cdir, 'expected-error.txt');
+    const hasInput = fs.existsSync(inPath);
+    if (hasInput) fs.writeFileSync(cfgFile, fs.readFileSync(inPath));
+    else if (fs.existsSync(cfgFile)) fs.unlinkSync(cfgFile);
+    r = await rawReq(port, 'GET', '/api/config');
+    const g = JSON.parse(r.body.toString('utf8'));
+    check(r.status === 200, `fixture ${name} GET 200`);
+    if (!hasInput) check(g.exists === false && g.etag === 'missing', `fixture ${name} missing etag`);
+    const changes = JSON.parse(fs.readFileSync(chPath, 'utf8'));
+    const body = Buffer.from(JSON.stringify({ base_etag: g.etag, changes }), 'utf8');
+    r = await rawReq(port, 'POST', '/api/config', [
+      ['Origin', origin], ['X-CW-Write-Token', tok],
+      ['Content-Type', 'application/json; charset=utf-8'], ['Content-Length', String(body.length)],
+    ], body);
+    const resp = JSON.parse(r.body.toString('utf8'));
+    if (fs.existsSync(errPath)) {
+      const expErr = fs.readFileSync(errPath, 'utf8').trim();
+      check(r.status === 400 && resp.code === 'INVALID_ARGUMENT', `fixture ${name} expected 400`);
+      check(String(resp.error || '').includes(expErr), `fixture ${name} err mismatch`);
+    } else {
+      check(r.status === 200, `fixture ${name} expected 200, got ${r.status}`);
+      const actual = fs.readFileSync(cfgFile);
+      const expected = fs.readFileSync(expPath);
+      if (hasInput) check(actual.equals(expected), `fixture ${name} byte mismatch`);
+      else check(actual.toString('utf8').replace(/\r\n/g, '\n') === expected.toString('utf8').replace(/\r\n/g, '\n'), `fixture ${name} seeded mismatch`);
+    }
+  }
+
+  fs.writeFileSync(cfgFile, '[default]\nmodel = "base"\n', 'utf8');
+  r = await rawReq(port, 'GET', '/api/config');
+  const goodEtag = JSON.parse(r.body.toString('utf8')).etag;
+  const validBody = Buffer.from(JSON.stringify({ base_etag: goodEtag, changes: [{ section: 'default', key: 'model', value: 'gpt-next' }] }), 'utf8');
+  const conflictBody = Buffer.from(JSON.stringify({ base_etag: '0'.repeat(64), changes: [{ section: 'default', key: 'model', value: 'gpt-next' }] }), 'utf8');
+
+  r = await rawReq(port, 'POST', '/api/config', [['Origin', origin], ['X-CW-Write-Token', tok], ['Content-Type', 'application/json'], ['Content-Length', String(conflictBody.length)]], conflictBody);
+  check(r.status === 409 && JSON.parse(r.body.toString('utf8')).code === 'CONFLICT', 'etag conflict');
+  r = await rawReq(port, 'POST', '/api/config', [['Origin', origin], ['X-CW-Write-Token', '0'.repeat(64)], ['Content-Type', 'application/json'], ['Content-Length', String(validBody.length)]], validBody);
+  check(r.status === 403 && JSON.parse(r.body.toString('utf8')).code === 'FORBIDDEN', 'wrong token');
+  r = await rawReq(port, 'POST', '/api/config', [['Origin', 'http://evil.example'], ['X-CW-Write-Token', tok], ['Content-Type', 'application/json'], ['Content-Length', String(validBody.length)]], validBody);
+  check(r.status === 403 && JSON.parse(r.body.toString('utf8')).code === 'FORBIDDEN', 'wrong origin');
+  r = await rawReq(port, 'POST', '/api/config', [['X-CW-Write-Token', tok], ['Content-Type', 'application/json'], ['Content-Length', String(validBody.length)]], validBody);
+  check(r.status === 403 && JSON.parse(r.body.toString('utf8')).code === 'FORBIDDEN', 'missing origin');
+  r = await rawReq(port, 'POST', '/api/config', [['Origin', origin], ['X-CW-Write-Token', tok], ['Content-Type', 'text/plain'], ['Content-Length', String(validBody.length)]], validBody);
+  check(r.status === 415 && JSON.parse(r.body.toString('utf8')).code === 'INVALID_ARGUMENT', 'wrong content-type');
+  r = await rawReq(port, 'POST', '/api/config', [['Origin', origin], ['X-CW-Write-Token', tok], ['Content-Type', 'application/json'], ['Content-Length', '17002']], Buffer.alloc(0));
+  check(r.status === 413 && JSON.parse(r.body.toString('utf8')).code === 'INVALID_ARGUMENT', 'oversize body');
+  r = await rawReq(port, 'POST', '/api/config', [['Origin', origin], ['X-CW-Write-Token', tok], ['Content-Type', 'application/json'], ['Transfer-Encoding', 'chunked']], Buffer.from('0\r\n\r\n'));
+  check(r.status === 411 && JSON.parse(r.body.toString('utf8')).code === 'INVALID_ARGUMENT', 'chunked body');
+  r = await rawReq(port, 'OPTIONS', '/api/config', [['Origin', origin]]);
+  check(r.status === 405 && String(r.headers.allow || '').includes('POST'), 'OPTIONS /api/config');
+  r = await rawReq(port, 'OPTIONS', '/api/meta', [['Origin', origin]]);
+  check(r.status === 405 && !String(r.headers.allow || '').includes('POST'), 'OPTIONS /api/meta');
+
+  r = await rawReq(disabledPort, 'GET', '/api/meta');
+  const dtok = JSON.parse(r.body.toString('utf8')).write_token || '';
+  r = await rawReq(disabledPort, 'GET', '/api/config');
+  const dsnap = JSON.parse(r.body.toString('utf8'));
+  check(r.status === 200 && dsnap.disabled === true && dsnap.writable === false, 'disabled GET /api/config');
+  const dbody = Buffer.from(JSON.stringify({ base_etag: 'missing', changes: [{ section: 'default', key: 'model', value: 'gpt-x' }] }), 'utf8');
+  r = await rawReq(disabledPort, 'POST', '/api/config', [['Origin', `http://127.0.0.1:${disabledPort}`], ['X-CW-Write-Token', dtok], ['Content-Type', 'application/json'], ['Content-Length', String(dbody.length)]], dbody);
+  check(r.status === 403 && JSON.parse(r.body.toString('utf8')).code === 'DISABLED', 'disabled POST /api/config');
+
+  if (fails.length) { process.stderr.write(fails.join('\n') + '\n'); process.exit(1); }
+  console.log(`OK ${checks}`);
+})().catch((e) => { console.error(e); process.exit(1); });
+JS
+)"
+      runner_rc=$?
+    fi
+    set -e
+    assert_eq "$runner_rc" "0" "--serve ($label) /api/config fixtures and write guards pass (${runner_out})"
+  }
+
   run_serve_suite() {
     local label="$1"
     local runtime_name="$2"
     local path_prefix="$3"
     local entry_script="$4"
-    local port log_file pid ready=0
+    local port log_file pid ready=0 cfg_file
 
     port="$(pick_free_port)"
     log_file="$TMP_ROOT/serve-${label}.log"
+    cfg_file="$TMP_ROOT/serve-config-${label}.toml"
+    rm -f -- "$cfg_file"
     if [[ -n "$path_prefix" ]]; then
-      CODEX_HOME="$FAKE_CODEX_HOME" PATH="$path_prefix:$PATH" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --port "$port" >"$log_file" 2>&1 &
+      CODEX_WORKER_CONFIG="$cfg_file" CODEX_HOME="$FAKE_CODEX_HOME" PATH="$path_prefix:$PATH" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --port "$port" >"$log_file" 2>&1 &
     else
-      CODEX_HOME="$FAKE_CODEX_HOME" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --port "$port" >"$log_file" 2>&1 &
+      CODEX_WORKER_CONFIG="$cfg_file" CODEX_HOME="$FAKE_CODEX_HOME" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --port "$port" >"$log_file" 2>&1 &
     fi
     pid=$!
     track_serve_pid "$pid"
@@ -901,12 +1227,14 @@ RJSONL
       assert_eq "$(head -n 1 <<<"$root_res")" "200" "--serve ($label) GET / returns 200"
       assert_contains "$root_res" "Codex Worker Audit" "--serve ($label) GET / returns the dashboard page"
       assert_contains "$root_res" "default-src 'none'" "--serve ($label) dashboard sends a restrictive CSP"
-      assert_contains "$root_res" "retryBtn" "--serve ($label) dashboard keeps retry button on http load error"
+      assert_contains "$root_res" '<div id="root"></div>' "--serve ($label) dashboard serves the unified React UI bundle"
 
       meta_res="$(http_req "$port" api/meta | tr -d ' ')"
       assert_contains "$meta_res" '"exists":true' "--serve ($label) /api/meta reports ledger exists"
       assert_contains "$meta_res" '"sessions_enabled":true' "--serve ($label) /api/meta reports sessions_enabled by default"
       assert_contains "$meta_res" '"active_supported":true' "--serve ($label) /api/meta reports active_supported"
+      assert_contains "$meta_res" '"config_supported":true' "--serve ($label) /api/meta reports config_supported"
+      assert_contains "$meta_res" '"write_token":"' "--serve ($label) /api/meta exposes write_token"
       assert_contains "$meta_res" '"server":"audit_codex.sh"' "--serve ($label) /api/meta identifies the server"
       assert_contains "$meta_res" '/skills/codex-worker/scripts/audit_codex.sh"' "--serve ($label) /api/meta reports its own script_path"
       assert_contains "$meta_res" "\"runtime\":\"$runtime_name\"" "--serve ($label) /api/meta reports expected runtime"
@@ -915,6 +1243,7 @@ RJSONL
       assert_contains "$ledger_res" "application/x-ndjson" "--serve ($label) /api/ledger is NDJSON"
       assert_contains "$ledger_res" "$RUN_ID_1" "--serve ($label) /api/ledger includes run 1"
       assert_contains "$ledger_res" "$RUN_ID_4" "--serve ($label) /api/ledger includes run 4"
+      assert_contains "$ledger_res" '"claude_session_title":"Serve Ledger Claude Title"' "--serve ($label) /api/ledger passes claude_session_title through"
 
       run1_res="$(http_req "$port" "api/run?id=$RUN_ID_1")"
       assert_eq "$(head -n 1 <<<"$run1_res")" "200" "--serve ($label) /api/run returns 200 for a known run"
@@ -1063,9 +1392,9 @@ RJSONL
       local ns_port ns_pid ns_ready=0 ns_meta ns_trc
       ns_port="$(pick_free_port)"
       if [[ -n "$path_prefix" ]]; then
-        CODEX_HOME="$FAKE_CODEX_HOME" PATH="$path_prefix:$PATH" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --no-sessions --port "$ns_port" >"$TMP_ROOT/serve-nosess-${label}.log" 2>&1 &
+        CODEX_WORKER_CONFIG="" CODEX_HOME="$FAKE_CODEX_HOME" PATH="$path_prefix:$PATH" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --no-sessions --port "$ns_port" >"$TMP_ROOT/serve-nosess-${label}.log" 2>&1 &
       else
-        CODEX_HOME="$FAKE_CODEX_HOME" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --no-sessions --port "$ns_port" >"$TMP_ROOT/serve-nosess-${label}.log" 2>&1 &
+        CODEX_WORKER_CONFIG="" CODEX_HOME="$FAKE_CODEX_HOME" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --no-sessions --port "$ns_port" >"$TMP_ROOT/serve-nosess-${label}.log" 2>&1 &
       fi
       ns_pid=$!
       track_serve_pid "$ns_pid"
@@ -1081,6 +1410,7 @@ RJSONL
         assert_contains "$ns_trc" '"enabled":false' "--serve --no-sessions ($label) /api/trace reports enabled=false"
         assert_contains "$ns_trc" '"reason":"disabled"' "--serve --no-sessions ($label) /api/trace reports reason=disabled"
         assert_not_contains "$ns_trc" "TRACE_CMD_OK" "--serve --no-sessions ($label) never reads rollout files"
+        run_config_http_suite "$port" "$cfg_file" "$ns_port" "$label"
       fi
       stop_serve_pid "$ns_pid"
     fi
@@ -1243,7 +1573,6 @@ RJSONL
   LS_PORT="$(pick_free_port)"
   LS_LOG="$TMP_ROOT/mock-ls-calls.log"
   : >"$LS_LOG"
-      assert_contains "$ledger_res" '"claude_session_title":"Serve Ledger Claude Title"' "--serve ($label) /api/ledger passes claude_session_title through"
   if [[ -n "$TEST_NODE" ]]; then
     "$TEST_NODE" -e '
       const fs = require("fs");
@@ -1437,14 +1766,6 @@ srv.serve_forever()
     assert_contains "$CC_LABEL_LINE" '"antigravity_conversation_title":""' "Claude Code run leaves antigravity_conversation_title empty"
   fi
   stop_serve_pid "$LS_PID"
-else
-  echo "SKIP: --serve tests (neither python3 nor node available)"
-fi
-
-echo "Passed: $PASS, Failed: $FAIL"
-if [[ "$FAIL" -ne 0 ]]; then
-  exit 1
-fi
 
   # 16. Claude Code session title capture (ai-title, custom-title precedence, mid-run append, sanitization, symlink guard, --show, --grep, --recent --json)
   CC_TITLE_AUDIT="$TMP_ROOT/audit-cc-title"
@@ -1600,3 +1921,11 @@ EOF
   GREP_CC_TITLE="$(bash "$AUDITOR" --dir "$CC_TITLE_AUDIT" --recent 10 --grep "renamed user title" --json)"
   assert_contains "$GREP_CC_TITLE" "\"run_id\":\"$CC_CUST_RUN\"" "--grep matches claude_session_title case-insensitively"
   assert_contains "$GREP_CC_TITLE" '"claude_session_title":"Renamed User Title"' "--recent --json preserves claude_session_title"
+else
+  echo "SKIP: --serve tests (neither python3 nor node available)"
+fi
+
+echo "Passed: $PASS, Failed: $FAIL"
+if [[ "$FAIL" -ne 0 ]]; then
+  exit 1
+fi

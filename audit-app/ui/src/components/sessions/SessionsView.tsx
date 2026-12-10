@@ -6,7 +6,7 @@ import { useI18n } from '../../lib/i18n';
 import type { Run } from '../../lib/model';
 import { useNow } from '../../lib/polling';
 import { Button, Chip, cx, EmptyState, hostLabelKey, HostBadge, StatusDot } from '../common/primitives';
-import { FacetChips, RangeSelect } from '../layout/controls';
+import { FacetChips, RangeSelect, StatusSelect } from '../layout/controls';
 
 const PAGE_SIZE = 30;
 
@@ -248,7 +248,7 @@ export function SessionsView({
 
   useEffect(() => {
     setPage(1);
-  }, [filters.host, filters.project, filters.query, filters.rangeDays, filters.scene, filters.model]);
+  }, [filters.host, filters.project, filters.query, filters.rangeDays, filters.status, filters.scene, filters.model]);
 
   const liveRuns = useMemo(() => grouping.visibleRuns.filter((r) => r.active), [grouping.visibleRuns]);
   const visible = groups.slice(0, page * PAGE_SIZE);
@@ -280,6 +280,7 @@ export function SessionsView({
   const header = (
     <div className="flex flex-wrap items-center gap-2">
       <RangeSelect value={filters.rangeDays} onChange={(rangeDays) => onFilters({ rangeDays })} />
+      <StatusSelect value={filters.status} onChange={(status) => onFilters({ status })} />
       <FacetChips filters={filters} onChange={onFilters} />
       {filters.query && (
         <span className="truncate text-[11px] text-ink-subtle">

@@ -94,7 +94,7 @@ The only mutating tool today is `worker_config_save` (Section 3.3). Follow these
 
 1. **Persisted UI Preferences (`ui-prefs.json`)**:
    - Because Antigravity iframes discard `localStorage`, persist preferences eagerly on every change through `visibility: ['app']` tools (e.g. `audit_get_prefs` / `audit_save_prefs`) — never defer saves to unload/teardown.
-   - Store shared preferences in `~/.codex-worker/ui-prefs.json` (rather than `${PLUGIN_DATA}`) if standalone `audit_codex --serve` should share the same settings, and wrap optional `localStorage` fallback inside `adapter.ts` for `http`/`file` modes.
+   - Store shared preferences in `~/.codex-worker/ui-prefs.json` (rather than `${PLUGIN_DATA}`) if standalone `audit_codex --serve` should share the same settings, and wrap optional `localStorage` fallback inside `adapter.ts` for `http` mode.
 2. **Mutating Tool Safety & Antigravity CLI (`agy`) Caveat**:
    - Every UI-only mutating tool **must** set `_meta: { ui: { visibility: ['app'] } }`, honest `annotations` (`readOnlyHint: false`, `destructiveHint: true` for stop/delete actions), and strict server-side input validation.
    - **Important**: Non-UI clients such as Antigravity CLI (`agy`) currently ignore `_meta.ui.visibility` and expose all listed tools to the model. Keep mutating tool names/descriptions explicit and add strict server-side guards:
@@ -114,13 +114,23 @@ All UI components should consume data exclusively through `AuditDataSource`:
 | `getOverview()` | `audit_get_overview` (with `ledger_cursor`) | `GET /api/meta` + `/api/active`, `/api/ledger` only when it changed | `AuditOverviewResponse` |
 | `getRunDetail(runId)` | `audit_get_run` | `GET /api/run?id=<runId>` | `AuditRunDetail` |
 | `getTraceChunk(runId, offset?)` | `audit_get_trace` | `GET /api/trace?id=<runId>&offset=<offset>` | `AuditTraceChunk` |
-| `getConfig()` | `worker_config_get` | `GET /api/config` (not served yet) | `WorkerConfigSnapshot` |
-| `saveConfig(req)` | `worker_config_save` | `POST /api/config` with `X-CW-Write-Token` (not served yet) | `WorkerConfigSnapshot` |
+| `getConfig()` | `worker_config_get` | `GET /api/config` | `WorkerConfigSnapshot` |
+| `saveConfig(req)` | `worker_config_save` | `POST /api/config` with `X-CW-Write-Token` | `WorkerConfigSnapshot` |
 
-The config page appears only when `meta.config_supported` is true. The MCP server sets it; `audit_codex --serve` does not yet, so the page is hidden in standalone mode until `/api/config` is added there.
+Both the MCP server and `audit_codex --serve` (Python, Node, and PowerShell) set `meta.config_supported: true` so the model config page works identically in Antigravity and in standalone browser mode.
+
+**`POST /api/config` write guards (`audit_codex --serve`)**:
+- `/api/meta` exposes a per-process 32-byte hex `write_token` (same-origin readable only; no CORS headers are sent).
+- Every `POST /api/config` request must pass the loopback `Host` check plus:
+  - `Origin` equal to `http://127.0.0.1:<port>` or `http://localhost:<port>` (`403 FORBIDDEN`).
+  - `X-CW-Write-Token` matching `write_token` via constant-time comparison (`403 FORBIDDEN`).
+  - `Content-Type` media type `application/json` (optional `charset` parameter; `415 INVALID_ARGUMENT`).
+  - Explicit `Content-Length` ≤ 16 KiB with no `Transfer-Encoding` (`411` / `413 INVALID_ARGUMENT`).
+- Only `POST /api/config` accepts a body; every other non-`GET`/`HEAD` request (including `OPTIONS`) returns `405` with a per-route `Allow` header (`GET, HEAD, POST` on `/api/config`, `GET, HEAD` elsewhere).
+- Config editing mirrors `audit-app/shared/worker-config.ts` and `audit-app/mcp/worker-config-store.ts` (shared fixture suite under `tests/fixtures/config-edit/`), returning `409 CONFLICT` on stale `base_etag`, `403 DISABLED` when `CODEX_WORKER_CONFIG` is empty, `400 INVALID_ARGUMENT` on validation errors, and `500 IO` on filesystem errors.
 
 Notes on titles, labels, and incremental polling:
-- **Run task label (`record.label`)**: Optional short human-readable task label passed by any host agent via `run_codex --label "..."` (single-line, sanitized, max 120 chars; works across Antigravity, Claude Code, and manual runs). Note that `codex exec` does **not** auto-generate Codex session titles, so `label` is the primary concise task name. Recommended run title fallback: `record.label || record.prompt_preview || record.scene || record.mode || 'exec'`.
+- **Run task label (`record.label`)**: Optional short human-readable task label passed by any host agent via `run_codex --label "..."` (single-line, sanitized, max 120 chars; works across `antigravity`, `claude-code`, and `other` runs). Note that `codex exec` does **not** auto-generate Codex session titles, so `label` is the primary concise task name. Recommended run title fallback: `record.label || record.prompt_preview || record.scene || record.mode || 'exec'`.
 - **Antigravity conversation title (`record.antigravity_conversation_title`)**: Captured at run time from Antigravity's `ConversationService/GetConversation` (`annotations.title`, falling back to `state.summary`; single-line, max 120 chars; empty for non-Antigravity or older historical records).
 - **Claude Code session title (`record.claude_session_title`)**: Captured fail-open at start (for `active/<run_id>.json`) and retried once before the final `audit.jsonl` write by scanning the last 2 MiB of `${CLAUDE_CONFIG_DIR:-~/.claude}/projects/*/<claude_session_id>.jsonl` (UUID session IDs only, symlinks outside `projects/` skipped, preferring the last `custom-title` over the last `ai-title`; single-line, max 120 chars).
 - **Live / active runs**: `overview.active_runs` lists runs currently executing (`status: "running"`), including `label`, `antigravity_conversation_title`, and `claude_session_title` captured at launch. Follow the sequential adaptive auto-refresh pattern in Section 2.1 when polling `getOverview`, `getRunDetail`, and `getTraceChunk`.
@@ -141,7 +151,7 @@ Notes on titles, labels, and incremental polling:
 
 **Hosts.** `record.caller` is mapped to three kinds: `antigravity`, `claude-code` and `other`. Any other value, including an empty one, counts as `other`. A host switcher (`AG | CC | Other | All`, with counts) filters the list. It defaults to `antigravity` inside Antigravity and to `all` in `--serve`; `open_audit_viewer({ caller })` overrides it. When the chosen host has no runs, the empty state offers "show all hosts (N)".
 
-**Hierarchy.** Runs are filtered first (host, project, time range, scene/model facets, search) and then grouped, so a conversation that spans projects only shows the runs of the selected project.
+**Hierarchy.** Runs are filtered first (host, project, time range, status, scene/model facets, search) and then grouped, so a conversation that spans projects only shows the runs of the selected project.
 - **Host conversation card**: Antigravity runs group by `antigravity_conversation_id`, Claude Code runs by `claude_session_id`. The title is the latest non-empty host title in the group, then the first run's label or prompt preview, then `<project> · <id prefix>`.
 - **Codex thread** inside a card: `session_id || resumed_session_id`, so an exec and its resumes form one thread. Threads show a scene chain such as `plan → backend → review.l1`.
 - **Run**: one wrapper invocation.
@@ -177,19 +187,18 @@ Notes on titles, labels, and incremental polling:
 
 ---
 
-## 4. Reference: Feature Inventory of Legacy `audit_viewer.html`
+## 4. Parity Verification Against Legacy `audit_viewer.html`
 
-When designing the upgraded frontend, use the legacy viewer (`skills/codex-worker/scripts/audit_viewer.html`) as a baseline reference for what users already rely on:
+The unified React UI (built to both `scripts/audit-app.html` and `skills/codex-worker/scripts/audit_viewer.html`) covers the legacy viewer capabilities:
 
-- **Navigation & Grouping**: Overview/Stats view + projects grouped by `repo_root` + thread grouping by Codex `session_id` (chaining initial run + `resume` runs into one conversation timeline).
-- **Live Monitoring**: Real-time indicator for `active_runs` (spinning status, live elapsed timer, live raw log tail, live incremental rollout Trace streaming).
-- **Search & Filtering**: Command palette / quick search, multi-facet filters (status, scene, caller host, model, effort, repo, date range).
+- **Navigation & Grouping**: Overview/Stats KPIs and activity chart, projects grouped by `repo_root`, host conversation grouping, and Codex thread replay by `session_id` (chaining initial run + `resume` runs).
+- **Live Monitoring**: Real-time indicator for `active_runs` (elapsed timer, live raw log tail, live incremental rollout Trace streaming).
+- **Search & Filtering**: `⌘K` / `Ctrl+K` / `/` command palette, multi-facet filters (host, project, date range, status, scene, model, free text), `j`/`k` navigation, and `#run=` / `#thread=` deep links.
+  - *Decision*: `status` filter is included; legacy `effort` filter facet and `file://` drag-and-drop offline mode are intentionally dropped (effort remains visible per run and editable on the Models config page).
 - **Inspector & Trace Timeline**:
-  - Formatted conversation/trace timeline (`turn_ctx`, `turn_start`/`turn_end`, `reasoning`, `msg`, paired `tool_call` + `tool_out`, `turn_abort`).
-  - Token usage breakdown (`input`, `cached_input`, `output`, `reasoning_output`, `total`, `ctx_window`).
-  - Full `prompt.txt`, `output.md`, and `raw.log` tabs with copy buttons and truncation notices.
-  - Host conversation cross-links (Antigravity `conversation://<id>` & Claude Code `claude --resume <id>`).
-- ~~**Offline Support**: Drag-and-drop `audit.jsonl` when opened directly as `file://`.~~ Intentionally dropped in the new UI.
+  - Formatted conversation/trace timeline (`turn_ctx`, `turn_start`/`turn_end`, `reasoning`, `msg`, paired `tool_call` + `tool_out`, `turn_abort`) with token usage breakdown.
+  - Full `prompt.txt`, `output.md`, and `raw.log` tabs with copy buttons, CLI copy actions, and truncation notices.
+  - Host conversation cross-links (Antigravity `conversation://<id>` & Claude Code `claude --resume <id>`), light/dark themes, and zh/en localization.
 
 ---
 
@@ -237,8 +246,10 @@ npm run test:mcp
 npm run test:ui   # pure UI/shared logic: grouping, model, config editor
 ```
 
-### Future Cutover to Unify `--serve` and Antigravity
+### Unified Bundle for `--serve` and Antigravity
 
-Once the new React UI reaches full parity with the legacy dashboard:
-1. Update `audit-app/ui/vite.config.ts` (or copy step) to also output/sync `skills/codex-worker/scripts/audit_viewer.html` (ensuring `<title>Codex Worker Audit</title>` stays present for `tests/audit_codex.test.*`).
-2. Run all repository test suites (`tests/audit_codex.test.*`, `tests/plugin.test.sh`, `tests/install.test.*`, `audit-app` tests).
+`audit-app/ui/vite.config.ts` copies the built single-file React bundle (`<title>Codex Worker Audit</title>`, strict CSP compatible with no external scripts/fonts/`eval`) to both:
+- `scripts/audit-app.html` (served by the Antigravity MCP App server `scripts/mcp-server.mjs`), and
+- `skills/codex-worker/scripts/audit_viewer.html` (served by `audit_codex.sh --serve` and `audit_codex.ps1 --serve`).
+
+The Linux CI job `test-audit-app` in `.github/workflows/ci.yml` verifies `typecheck`, `build`, `test:mcp`, `test:ui`, and ensures all three committed artifacts (`scripts/audit-app.html`, `scripts/mcp-server.mjs`, and `skills/codex-worker/scripts/audit_viewer.html`) match a fresh build.

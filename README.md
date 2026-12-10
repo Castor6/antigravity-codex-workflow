@@ -14,7 +14,7 @@ English | [简体中文](./README.zh-CN.md)
 - **Cross-platform native wrappers**: Feature-identical `run_codex.sh` (macOS/Linux Bash 3.2+) and `run_codex.ps1` (Windows PowerShell 5.1 / 7+) with zero runtime dependencies.
 - **6 disciplined guardrails**: Clean-output log isolation (protects your agent's context), blind co-planning, FE/BE split + small-task threshold, anti-over-defense + test budget, L0–L3 read-only review with a 2-round breaker, and batched `imagegen`.
 - **Per-scene quota config**: Optional `~/.codex-worker/config.toml` sets model and reasoning effort per scene (`plan`, `backend`, `review.l1`–`l3`, `imagegen`).
-- **Local audit ledger & visual dashboard**: Fail-open `~/.codex-worker/audit.jsonl` plus a read-only, Codex-style local browser UI (`audit_codex --serve`) with live session trace replay.
+- **Local audit ledger & visual dashboard**: Fail-open `~/.codex-worker/audit.jsonl` plus a unified local browser UI (`audit_codex --serve`) and Antigravity MCP App with live session trace replay and visual `config.toml` model editing.
 - **Zero injection**: No hooks, no MCP servers, no always-on global rules, and no background daemons.
 
 ### Why Not Raw `codex exec`?
@@ -314,8 +314,8 @@ It opens `http://127.0.0.1:47815/` with four main views:
 
 - **Server options**: Reuses an existing dashboard instance on the default port range when the audit directory and `--no-sessions` setting match. Pass `--port <N>` to pin a port, `--no-open` to skip launching the browser, or `--no-sessions` to restrict reads strictly to the audit directory and disable rollout traces.
 - **Keyboard shortcuts & deep links**: `/` or `Ctrl/⌘+K` opens the search palette; `j`/`k` switches sessions; `Esc` closes the details panel (press again to return to Overview); legacy `#run=<id>` URLs jump straight to the matching session.
-- **Offline single-file mode**: The entire UI lives in one self-contained file ([`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html), no CDN or build step) — open it directly in a browser and drop in any `audit.jsonl` for offline viewing.
-- **Read-only security boundary**: Binds strictly to `127.0.0.1`, rejects foreign `Host` headers (DNS-rebinding guard), sends no CORS headers, serves snapshot files only inside the audit directory, and (unless `--no-sessions` is set) reads only `rollout-*-<session_id>.jsonl` files inside `$CODEX_HOME/sessions` matching recorded or active `run_codex` UUIDs — rejecting symlinks/path traversal and stripping bulky `encrypted_content`/`world_state` fields.
+- **Unified single-file bundle & model config**: The entire UI lives in one self-contained file ([`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html), shared with the Antigravity MCP App, no CDN) and supports editing `~/.codex-worker/config.toml` from the Models view (disabled automatically when `CODEX_WORKER_CONFIG` is empty).
+- **Loopback security boundary**: Binds strictly to `127.0.0.1`, rejects foreign `Host` headers (DNS-rebinding guard), sends no CORS headers, protects `POST /api/config` with same-origin `Origin`, per-process `X-CW-Write-Token`, `Content-Type`, 16 KiB body limit, and ETag conflict checks, serves snapshot files only inside the audit directory, and (unless `--no-sessions` is set) reads only `rollout-*-<session_id>.jsonl` files inside `$CODEX_HOME/sessions` matching recorded or active `run_codex` UUIDs — rejecting symlinks/path traversal and stripping bulky `encrypted_content`/`world_state` fields.
 
 </details>
 

@@ -1,0 +1,1 @@
+audit.mode must be one of

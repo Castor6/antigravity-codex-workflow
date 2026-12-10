@@ -51,7 +51,7 @@ function expandTilde(input: string): string {
 export function resolveWorkerConfigPath(explicit?: string): { path: string; disabled: boolean } {
   if (explicit !== undefined) return { path: explicit ? path.resolve(expandTilde(explicit)) : '', disabled: !explicit };
   if (Object.prototype.hasOwnProperty.call(process.env, 'CODEX_WORKER_CONFIG')) {
-    const raw = process.env.CODEX_WORKER_CONFIG ?? '';
+    const raw = (process.env.CODEX_WORKER_CONFIG ?? '').trim();
     return { path: raw ? path.resolve(expandTilde(raw)) : '', disabled: !raw };
   }
   return { path: path.join(os.homedir(), '.codex-worker', 'config.toml'), disabled: false };

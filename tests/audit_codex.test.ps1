@@ -688,7 +688,10 @@ exit 0
     '{"timestamp":"2026-12-02T14:00:06Z","type":"token_usage_record","payload":{"thread_token_usage":{"input_tokens":1200,"cached_input_tokens":800,"output_tokens":300,"reasoning_output_tokens":150,"total_tokens":1500}}}'
   )
   [System.IO.File]::WriteAllText($rollout1, (($rolloutLines -join "`n") + "`n"), $utf8NoBom)
+  [System.IO.File]::WriteAllText((Join-Path $fakeCodexHome 'config.toml'), "model = `"gpt-codex-default`"`nmodel_reasoning_effort = `"medium`"`n`n[tui]`nmodel = `"ignored`"`n", $utf8NoBom)
+  [System.IO.File]::WriteAllText((Join-Path $fakeCodexHome 'models_cache.json'), '{"fetched_at":"2026-12-07T15:51:03Z","models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","description":"Fast","default_reasoning_level":"low","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"ultra"}]},{"slug":"hidden-model","visibility":"hide","supported_reasoning_levels":[]}]}', $utf8NoBom)
 
+  $serveCfgFile = Join-Path $TmpRoot 'serve-config.toml'
   $spsi = New-Object System.Diagnostics.ProcessStartInfo
   $spsi.FileName = $PsExe
   $spsi.WorkingDirectory = $TmpRoot
@@ -696,7 +699,7 @@ exit 0
   $spsi.CreateNoWindow = $true
   $spsi.RedirectStandardOutput = $true
   $spsi.RedirectStandardError = $true
-  $spsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+  $spsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = $serveCfgFile
   $spsi.EnvironmentVariables['CODEX_HOME'] = $fakeCodexHome
   $spsi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_DIR')
   $spsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Auditor, '--dir', $AuditDir, '--serve', '--no-open', '--port', "$servePort") | ForEach-Object { Quote-Arg $_ }) -join ' '
@@ -705,16 +708,32 @@ exit 0
   $serveErrTask = $serveProc.StandardError.ReadToEndAsync()
 
   function Invoke-RawHttp {
-    param([int]$Port, [string]$Path, [string]$Method = 'GET', [string]$HostHeader = '', [string]$ExtraHostHeader = '')
+    param(
+      [int]$Port,
+      [string]$Path,
+      [string]$Method = 'GET',
+      [string]$HostHeader = '',
+      [string]$ExtraHostHeader = '',
+      [string[]]$ExtraHeaders = @(),
+      [byte[]]$BodyBytes = $null
+    )
     if (-not $HostHeader) { $HostHeader = "127.0.0.1:$Port" }
     $client = New-Object System.Net.Sockets.TcpClient
     try {
       $client.Connect('127.0.0.1', $Port)
       $client.ReceiveTimeout = 10000
       $ns = $client.GetStream()
-      $extraLine = if ($ExtraHostHeader) { "Host: $ExtraHostHeader`r`n" } else { '' }
-      $reqBytes = [System.Text.Encoding]::ASCII.GetBytes("$Method $Path HTTP/1.1`r`nHost: $HostHeader`r`n${extraLine}Connection: close`r`n`r`n")
+      $sb = New-Object System.Text.StringBuilder
+      [void]$sb.Append("$Method $Path HTTP/1.1`r`n")
+      [void]$sb.Append("Host: $HostHeader`r`n")
+      if ($ExtraHostHeader) { [void]$sb.Append("Host: $ExtraHostHeader`r`n") }
+      foreach ($eh in $ExtraHeaders) { [void]$sb.Append("$eh`r`n") }
+      [void]$sb.Append("Connection: close`r`n`r`n")
+      $reqBytes = [System.Text.Encoding]::ASCII.GetBytes($sb.ToString())
       $ns.Write($reqBytes, 0, $reqBytes.Length)
+      if ($null -ne $BodyBytes -and $BodyBytes.Length -gt 0) {
+        $ns.Write($BodyBytes, 0, $BodyBytes.Length)
+      }
       $ms = New-Object System.IO.MemoryStream
       $ns.CopyTo($ms)
       $raw = $utf8NoBom.GetString($ms.ToArray())
@@ -744,7 +763,7 @@ exit 0
       $root = Invoke-RawHttp -Port $servePort -Path '/'
       Assert-Eq "$($root.Status)" '200' '--serve GET / returns 200'
       Assert-Contains $root.Body 'Codex Worker Audit' '--serve GET / returns the dashboard page'
-      Assert-Contains $root.Body 'retryBtn' '--serve dashboard keeps retry button on http load error'
+      Assert-Contains $root.Body '<div id="root"></div>' '--serve dashboard serves the unified React UI bundle'
       Assert-Contains $root.Head "Content-Security-Policy: default-src 'none'" '--serve dashboard sends a restrictive CSP'
 
       $meta = Invoke-RawHttp -Port $servePort -Path '/api/meta'
@@ -752,6 +771,9 @@ exit 0
       Assert-Eq "$($metaObj.exists)" 'True' '--serve /api/meta reports ledger exists'
       Assert-Eq "$($metaObj.sessions_enabled)" 'True' '--serve /api/meta reports sessions_enabled by default'
       Assert-Eq "$($metaObj.active_supported)" 'True' '--serve /api/meta reports active_supported'
+      Assert-Eq "$($metaObj.config_supported)" 'True' '--serve /api/meta reports config_supported'
+      Assert-Eq "$([string]$metaObj.write_token -cmatch '^[0-9a-f]{64}$')" 'True' '--serve /api/meta exposes 64-hex write_token'
+      $serveWriteToken = [string]$metaObj.write_token
       Assert-Eq "$($metaObj.server)" 'audit_codex.ps1' '--serve /api/meta identifies the server'
       Assert-Eq ([string]$metaObj.script_path).ToLowerInvariant() $Auditor.ToLowerInvariant() '--serve /api/meta reports its own script_path'
       Assert-Eq "$($metaObj.runtime)" 'powershell' '--serve /api/meta reports powershell runtime'
@@ -760,6 +782,7 @@ exit 0
       Assert-Contains $ledger.Head 'application/x-ndjson' '--serve /api/ledger is NDJSON'
       Assert-Contains $ledger.Body $runId1 '--serve /api/ledger includes run 1'
       Assert-Contains $ledger.Body $runId4 '--serve /api/ledger includes run 4'
+      Assert-Contains $ledger.Body '"claude_session_title":"Serve Ledger Claude Title"' '--serve /api/ledger passes claude_session_title through'
 
       $run1 = Invoke-RawHttp -Port $servePort -Path "/api/run?id=$runId1"
       Assert-Eq "$($run1.Status)" '200' '--serve /api/run returns 200 for a known run'
@@ -782,7 +805,6 @@ exit 0
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/trace?id=..%2Fsecret').Status)" '400' '--serve /api/trace rejects malformed run ids'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path "/api/trace?id=$runId1&offset=-1").Status)" '400' '--serve /api/trace rejects negative offset'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path "/api/trace?id=$runId1&offset=abc").Status)" '400' '--serve /api/trace rejects non-numeric offset'
-      Assert-Contains $ledger.Body '"claude_session_title":"Serve Ledger Claude Title"' '--serve /api/ledger passes claude_session_title through'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/trace?id=nonexistent-run').Status)" '404' '--serve /api/trace returns 404 for unknown run ids'
 
       $trc1 = Invoke-RawHttp -Port $servePort -Path "/api/trace?id=$runId1"
@@ -855,7 +877,8 @@ exit 0
       $nsPsi.CreateNoWindow = $true
       $nsPsi.RedirectStandardOutput = $true
       $nsPsi.RedirectStandardError = $true
-      $nsPsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+      # Use whitespace because Win32 ProcessStartInfo strips empty-string env vars.
+      $nsPsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ' '
       $nsPsi.EnvironmentVariables['CODEX_HOME'] = $fakeCodexHome
       $nsPsi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_DIR')
       $nsPsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Auditor, '--dir', $AuditDir, '--serve', '--no-open', '--no-sessions', '--port', "$nsPort") | ForEach-Object { Quote-Arg $_ }) -join ' '
@@ -872,12 +895,122 @@ exit 0
           $nsTrc = (Invoke-RawHttp -Port $nsPort -Path "/api/trace?id=$runId1").Body | ConvertFrom-Json
           Assert-Eq "$($nsTrc.enabled)" 'False' '--serve --no-sessions /api/trace reports enabled=False'
           Assert-Eq "$($nsTrc.reason)" 'disabled' '--serve --no-sessions /api/trace reports reason=disabled'
+
+          # Disabled config checks (CODEX_WORKER_CONFIG="")
+          $disMeta = (Invoke-RawHttp -Port $nsPort -Path '/api/meta').Body | ConvertFrom-Json
+          $disCfg = (Invoke-RawHttp -Port $nsPort -Path '/api/config').Body | ConvertFrom-Json
+          Assert-Eq "$($disCfg.disabled)" 'True' '--serve disabled GET /api/config reports disabled=True'
+          Assert-Eq "$($disCfg.writable)" 'False' '--serve disabled GET /api/config reports writable=False'
+          $disBody = $utf8NoBom.GetBytes('{"base_etag":"missing","changes":[{"section":"default","key":"model","value":"gpt-x"}]}')
+          $disPost = Invoke-RawHttp -Port $nsPort -Path '/api/config' -Method 'POST' -ExtraHeaders @(
+            "Origin: http://127.0.0.1:$nsPort",
+            "X-CW-Write-Token: $($disMeta.write_token)",
+            'Content-Type: application/json',
+            "Content-Length: $($disBody.Length)"
+          ) -BodyBytes $disBody
+          Assert-Eq "$($disPost.Status)" '403' '--serve disabled POST /api/config returns 403'
+          Assert-Eq "$(($disPost.Body | ConvertFrom-Json).code)" 'DISABLED' '--serve disabled POST /api/config returns code=DISABLED'
         }
       } finally {
         if (-not $nsProc.HasExited) { $nsProc.Kill() }
         $nsProc.WaitForExit()
         $nsProc.Dispose()
       }
+
+      # 12b. /api/config shared fixtures + codex_defaults + models_cache + HTTP write guards
+      $cfgSnap0 = Invoke-RawHttp -Port $servePort -Path '/api/config'
+      Assert-Eq "$($cfgSnap0.Status)" '200' '--serve GET /api/config returns 200'
+      $cfgObj0 = $cfgSnap0.Body | ConvertFrom-Json
+      Assert-Eq "$($cfgObj0.codex_defaults.model)" 'gpt-codex-default' '--serve GET /api/config reads codex_defaults.model'
+      Assert-Eq "$($cfgObj0.codex_defaults.effort)" 'medium' '--serve GET /api/config reads codex_defaults.effort'
+      Assert-Eq "$($cfgObj0.codex_defaults.found)" 'True' '--serve GET /api/config marks codex_defaults.found=True'
+      Assert-Eq "$($cfgObj0.models.Count)" '1' '--serve GET /api/config filters models to visibility=list'
+      Assert-Eq "$($cfgObj0.models[0].slug)" 'gpt-6.2-sol' '--serve GET /api/config returns list-visible model slug'
+
+      $serveOrigin = "http://127.0.0.1:$servePort"
+      $fixturesDir = Join-Path $RootDir 'tests\fixtures\config-edit'
+      $caseDirs = @(Get-ChildItem -LiteralPath $fixturesDir -Directory | Sort-Object Name)
+      foreach ($cd in $caseDirs) {
+        $cname = $cd.Name
+        $inPath = Join-Path $cd.FullName 'input.toml'
+        $chPath = Join-Path $cd.FullName 'changes.json'
+        $expPath = Join-Path $cd.FullName 'expected.toml'
+        $errPath = Join-Path $cd.FullName 'expected-error.txt'
+        $hasInput = Test-Path -LiteralPath $inPath -PathType Leaf
+        if ($hasInput) {
+          [System.IO.File]::WriteAllBytes($serveCfgFile, [System.IO.File]::ReadAllBytes($inPath))
+        } elseif (Test-Path -LiteralPath $serveCfgFile -PathType Leaf) {
+          Remove-Item -LiteralPath $serveCfgFile -Force
+        }
+        $gRes = Invoke-RawHttp -Port $servePort -Path '/api/config'
+        $gObj = $gRes.Body | ConvertFrom-Json
+        if (-not $hasInput) {
+          Assert-Eq "$($gObj.exists)" 'False' "fixture ${cname}: missing file exists=False"
+          Assert-Eq "$($gObj.etag)" 'missing' "fixture ${cname}: missing file etag=missing"
+        }
+        $chJson = [System.IO.File]::ReadAllText($chPath, $utf8NoBom).Trim()
+        $reqJson = '{"base_etag":' + ($gObj.etag | ConvertTo-Json) + ',"changes":' + $chJson + '}'
+        $reqBytes = $utf8NoBom.GetBytes($reqJson)
+        $pRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @(
+          "Origin: $serveOrigin",
+          "X-CW-Write-Token: $serveWriteToken",
+          'Content-Type: application/json; charset=utf-8',
+          "Content-Length: $($reqBytes.Length)"
+        ) -BodyBytes $reqBytes
+        $pObj = $pRes.Body | ConvertFrom-Json
+        if (Test-Path -LiteralPath $errPath -PathType Leaf) {
+          $expErr = ([System.IO.File]::ReadAllText($errPath, $utf8NoBom)).Trim()
+          Assert-Eq "$($pRes.Status)" '400' "fixture ${cname}: returns 400"
+          Assert-Eq "$($pObj.code)" 'INVALID_ARGUMENT' "fixture ${cname}: returns INVALID_ARGUMENT"
+          Assert-Contains ([string]$pObj.error) $expErr "fixture ${cname}: error matches expected"
+        } else {
+          Assert-Eq "$($pRes.Status)" '200' "fixture ${cname}: returns 200"
+          $actBytes = [System.IO.File]::ReadAllBytes($serveCfgFile)
+          $expBytes = [System.IO.File]::ReadAllBytes($expPath)
+          if ($hasInput) {
+            Assert-Eq ([BitConverter]::ToString($actBytes)) ([BitConverter]::ToString($expBytes)) "fixture ${cname}: byte-for-byte match"
+          } else {
+            $actNorm = ($utf8NoBom.GetString($actBytes)).Replace("`r`n", "`n")
+            $expNorm = ($utf8NoBom.GetString($expBytes)).Replace("`r`n", "`n")
+            Assert-Eq $actNorm $expNorm "fixture ${cname}: template-seeded match"
+          }
+        }
+      }
+
+      # HTTP write guards & conflict cases
+      [System.IO.File]::WriteAllText($serveCfgFile, "[default]`nmodel = `"base`"`n", $utf8NoBom)
+      $curEtag = ((Invoke-RawHttp -Port $servePort -Path '/api/config').Body | ConvertFrom-Json).etag
+      $okBody = $utf8NoBom.GetBytes(('{"base_etag":"' + $curEtag + '","changes":[{"section":"default","key":"model","value":"gpt-next"}]}'))
+      $badEtagBody = $utf8NoBom.GetBytes('{"base_etag":"0000000000000000000000000000000000000000000000000000000000000000","changes":[{"section":"default","key":"model","value":"gpt-next"}]}')
+
+      $cRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @("Origin: $serveOrigin", "X-CW-Write-Token: $serveWriteToken", 'Content-Type: application/json', "Content-Length: $($badEtagBody.Length)") -BodyBytes $badEtagBody
+      Assert-Eq "$($cRes.Status)" '409' '--serve POST /api/config etag conflict returns 409'
+      Assert-Eq "$(($cRes.Body | ConvertFrom-Json).code)" 'CONFLICT' '--serve POST /api/config etag conflict returns code=CONFLICT'
+
+      $wtRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @("Origin: $serveOrigin", 'X-CW-Write-Token: wrong-token', 'Content-Type: application/json', "Content-Length: $($okBody.Length)") -BodyBytes $okBody
+      Assert-Eq "$($wtRes.Status)" '403' '--serve POST /api/config rejects wrong token'
+      Assert-Eq "$(($wtRes.Body | ConvertFrom-Json).code)" 'FORBIDDEN' '--serve POST /api/config wrong token returns code=FORBIDDEN'
+
+      $woRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @('Origin: http://evil.example', "X-CW-Write-Token: $serveWriteToken", 'Content-Type: application/json', "Content-Length: $($okBody.Length)") -BodyBytes $okBody
+      Assert-Eq "$($woRes.Status)" '403' '--serve POST /api/config rejects wrong Origin'
+      $moRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @("X-CW-Write-Token: $serveWriteToken", 'Content-Type: application/json', "Content-Length: $($okBody.Length)") -BodyBytes $okBody
+      Assert-Eq "$($moRes.Status)" '403' '--serve POST /api/config rejects missing Origin'
+
+      $ctRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @("Origin: $serveOrigin", "X-CW-Write-Token: $serveWriteToken", 'Content-Type: text/plain', "Content-Length: $($okBody.Length)") -BodyBytes $okBody
+      Assert-Eq "$($ctRes.Status)" '415' '--serve POST /api/config rejects non-JSON Content-Type'
+
+      $bigRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @("Origin: $serveOrigin", "X-CW-Write-Token: $serveWriteToken", 'Content-Type: application/json', 'Content-Length: 17000')
+      Assert-Eq "$($bigRes.Status)" '413' '--serve POST /api/config rejects >16 KiB body'
+
+      $chkRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @("Origin: $serveOrigin", "X-CW-Write-Token: $serveWriteToken", 'Content-Type: application/json', 'Transfer-Encoding: chunked') -BodyBytes ([System.Text.Encoding]::ASCII.GetBytes("0`r`n`r`n"))
+      Assert-Eq "$($chkRes.Status)" '411' '--serve POST /api/config rejects chunked body without Content-Length'
+
+      $optCfg = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'OPTIONS' -ExtraHeaders @("Origin: $serveOrigin")
+      Assert-Eq "$($optCfg.Status)" '405' '--serve OPTIONS /api/config returns 405'
+      Assert-Contains $optCfg.Head 'Allow: GET, HEAD, POST' '--serve OPTIONS /api/config sends Allow: GET, HEAD, POST'
+      $optMeta = Invoke-RawHttp -Port $servePort -Path '/api/meta' -Method 'OPTIONS' -ExtraHeaders @("Origin: $serveOrigin")
+      Assert-Eq "$($optMeta.Status)" '405' '--serve OPTIONS /api/meta returns 405'
+      Assert-Contains $optMeta.Head 'Allow: GET, HEAD' '--serve OPTIONS /api/meta sends Allow: GET, HEAD'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "evil.example:$servePort").Status)" '403' '--serve rejects foreign Host headers (DNS rebinding guard)'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "127.0.0.1:$servePort" -ExtraHostHeader "evil.example:$servePort").Status)" '403' '--serve rejects duplicate Host headers'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "127.0.0.1:$servePort" -ExtraHostHeader "127.0.0.1:$servePort").Status)" '403' '--serve rejects two identical Host headers'
@@ -1173,13 +1306,6 @@ try {
     $lsProc.Dispose()
   }
 
-  Write-Output "Passed: $($script:Pass), Failed: $($script:Fail)"
-  if ($script:Fail -gt 0) { exit 1 }
-} finally {
-  if (Test-Path -LiteralPath $TmpRoot) {
-    Remove-Item -LiteralPath $TmpRoot -Recurse -Force -ErrorAction SilentlyContinue
-  }
-}
   # 14. Claude Code session title capture (ai-title, custom-title precedence, mid-run append, sanitization, --show, --grep, --recent --json)
   $ccTitleAudit = Join-Path $TmpRoot 'audit-cc-title'
   $ccCfg = Join-Path $TmpRoot 'claude-cfg'
@@ -1363,3 +1489,10 @@ try {
   Assert-Contains $grepCcTitle.Stdout $ccCustRun '--grep matches claude_session_title case-insensitively'
   Assert-Contains $grepCcTitle.Stdout '"claude_session_title":"Renamed User Title"' '--recent --json preserves claude_session_title'
 
+  Write-Output "Passed: $($script:Pass), Failed: $($script:Fail)"
+  if ($script:Fail -gt 0) { exit 1 }
+} finally {
+  if (Test-Path -LiteralPath $TmpRoot) {
+    Remove-Item -LiteralPath $TmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}

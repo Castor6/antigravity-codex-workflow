@@ -1,0 +1,12 @@
+[
+  {
+    "section": "backend",
+    "key": "effort",
+    "value": ""
+  },
+  {
+    "section": "audit",
+    "key": "raw_log",
+    "value": "always"
+  }
+]
