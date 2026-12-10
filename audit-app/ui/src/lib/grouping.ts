@@ -2,7 +2,8 @@ import type { HostKind } from '../../../shared/types';
 import { shortId } from './format';
 import { cleanTitle, conversationKey, hostConversationTitle, type Run, type RunStatus } from './model';
 
-export type HostFilter = HostKind | 'all';
+/** The list always shows one host at a time; there is no cross-host view. */
+export type HostFilter = HostKind;
 export type StatusFilter = 'all' | 'ok' | 'failed' | 'interrupted' | 'running';
 
 export interface Filters {
@@ -17,8 +18,10 @@ export interface Filters {
   model: string | null;
 }
 
+export const HOST_ORDER: HostFilter[] = ['antigravity', 'claude-code', 'other'];
+
 export const DEFAULT_FILTERS: Filters = {
-  host: 'all',
+  host: 'antigravity',
   project: null,
   rangeDays: 30,
   status: 'all',
@@ -74,10 +77,9 @@ export interface ProjectSummary {
 export interface GroupingResult {
   groups: ConversationGroup[];
   visibleRuns: Run[];
+  /** Runs per host, ignoring the host and project filters (the switcher always shows totals). */
   hostCounts: Record<HostFilter, number>;
   projects: ProjectSummary[];
-  /** Runs matching everything except the host filter (used for the empty-host hint). */
-  totalInScope: number;
 }
 
 function runLastTs(run: Run, now: number): number | null {
@@ -234,7 +236,10 @@ function makeGroup(
   };
 }
 
-/** Applies filters in a fixed order and derives counts for the host switcher and project list. */
+/**
+ * Applies filters in a fixed order and derives counts for the host switcher and project list.
+ * Host counts ignore both the host and the project filter; project counts respect the host filter only.
+ */
 export function applyFilters(runs: Run[], filters: Filters, now: number): GroupingResult {
   const terms = filters.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const cutoff = filters.rangeDays ? now - filters.rangeDays * 86_400_000 : null;
@@ -252,20 +257,14 @@ export function applyFilters(runs: Run[], filters: Filters, now: number): Groupi
   });
 
   const inProject = (run: Run) => filters.project === null || run.projectKey === filters.project;
-  const inHost = (run: Run) => filters.host === 'all' || run.host === filters.host;
 
-  const hostCounts: Record<HostFilter, number> = { all: 0, antigravity: 0, 'claude-code': 0, other: 0 };
+  const hostCounts: Record<HostFilter, number> = { antigravity: 0, 'claude-code': 0, other: 0 };
   const projectMap = new Map<string, ProjectSummary>();
   const visibleRuns: Run[] = [];
-  let totalInScope = 0;
 
   for (const run of scoped) {
-    if (inProject(run)) {
-      hostCounts.all += 1;
-      hostCounts[run.host] += 1;
-      totalInScope += 1;
-    }
-    if (inHost(run)) {
+    hostCounts[run.host] += 1;
+    if (run.host === filters.host) {
       const key = run.projectKey;
       const ts = runLastTs(run, now);
       const summary = projectMap.get(key);
@@ -285,7 +284,16 @@ export function applyFilters(runs: Run[], filters: Filters, now: number): Groupi
     return (b.lastTs ?? 0) - (a.lastTs ?? 0);
   });
 
-  return { groups: groupRuns(visibleRuns, now), visibleRuns, hostCounts, projects, totalInScope };
+  return { groups: groupRuns(visibleRuns, now), visibleRuns, hostCounts, projects };
+}
+
+/** Host of the most recently started run (running runs first); used to pick a starting host. */
+export function latestHost(runs: Run[]): HostFilter | null {
+  let best: Run | null = null;
+  for (const run of runs) {
+    if (!best || (run.active && !best.active) || (run.active === best.active && (run.startTs ?? 0) > (best.startTs ?? 0))) best = run;
+  }
+  return best?.host ?? null;
 }
 
 /** All runs (unfiltered) of the Codex thread a run belongs to, oldest first. */

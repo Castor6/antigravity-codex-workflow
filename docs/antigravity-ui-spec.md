@@ -149,7 +149,7 @@ Notes on titles, labels, and incremental polling:
 
 ### 3.3 UI Information Architecture
 
-**Hosts.** `record.caller` is mapped to three kinds: `antigravity`, `claude-code` and `other`. Any other value, including an empty one, counts as `other`. A host switcher (`AG | CC | Other | All`, with counts) filters the list. It defaults to `antigravity` inside Antigravity and to `all` in `--serve`; `open_audit_viewer({ caller })` overrides it. When the chosen host has no runs, the empty state offers "show all hosts (N)".
+**Hosts.** `record.caller` is mapped to three kinds: `antigravity`, `claude-code` and `other`. Any other value, including an empty one, counts as `other`. The list always shows one host: the switcher has three segments (Antigravity icon, Claude Code icon, "Other"), each with its run count, and no "All" segment. The counts follow the time range, status, search and scene/model filters but ignore the project filter, so selecting a project never changes them. The switcher defaults to `antigravity` inside Antigravity; in `--serve` it uses the saved host, or else the host of the most recent run. `open_audit_viewer({ caller })` overrides it, and `caller: "all"` is still accepted but keeps the current host. When the chosen host has no runs, the empty state offers to switch to the host with the most runs.
 
 **Hierarchy.** Runs are filtered first (host, project, time range, status, scene/model facets, search) and then grouped, so a conversation that spans projects only shows the runs of the selected project.
 - **Host conversation card**: Antigravity runs group by `antigravity_conversation_id`, Claude Code runs by `claude_session_id`. The title is the latest non-empty host title in the group, then the first run's label or prompt preview, then `<project> · <id prefix>`.
@@ -160,7 +160,14 @@ Notes on titles, labels, and incremental polling:
 - A Claude Code run that also carries an `antigravity_conversation_id` (CC launched from inside Antigravity) gets a "via Antigravity" badge.
 - Running cards sort first, then by latest activity. The most recent card and every card with a running task start expanded. Cards load 30 at a time.
 
-**Projects.** `normPath(repo_root || effective_cwd || cwd)`. The project list is a sidebar on wide layouts and a dropdown on narrow ones. Its counts respect the host filter but not the project filter.
+**Icons and status.** The leading icon says what a row is, and status only appears when it needs attention.
+- A host conversation card shows the host's icon. A standalone thread card shows the Codex icon.
+- Codex runs and multi-run thread headers show the Codex icon on a tinted area under the card header.
+- A running row replaces its icon with a spinner (`LoaderCircle`) and shows an elapsed timer. A failed row shows a red ⊗ and an interrupted row an amber ⚠. A successful row shows no status mark.
+- A card or thread header repeats the status (spinner and timer, or the failure icon) only while it is collapsed.
+- Besides the rows, a running task is marked in two places: the global live indicator and a small spinner on its project.
+
+**Projects.** `normPath(repo_root || effective_cwd || cwd)`. The project list is a sidebar on wide layouts and a dropdown on narrow ones. Its counts respect the host filter but not the project filter. The sidebar has no "All projects" entry: when no project is selected, every project is shown. Clicking the selected project again, or the "Clear" button next to the heading, removes the project filter. The narrow dropdown keeps an "All projects" option because a select needs an empty choice.
 
 **Layout** (container width):
 - ≥1100px: sidebar, session list and run inspector side by side.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { AuditRecord } from '../../../shared/types';
-import { applyFilters, DEFAULT_FILTERS, threadRunsFor, type Filters } from './grouping';
+import { applyFilters, DEFAULT_FILTERS, groupRuns, latestHost, threadRunsFor, type Filters } from './grouping';
 import { buildRuns, cleanTitle, hostKind, runTitle } from './model';
 
 const NOW = Date.parse('2026-12-09T12:00:00Z');
@@ -77,11 +77,10 @@ test('runs group into host conversation → Codex thread → run, sorted by acti
     } as AuditRecord,
   ];
   const runs = buildRuns(records, active);
-  const result = applyFilters(runs, filters({ host: 'all' }), NOW);
+  const groups = groupRuns(runs, NOW);
 
-  assert.deepEqual(result.hostCounts, { all: 7, antigravity: 4, 'claude-code': 1, other: 2 });
   assert.deepEqual(
-    result.groups.map((g) => [g.kind, g.title, g.runCount]),
+    groups.map((g) => [g.kind, g.title, g.runCount]),
     [
       ['conversation', 'beta · ag-2', 1], // running first; untitled falls back to project · id
       ['thread', 'Script run', 2],
@@ -89,27 +88,34 @@ test('runs group into host conversation → Codex thread → run, sorted by acti
       ['conversation', 'Billing race', 3],
     ],
   );
-  const live = result.groups[0];
+  const live = groups[0];
   assert.equal(live.running, true);
   assert.equal(live.hostConvId, 'ag-2');
 
-  const billing = result.groups[3];
+  const billing = groups[3];
   assert.equal(billing.hostTitled, true, 'latest non-empty host title wins');
   assert.equal(billing.threads.length, 2);
   assert.deepEqual(billing.threads[0].chain, ['backend', 'review.l1']);
   assert.equal(billing.threads[0].runs.length, 2);
 
-  // The project list ignores the project filter; the host switcher ignores the host filter.
+  // The list shows one host at a time; the switcher still counts every host.
+  const ag = applyFilters(runs, filters({ host: 'antigravity' }), NOW);
+  assert.deepEqual(ag.hostCounts, { antigravity: 4, 'claude-code': 1, other: 2 });
   assert.deepEqual(
-    result.projects.map((p) => [p.name, p.runCount, p.running]),
+    ag.groups.map((g) => g.title),
+    ['beta · ag-2', 'Billing race'],
+  );
+  // The project list respects the host filter.
+  assert.deepEqual(
+    ag.projects.map((p) => [p.name, p.runCount, p.running]),
     [
       ['beta', 1, true],
-      ['alpha', 6, false],
+      ['alpha', 3, false],
     ],
   );
 });
 
-test('host and project filters narrow groups but keep counts for the switchers', () => {
+test('host and project filters narrow groups but host counts stay totals', () => {
   const runs = buildRuns(
     [
       rec({ antigravity_conversation_id: 'ag-1', repo_root: '/work/alpha', minutesAgo: 20 }),
@@ -126,12 +132,32 @@ test('host and project filters narrow groups but keep counts for the switchers',
   // Filtering happens before grouping: a cross-project conversation only shows in-project runs.
   const beta = applyFilters(runs, filters({ host: 'antigravity', project: '/work/beta' }), NOW);
   assert.equal(beta.groups[0].runCount, 1);
-  assert.deepEqual(beta.hostCounts, { all: 2, antigravity: 1, 'claude-code': 1, other: 0 });
+  assert.deepEqual(beta.hostCounts, ag.hostCounts, 'selecting a project does not change the host counts');
+  assert.deepEqual(beta.hostCounts, { antigravity: 2, 'claude-code': 1, other: 0 });
   assert.equal(beta.projects.length, 2, 'project list still lists every project for the host');
 
   const empty = applyFilters(runs, filters({ host: 'other' }), NOW);
   assert.equal(empty.groups.length, 0);
-  assert.equal(empty.totalInScope, 3, 'drives the "show all hosts" empty-state action');
+  assert.equal(empty.hostCounts.antigravity, 2, 'drives the "switch host" empty-state action');
+});
+
+test('latestHost prefers a running host, then the most recent start', () => {
+  const finished = buildRuns(
+    [
+      rec({ caller: 'antigravity', minutesAgo: 30 }),
+      rec({ caller: 'claude-code', claude_session_id: 'cc-1', minutesAgo: 5 }),
+      rec({ caller: 'other', minutesAgo: 60 }),
+    ],
+    [],
+  );
+  assert.equal(latestHost(finished), 'claude-code');
+  assert.equal(latestHost([]), null);
+
+  const withLive = buildRuns(
+    [rec({ caller: 'claude-code', claude_session_id: 'cc-1', minutesAgo: 1 })],
+    [{ run_id: 'live-other', started_at: new Date(NOW - 600_000).toISOString(), caller: 'other' } as AuditRecord],
+  );
+  assert.equal(latestHost(withLive), 'other');
 });
 
 test('time range, facets and search compose', () => {

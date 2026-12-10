@@ -1,11 +1,12 @@
-import { ChevronDown, ChevronRight, CornerDownRight, Eye, GitBranch, Inbox, Play } from 'lucide-react';
+import { ChevronDown, ChevronRight, CornerDownRight, Eye, Inbox, Play } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatDuration, formatElapsed, formatRelative, formatTokens } from '../../lib/format';
-import type { ConversationGroup, Filters, GroupingResult, ThreadGroup } from '../../lib/grouping';
+import { HOST_ORDER, type ConversationGroup, type Filters, type GroupingResult, type ThreadGroup } from '../../lib/grouping';
 import { useI18n } from '../../lib/i18n';
 import type { Run } from '../../lib/model';
 import { useNow } from '../../lib/polling';
-import { Button, Chip, cx, EmptyState, hostLabelKey, HostBadge, StatusDot } from '../common/primitives';
+import { CodexIcon, HostIcon } from '../common/icons';
+import { Button, Chip, CodexRunIcon, cx, EmptyState, hostLabelKey, StatusIcon } from '../common/primitives';
 import { FacetChips, RangeSelect, StatusSelect } from '../layout/controls';
 
 const PAGE_SIZE = 30;
@@ -26,14 +27,11 @@ export function RunRow({
   run,
   selected,
   onSelect,
-  indent,
 }: {
   run: Run;
   selected: boolean;
   onSelect: (id: string) => void;
-  indent?: boolean;
 }) {
-  const { t } = useI18n();
   const meta: string[] = [];
   if (run.model) meta.push(run.effort ? `${run.model} · ${run.effort}` : run.model);
   else if (run.effort) meta.push(run.effort);
@@ -44,18 +42,17 @@ export function RunRow({
       onClick={() => onSelect(run.id)}
       className={cx(
         'group flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors',
-        indent && 'pl-3',
-        selected ? 'bg-accent-soft' : 'hover:bg-surface-muted',
+        selected ? 'bg-accent-soft' : 'hover:bg-surface-subtle/70',
       )}
     >
       <div className="flex w-full min-w-0 items-center gap-2">
-        <StatusDot status={run.status} />
+        <CodexRunIcon status={run.status} />
         <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink">{run.title}</span>
-        <span className="shrink-0 text-[11px] text-ink-subtle">
+        <span className={cx('shrink-0 text-[11px]', run.active ? 'text-accent' : 'text-ink-subtle')}>
           {run.active ? <Elapsed from={run.startTs} /> : formatDuration(run.durationMs)}
         </span>
       </div>
-      <div className="flex w-full min-w-0 items-center gap-1.5 pl-4 text-[11px] text-ink-subtle">
+      <div className="flex w-full min-w-0 items-center gap-1.5 pl-[22px] text-[11px] text-ink-subtle">
         <span className="inline-flex shrink-0 items-center gap-1">
           <ModeIcon mode={run.mode} />
           {run.mode}
@@ -64,12 +61,12 @@ export function RunRow({
         {meta.length > 0 && <span className="min-w-0 truncate font-mono text-[10.5px]">{meta.join(' ')}</span>}
         <span className="flex-1" />
         {!run.active && run.tokenDelta > 0 && <span className="tabular shrink-0">{formatTokens(run.tokenDelta)}</span>}
-        {run.status === 'running' && <span className="shrink-0 text-accent">{t('running')}</span>}
       </div>
     </button>
   );
 }
 
+/** A Codex thread (exec + its resumes). Its status shows on the header only while collapsed. */
 function ThreadBlock({
   thread,
   selectedRunId,
@@ -96,11 +93,12 @@ function ThreadBlock({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left hover:bg-surface-muted"
+        aria-expanded={open}
+        title={t('codex_thread')}
+        className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-surface-subtle/70"
       >
-        {open ? <ChevronDown className="size-3 shrink-0 text-ink-subtle" /> : <ChevronRight className="size-3 shrink-0 text-ink-subtle" />}
-        <GitBranch className="size-3 shrink-0 text-ink-subtle" aria-label={t('codex_thread')} />
-        <span className="min-w-0 flex-1 truncate text-[12px] text-ink-muted">{thread.title}</span>
+        {open ? <CodexRunIcon status="ok" /> : <CodexRunIcon status={thread.status} />}
+        <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink">{thread.title}</span>
         <span className="flex shrink-0 items-center gap-0.5 overflow-hidden text-[10.5px] text-ink-subtle">
           {thread.chain.slice(-3).map((step, i) => (
             <span key={`${step}-${i}`} className="inline-flex items-center gap-0.5">
@@ -109,12 +107,12 @@ function ThreadBlock({
             </span>
           ))}
         </span>
-        <StatusDot status={thread.status} className="ml-1" />
+        {open ? <ChevronDown className="size-3 shrink-0 text-ink-subtle" /> : <ChevronRight className="size-3 shrink-0 text-ink-subtle" />}
       </button>
       {open && (
-        <div className="ml-3.5 flex flex-col border-l border-line-subtle pl-1">
+        <div className="ml-[15px] flex flex-col border-l border-line pl-1">
           {thread.runs.map((run) => (
-            <RunRow key={run.id} run={run} selected={run.id === selectedRunId} onSelect={onSelect} indent />
+            <RunRow key={run.id} run={run} selected={run.id === selectedRunId} onSelect={onSelect} />
           ))}
         </div>
       )}
@@ -122,6 +120,11 @@ function ThreadBlock({
   );
 }
 
+/**
+ * One agent conversation (Antigravity / Claude Code), marked with the host's icon. The Codex
+ * runs it dispatched sit in a tinted body below, each marked with the Codex icon. Status icons
+ * appear on the runs; the header repeats them only while the card is collapsed.
+ */
 function ConversationCard({
   group,
   expanded,
@@ -129,7 +132,6 @@ function ConversationCard({
   selectedRunId,
   onSelect,
   showProject,
-  showHost,
   now,
 }: {
   group: ConversationGroup;
@@ -138,48 +140,48 @@ function ConversationCard({
   selectedRunId: string | null;
   onSelect: (id: string) => void;
   showProject: boolean;
-  showHost: boolean;
   now: number;
 }) {
   const { t, lang } = useI18n();
   const flatRuns = group.threads.length === 1 ? group.threads[0].runs : null;
   const latestRunning = group.running ? group.threads.flatMap((th) => th.runs).find((r) => r.active) : undefined;
+  // Rows show their own elapsed timers; the header only needs one while they are hidden.
+  const liveRun = expanded ? undefined : latestRunning;
   return (
-    <section
-      className={cx(
-        'rounded-lg border bg-surface transition-colors',
-        group.running ? 'border-accent/35' : 'border-line-subtle',
-      )}
-    >
+    <section className="rounded-lg border border-line-subtle bg-surface">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        className="flex w-full min-w-0 flex-col gap-1 rounded-t-lg px-3 py-2 text-left hover:bg-surface-muted/60"
+        className={cx(
+          'flex w-full min-w-0 flex-col gap-1 px-3 py-2 text-left hover:bg-surface-muted/60',
+          expanded ? 'rounded-t-lg' : 'rounded-lg',
+        )}
       >
         <div className="flex w-full min-w-0 items-center gap-2">
-          <StatusDot status={group.status} />
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">
-            {group.title}
-          </span>
-          <span className="shrink-0 text-[11px] text-ink-subtle">
-            {latestRunning ? <Elapsed from={latestRunning.startTs} /> : formatRelative(group.lastTs, now, lang)}
+          {group.kind === 'conversation' ? (
+            <HostIcon host={group.host} title={t(hostLabelKey(group.host))} className="size-4 shrink-0 text-ink-muted" />
+          ) : (
+            <CodexIcon title={t('codex_thread')} className="size-4 shrink-0 text-ink-muted" />
+          )}
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{group.title}</span>
+          {!expanded && <StatusIcon status={group.status} />}
+          <span className={cx('shrink-0 text-[11px]', liveRun ? 'text-accent' : 'text-ink-subtle')}>
+            {liveRun ? <Elapsed from={liveRun.startTs} /> : formatRelative(group.lastTs, now, lang)}
           </span>
           {expanded ? <ChevronDown className="size-3.5 shrink-0 text-ink-subtle" /> : <ChevronRight className="size-3.5 shrink-0 text-ink-subtle" />}
         </div>
-        <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 pl-4 text-[11px] text-ink-subtle">
-          {showHost && <HostBadge host={group.host} short />}
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 pl-6 text-[11px] text-ink-subtle">
           {group.viaAntigravity && <Chip tone="accent">{t('via_antigravity')}</Chip>}
           {showProject && group.projectNames.slice(0, 2).map((name) => <Chip key={name}>{name}</Chip>)}
           {showProject && group.projectNames.length > 2 && <Chip>+{group.projectNames.length - 2}</Chip>}
           {group.kind === 'conversation' && group.threads.length > 1 && <span>{t('threads_n', { n: group.threads.length })}</span>}
           <span>{t('runs_n', { n: group.runCount })}</span>
           {group.tokens > 0 && <span className="tabular">{t('tokens_n', { n: formatTokens(group.tokens) })}</span>}
-          {group.runningCount > 0 && <span className="text-accent">{t('running_now', { n: group.runningCount })}</span>}
         </div>
       </button>
       {expanded && (
-        <div className="flex flex-col gap-px border-t border-line-subtle px-1.5 py-1.5">
+        <div className="flex flex-col gap-px rounded-b-lg border-t border-line-subtle bg-surface-muted/60 px-1.5 py-1.5">
           {flatRuns
             ? flatRuns.map((run) => <RunRow key={run.id} run={run} selected={run.id === selectedRunId} onSelect={onSelect} />)
             : group.threads.map((th, i) => (
@@ -188,34 +190,6 @@ function ConversationCard({
         </div>
       )}
     </section>
-  );
-}
-
-function LiveStrip({ runs, selectedRunId, onSelect }: { runs: Run[]; selectedRunId: string | null; onSelect: (id: string) => void }) {
-  const { t } = useI18n();
-  if (runs.length === 0) return null;
-  return (
-    <div className="flex flex-col gap-1 rounded-lg border border-accent/30 bg-accent-soft/50 p-1.5">
-      <div className="px-1.5 text-[11px] font-medium text-accent">{t('running_now', { n: runs.length })}</div>
-      {runs.slice(0, 4).map((run) => (
-        <button
-          key={run.id}
-          type="button"
-          onClick={() => onSelect(run.id)}
-          className={cx(
-            'flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12px] hover:bg-surface/70',
-            run.id === selectedRunId && 'bg-surface',
-          )}
-        >
-          <StatusDot status="running" />
-          <span className="min-w-0 flex-1 truncate text-ink">{run.title}</span>
-          {run.scene && <Chip>{run.scene}</Chip>}
-          <span className="shrink-0 text-[11px] text-ink-subtle">
-            <Elapsed from={run.startTs} />
-          </span>
-        </button>
-      ))}
-    </div>
   );
 }
 
@@ -250,7 +224,6 @@ export function SessionsView({
     setPage(1);
   }, [filters.host, filters.project, filters.query, filters.rangeDays, filters.status, filters.scene, filters.model]);
 
-  const liveRuns = useMemo(() => grouping.visibleRuns.filter((r) => r.active), [grouping.visibleRuns]);
   const visible = groups.slice(0, page * PAGE_SIZE);
   const selectedGroupKey = useMemo(() => {
     if (!selectedRunId) return null;
@@ -299,10 +272,17 @@ export function SessionsView({
   } else if (!hasAnyRecords) {
     body = <EmptyState icon={<Inbox className="size-6" />} title={t('empty_ledger')} />;
   } else if (groups.length === 0) {
-    const hostEmpty = filters.host !== 'all' && grouping.hostCounts[filters.host] === 0 && grouping.totalInScope > 0;
-    body = hostEmpty ? (
+    // When this host has nothing in scope, offer the busiest other host instead.
+    const counts = grouping.hostCounts;
+    const alternative = counts[filters.host] === 0
+      ? HOST_ORDER.filter((h) => h !== filters.host && counts[h] > 0).sort((a, b) => counts[b] - counts[a])[0]
+      : undefined;
+    body = alternative ? (
       <EmptyState icon={<Inbox className="size-6" />} title={t('empty_host', { host: t(hostLabelKey(filters.host)) })}>
-        <Button onClick={() => onFilters({ host: 'all' })}>{t('empty_host_action', { n: grouping.totalInScope })}</Button>
+        <Button onClick={() => onFilters({ host: alternative })}>
+          <HostIcon host={alternative} className="size-3.5" />
+          {t('empty_host_action', { host: t(hostLabelKey(alternative)), n: counts[alternative] })}
+        </Button>
       </EmptyState>
     ) : (
       <EmptyState icon={<Inbox className="size-6" />} title={t('empty_filtered')} />
@@ -310,7 +290,6 @@ export function SessionsView({
   } else {
     body = (
       <>
-        <LiveStrip runs={liveRuns} selectedRunId={selectedRunId} onSelect={onSelect} />
         {visible.map((g, i) => (
           <div key={g.key} id={`group-${g.key}`}>
             <ConversationCard
@@ -320,7 +299,6 @@ export function SessionsView({
               selectedRunId={selectedRunId}
               onSelect={onSelect}
               showProject={filters.project === null}
-              showHost={filters.host === 'all'}
               now={now}
             />
           </div>

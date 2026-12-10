@@ -1,4 +1,4 @@
-import { BarChart3, Languages, MessagesSquare, Moon, Search, SlidersHorizontal, Sun } from 'lucide-react';
+import { BarChart3, Languages, MessagesSquare, Moon, Search, SlidersHorizontal, Sun, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { Filters, GroupingResult } from '../../lib/grouping';
 import { useI18n } from '../../lib/i18n';
@@ -40,7 +40,6 @@ function NavItem({ active, icon, label, onClick }: { active: boolean; icon: Reac
 export function Sidebar(props: ShellProps) {
   const { t, lang, setLang } = useI18n();
   const { view, onView, filters, onFilters, grouping, onOpenSearch, live, theme, onToggleTheme, configAvailable } = props;
-  const projectTotal = grouping.projects.reduce((n, p) => n + p.runCount, 0);
   return (
     <aside className="flex w-60 shrink-0 flex-col border-r border-line-subtle bg-surface-muted">
       <div className="flex items-center justify-between px-3 pt-3 pb-2">
@@ -61,9 +60,21 @@ export function Sidebar(props: ShellProps) {
           <kbd className="font-sans text-[10px]">⌘K</kbd>
         </button>
       </div>
-      <div className="px-3 pt-1 pb-1 text-[11px] font-medium tracking-wide text-ink-subtle uppercase">{t('projects')}</div>
+      <div className="flex h-6 items-center justify-between pr-2 pl-3 text-[11px] font-medium tracking-wide text-ink-subtle uppercase">
+        <span>{t('projects')}</span>
+        {filters.project !== null && (
+          <button
+            type="button"
+            onClick={() => onFilters({ project: null })}
+            className="inline-flex items-center gap-0.5 rounded px-1 py-px font-normal tracking-normal normal-case hover:bg-surface-subtle hover:text-ink"
+          >
+            <X className="size-3" />
+            {t('clear_project')}
+          </button>
+        )}
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        <ProjectList projects={grouping.projects} value={filters.project} onChange={(project) => onFilters({ project })} total={projectTotal} />
+        <ProjectList projects={grouping.projects} value={filters.project} onChange={(project) => onFilters({ project })} />
       </div>
       <nav className="flex flex-col gap-px border-t border-line-subtle px-2 py-2">
         <NavItem active={view === 'sessions'} onClick={() => onView('sessions')} icon={<MessagesSquare className="size-3.5" />} label={t('nav_sessions')} />

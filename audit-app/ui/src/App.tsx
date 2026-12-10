@@ -11,7 +11,7 @@ import { SessionsView } from './components/sessions/SessionsView';
 import { StatsView } from './components/stats/StatsView';
 import { createHttpDataSource, createMcpDataSource, type AuditDataSource } from './lib/adapter';
 import { basename, normPath } from './lib/format';
-import { applyFilters, DEFAULT_FILTERS, threadRunsFor, type Filters, type HostFilter } from './lib/grouping';
+import { applyFilters, DEFAULT_FILTERS, HOST_ORDER, latestHost, threadRunsFor, type Filters } from './lib/grouping';
 import { useAuditHost, type AuditHostState } from './lib/host';
 import { detectLang, I18nContext, makeTranslator, useI18n, type Lang } from './lib/i18n';
 import { buildRuns, conversationKey, type Run } from './lib/model';
@@ -45,22 +45,25 @@ function writePref(key: string, value: string) {
   }
 }
 
-const HOST_FILTERS: HostFilter[] = ['antigravity', 'claude-code', 'other', 'all'];
-
-function initialFilters(mode: AuditHostState['mode']): Filters {
-  if (mode === 'mcp-app') return { ...DEFAULT_FILTERS, host: 'antigravity' };
-  const base: Filters = { ...DEFAULT_FILTERS, host: 'all' };
+/** `hostChosen` is false when no host came from preferences, so the first data load may pick one. */
+function initialFilters(mode: AuditHostState['mode']): { filters: Filters; hostChosen: boolean } {
+  if (mode === 'mcp-app') return { filters: { ...DEFAULT_FILTERS, host: 'antigravity' }, hostChosen: true };
+  const base: Filters = { ...DEFAULT_FILTERS };
+  let hostChosen = false;
   const raw = readPref(PREF_FILTERS);
-  if (!raw) return base;
+  if (!raw) return { filters: base, hostChosen };
   try {
     const saved = JSON.parse(raw) as Partial<Filters>;
-    if (saved.host && HOST_FILTERS.includes(saved.host)) base.host = saved.host;
+    if (saved.host && HOST_ORDER.includes(saved.host)) {
+      base.host = saved.host;
+      hostChosen = true;
+    }
     if (saved.project === null || typeof saved.project === 'string') base.project = saved.project;
     if (saved.rangeDays === null || (typeof saved.rangeDays === 'number' && saved.rangeDays > 0)) base.rangeDays = saved.rangeDays;
   } catch {
     // Ignore malformed preferences.
   }
-  return base;
+  return { filters: base, hostChosen };
 }
 
 /** Deep-link targets that are resolved once data is available. */
@@ -94,7 +97,7 @@ function navigationOrder(groups: ReturnType<typeof applyFilters>['groups']): str
 /** Relaxes filters just enough for `run` to show up in the list. */
 function revealRun(prev: Filters, run: Run, now: number): Filters {
   const next = { ...prev };
-  if (next.host !== 'all' && next.host !== run.host) next.host = run.host;
+  if (next.host !== run.host) next.host = run.host;
   if (next.project !== null && next.project !== run.projectKey) next.project = null;
   if (next.status !== 'all' && next.status !== run.status) next.status = 'all';
   if (next.scene !== null && next.scene !== (run.scene || '')) next.scene = null;
@@ -188,9 +191,22 @@ function Dashboard({ host }: { host: AuditHostState }) {
     [records, activeKey],
   );
 
-  const [filters, setFilters] = useState<Filters>(() => initialFilters(host.mode));
-  const patchFilters = useCallback((patch: Partial<Filters>) => setFilters((prev) => ({ ...prev, ...patch })), []);
+  const [initial] = useState(() => initialFilters(host.mode));
+  const [filters, setFilters] = useState<Filters>(initial.filters);
+  const hostChosenRef = useRef(initial.hostChosen);
+  const patchFilters = useCallback((patch: Partial<Filters>) => {
+    if (patch.host) hostChosenRef.current = true;
+    setFilters((prev) => ({ ...prev, ...patch }));
+  }, []);
   const grouping = useMemo(() => applyFilters(runs, filters, now), [runs, filters, now]);
+
+  /* ---- Standalone without a saved host: start on the host that ran most recently ---- */
+  useEffect(() => {
+    if (hostChosenRef.current || runs.length === 0) return;
+    hostChosenRef.current = true;
+    const pick = latestHost(runs);
+    if (pick) setFilters((prev) => (prev.host === pick ? prev : { ...prev, host: pick }));
+  }, [runs]);
 
   const [view, setView] = useState<View>('sessions');
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -215,9 +231,12 @@ function Dashboard({ host }: { host: AuditHostState }) {
   useEffect(() => {
     if (!initialFilterVersion) return;
     const f = initialFilter;
+    // `caller: 'all'` is still accepted by open_audit_viewer; the list has no cross-host view, so keep the current host.
+    const callerHost = f.caller && f.caller !== 'all' ? f.caller : null;
+    if (callerHost) hostChosenRef.current = true;
     setFilters((prev) => ({
       ...prev,
-      ...(f.caller ? { host: f.caller } : {}),
+      ...(callerHost ? { host: callerHost } : {}),
       ...(f.days ? { rangeDays: f.days } : {}),
     }));
     if (f.run_id || f.conversation_id || f.repo) {

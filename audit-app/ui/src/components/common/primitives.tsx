@@ -1,21 +1,14 @@
-import { Check, Copy, Loader2 } from 'lucide-react';
+import { Check, CircleAlert, CircleX, Copy, Loader2, LoaderCircle } from 'lucide-react';
 import { useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import type { HostKind } from '../../../../shared/types';
 import { useI18n, type I18nKey } from '../../lib/i18n';
 import type { RunStatus } from '../../lib/model';
+import { CodexIcon, HostIcon } from './icons';
 import { useToast } from './Toast';
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(' ');
 }
-
-const STATUS_DOT: Record<RunStatus, string> = {
-  running: 'bg-accent cw-pulse',
-  ok: 'bg-ok',
-  failed: 'bg-err',
-  interrupted: 'bg-warn',
-  unknown: 'bg-ink-subtle',
-};
 
 const STATUS_TEXT: Record<RunStatus, string> = {
   running: 'text-accent bg-accent-soft',
@@ -33,8 +26,36 @@ const STATUS_LABEL: Record<RunStatus, I18nKey> = {
   unknown: 'status_ok',
 };
 
-export function StatusDot({ status, className }: { status: RunStatus; className?: string }) {
-  return <span aria-hidden className={cx('inline-block size-2 shrink-0 rounded-full', STATUS_DOT[status], className)} />;
+/** Spinner shown wherever something is still running. */
+export function RunningIcon({ className }: { className?: string }) {
+  return <LoaderCircle aria-hidden className={cx('size-3.5 shrink-0 cw-spin text-accent', className)} />;
+}
+
+/**
+ * Status glyph for states that need attention. Success (and unknown) render
+ * nothing: a finished run is the normal case and should not add noise.
+ */
+export function StatusIcon({ status, className }: { status: RunStatus; className?: string }) {
+  const { t } = useI18n();
+  if (status === 'ok' || status === 'unknown') return null;
+  const label = t(STATUS_LABEL[status]);
+  let icon;
+  if (status === 'running') icon = <RunningIcon />;
+  else if (status === 'failed') icon = <CircleX aria-hidden className="size-3.5 text-err" />;
+  else icon = <CircleAlert aria-hidden className="size-3.5 text-warn" />;
+  return (
+    <span role="img" aria-label={label} title={label} className={cx('inline-flex shrink-0 items-center', className)}>
+      {icon}
+    </span>
+  );
+}
+
+/** Leading glyph of a Codex run row: its status when it needs attention, otherwise the Codex mark. */
+export function CodexRunIcon({ status, className }: { status: RunStatus; className?: string }) {
+  if (status === 'ok' || status === 'unknown') {
+    return <CodexIcon className={cx('size-3.5 shrink-0 text-ink-subtle', className)} />;
+  }
+  return <StatusIcon status={status} className={className} />;
 }
 
 export function StatusPill({ status, raw }: { status: RunStatus; raw?: string }) {
@@ -48,24 +69,21 @@ export function StatusPill({ status, raw }: { status: RunStatus; raw?: string })
   );
 }
 
-const HOST_STYLE: Record<HostKind, string> = {
-  antigravity: 'text-accent border-accent/30',
-  'claude-code': 'text-violet border-violet/30',
-  other: 'text-ink-muted border-line',
-};
-
-export function hostLabelKey(host: HostKind | 'all', short = false): I18nKey {
-  if (host === 'antigravity') return short ? 'host_antigravity_short' : 'host_antigravity';
-  if (host === 'claude-code') return short ? 'host_claude_short' : 'host_claude';
-  if (host === 'other') return 'host_other';
-  return 'host_all';
+export function hostLabelKey(host: HostKind): I18nKey {
+  if (host === 'antigravity') return 'host_antigravity';
+  if (host === 'claude-code') return 'host_claude';
+  return 'host_other';
 }
 
+/** Host glyph, optionally followed by the host name (`short` = glyph only, name in the tooltip). */
 export function HostBadge({ host, short }: { host: HostKind; short?: boolean }) {
   const { t } = useI18n();
+  const label = t(hostLabelKey(host));
+  if (short) return <HostIcon host={host} title={label} className="size-3.5 shrink-0 text-ink-muted" />;
   return (
-    <span className={cx('inline-flex shrink-0 items-center rounded border px-1 text-[10.5px] leading-4 font-medium', HOST_STYLE[host])}>
-      {t(hostLabelKey(host, short))}
+    <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-ink">
+      <HostIcon host={host} className="size-3.5 shrink-0 text-ink-muted" />
+      {label}
     </span>
   );
 }
@@ -171,7 +189,7 @@ export function Segmented<T extends string>({
               selected ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink',
             )}
           >
-            <span>{opt.label}</span>
+            <span className="inline-flex items-center">{opt.label}</span>
             {opt.count !== undefined && (
               <span className={cx('tabular text-[10.5px]', selected ? 'text-ink-muted' : 'text-ink-subtle')}>{opt.count}</span>
             )}

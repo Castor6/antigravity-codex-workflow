@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { formatRelative } from '../../lib/format';
 import { useI18n } from '../../lib/i18n';
 import { hostConversationTitle, type Run } from '../../lib/model';
-import { cx, HostBadge, StatusDot } from '../common/primitives';
+import { CodexRunIcon, cx, HostBadge } from '../common/primitives';
 
 const MAX_RESULTS = 50;
 
@@ -156,12 +156,12 @@ export function CommandPalette({
                 className={cx('flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left', active === idx && 'bg-surface-subtle')}
               >
                 <div className="flex w-full min-w-0 items-center gap-2">
-                  <StatusDot status={run.status} />
+                  <CodexRunIcon status={run.status} />
                   <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink">{highlight(run.title, terms)}</span>
                   {active === idx && <CornerDownLeft className="size-3 shrink-0 text-ink-subtle" />}
                   <span className="shrink-0 text-[11px] text-ink-subtle">{formatRelative(run.startTs, now, lang)}</span>
                 </div>
-                <div className="flex w-full min-w-0 items-center gap-1.5 pl-4 text-[11px] text-ink-subtle">
+                <div className="flex w-full min-w-0 items-center gap-1.5 pl-[22px] text-[11px] text-ink-subtle">
                   <HostBadge host={run.host} short />
                   {conv && <span className="min-w-0 truncate">{highlight(conv, terms)}</span>}
                   {run.projectName && <span className="shrink-0">· {run.projectName}</span>}
