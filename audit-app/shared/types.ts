@@ -240,3 +240,23 @@ export interface WorkerConfigSaveRequest {
   base_etag: string;
   changes: WorkerConfigChange[];
 }
+
+/* ------------------------------------------------------------------------ */
+/* Viewer preferences (`~/.codex-worker/ui-prefs.json`)                      */
+/* ------------------------------------------------------------------------ */
+
+/** Where the viewer runs; each surface keeps its own layout. */
+export type UiSurface = 'aux_pane' | 'global' | 'standalone';
+
+/** Layout chosen by the user, in CSS pixels. */
+export interface UiLayoutPrefs {
+  sidebar_width: number;
+  sidebar_collapsed: boolean;
+  inspector_width: number;
+  inspector_maximized: boolean;
+}
+
+export interface UiPrefs {
+  version: 1;
+  layout: Partial<Record<UiSurface, UiLayoutPrefs>>;
+}

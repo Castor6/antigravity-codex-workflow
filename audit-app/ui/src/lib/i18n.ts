@@ -22,7 +22,6 @@ const zh = {
   range_7d: '7 天',
   range_30d: '30 天',
   range_all: '全部时间',
-  live: '实时',
   updated_ago: '{t} 更新',
   reconnecting: '重连中…',
   running_now: '{n} 个运行中',
@@ -177,6 +176,13 @@ const zh = {
   theme_dark: '深色',
   lang_toggle: 'English',
   kbd_search: '搜索',
+  sidebar_collapse: '收起侧栏',
+  sidebar_expand: '展开侧栏',
+  inspector_maximize: '最大化',
+  inspector_split: '并排显示列表',
+  back_to_list: '返回列表',
+  resize_sidebar: '拖动调整侧栏宽度，双击恢复默认',
+  resize_inspector: '拖动调整详情宽度，双击恢复默认',
 } as const;
 
 export type I18nKey = keyof typeof zh;
@@ -201,7 +207,6 @@ const en: Record<I18nKey, string> = {
   range_7d: '7 days',
   range_30d: '30 days',
   range_all: 'All time',
-  live: 'Live',
   updated_ago: 'updated {t}',
   reconnecting: 'Reconnecting…',
   running_now: '{n} running',
@@ -356,6 +361,13 @@ const en: Record<I18nKey, string> = {
   theme_dark: 'Dark',
   lang_toggle: '中文',
   kbd_search: 'Search',
+  sidebar_collapse: 'Collapse sidebar',
+  sidebar_expand: 'Expand sidebar',
+  inspector_maximize: 'Maximize',
+  inspector_split: 'Show the list alongside',
+  back_to_list: 'Back to list',
+  resize_sidebar: 'Drag to resize the sidebar; double-click to reset',
+  resize_inspector: 'Drag to resize the run panel; double-click to reset',
 };
 
 const DICTS: Record<Lang, Record<I18nKey, string>> = { zh, en };

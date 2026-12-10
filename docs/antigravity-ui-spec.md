@@ -12,6 +12,7 @@
 | `audit-app/ui/index.html` | App HTML entry | Keep `<title>Codex Worker Audit</title>` (asserted by `--serve` tests once unified). |
 | `audit-app/shared/types.ts` | Shared data contract | Keep MCP server (`mcp/`) and UI (`ui/`) strictly type-synced. |
 | `audit-app/shared/worker-config.ts` | Shared config logic | Parser, validator and comment-preserving line editor for `~/.codex-worker/config.toml`, plus effective-value resolution. Must stay semantically identical to the `run_codex.sh` / `run_codex.ps1` parsers. |
+| `audit-app/shared/ui-prefs.ts` | Shared viewer preferences | Validation of the per-surface layout stored by `ui_prefs_save` and in `localStorage`; used by both the MCP server and the UI. |
 | `audit-app/ui/src/lib/host.ts` | Antigravity MCP Apps bridge | Handles `App.connect()`, host theme sync, capabilities, and Antigravity host extensions. |
 | `audit-app/ui/src/lib/adapter.ts` | Unified `AuditDataSource` | Abstracts `mcp-app` and `http` (`--serve`) behind one API. |
 | `audit-app/mcp/**` | MCP Server source | Read-only audit tools plus the UI-only `worker_config_save` writer. Follow Section 2.3 for any new mutating tool. |
@@ -65,7 +66,7 @@ When redesigning the UI to auto-refresh seamlessly without manual refresh button
    - Antigravity aborts in-flight `tools/call` calls silently when the panel closes or reloads (with no teardown event). Swallow abort/disconnect errors during background polling rather than flashing transient error banners.
    - Merge updated overview/detail snapshots smoothly without setting a full-pane loading skeleton, resetting scroll position, or dropping the active selection/tab.
    - `AuditStore.readLedgerRecords()` caches parsed `audit.jsonl` entries keyed on file `size + mtimeNs + ctimeNs + ino`, so idle polling incurs near-zero CPU overhead.
-5. **Implemented policy** (`audit-app/ui/src/lib/polling.ts`, constants in `POLL`). There is no refresh button and no interval setting; the sidebar shows a small live dot whose tooltip says when data was last updated.
+5. **Implemented policy** (`audit-app/ui/src/lib/polling.ts`, constants in `POLL`). There is no refresh button and no interval setting. The sidebar header shows a running count, or a reconnecting warning after 3 failures, and nothing while idle; the tooltip on the app title says when data was last updated.
 
    | Target | Condition | Cadence |
    | :--- | :--- | :--- |
@@ -90,11 +91,12 @@ When redesigning the UI to auto-refresh seamlessly without manual refresh button
 
 ### 2.3 Guidelines for Write-Capable Tools & Persisted UI State
 
-The only mutating tool today is `worker_config_save` (Section 3.3). Follow these rules for it and for any future persisted UI preferences (e.g. `ui-prefs.json`) or interactive actions (e.g. stopping an active run):
+The mutating tools today are `worker_config_save` (Section 3.3) and `ui_prefs_save`. Follow these rules for them and for any future persisted UI preferences or interactive actions (e.g. stopping an active run):
 
-1. **Persisted UI Preferences (`ui-prefs.json`)**:
-   - Because Antigravity iframes discard `localStorage`, persist preferences eagerly on every change through `visibility: ['app']` tools (e.g. `audit_get_prefs` / `audit_save_prefs`) — never defer saves to unload/teardown.
-   - Store shared preferences in `~/.codex-worker/ui-prefs.json` (rather than `${PLUGIN_DATA}`) if standalone `audit_codex --serve` should share the same settings, and wrap optional `localStorage` fallback inside `adapter.ts` for `http` mode.
+1. **Persisted UI Preferences (`ui-prefs.json`, implemented for the layout)**:
+   - Because Antigravity iframes discard `localStorage`, preferences are saved shortly after every change (300 ms debounce; once per drag, on release) through the `visibility: ['app']` tools `ui_prefs_get` / `ui_prefs_save` — never deferred to unload/teardown.
+   - `ui_prefs_save({ surface, layout })` replaces one surface's layout in `~/.codex-worker/ui-prefs.json` (`--prefs <path>` overrides it for tests). Writes are validated (integer widths in range, booleans, known surface, no extra keys) and atomic (same-directory temp file `0600` + fsync + rename); keys the server does not know are kept. A missing, corrupt or oversized (> 64 KiB) file reads as empty.
+   - In `http` mode `adapter.ts` keeps the same structure in `localStorage` (`cw-audit.layout`), so the `--serve` servers need no endpoint. If the tools fail (e.g. an older MCP server), the layout stays in memory.
 2. **Mutating Tool Safety & Antigravity CLI (`agy`) Caveat**:
    - Every UI-only mutating tool **must** set `_meta: { ui: { visibility: ['app'] } }`, honest `annotations` (`readOnlyHint: false`, `destructiveHint: true` for stop/delete actions), and strict server-side input validation.
    - **Important**: Non-UI clients such as Antigravity CLI (`agy`) currently ignore `_meta.ui.visibility` and expose all listed tools to the model. Keep mutating tool names/descriptions explicit and add strict server-side guards:
@@ -116,6 +118,8 @@ All UI components should consume data exclusively through `AuditDataSource`:
 | `getTraceChunk(runId, offset?)` | `audit_get_trace` | `GET /api/trace?id=<runId>&offset=<offset>` | `AuditTraceChunk` |
 | `getConfig()` | `worker_config_get` | `GET /api/config` | `WorkerConfigSnapshot` |
 | `saveConfig(req)` | `worker_config_save` | `POST /api/config` with `X-CW-Write-Token` | `WorkerConfigSnapshot` |
+| `getUiPrefs()` | `ui_prefs_get` | `localStorage` `cw-audit.layout` | `UiPrefs` |
+| `saveUiPrefs(surface, layout)` | `ui_prefs_save` | `localStorage` `cw-audit.layout` | `UiPrefs` |
 
 Both the MCP server and `audit_codex --serve` (Python, Node, and PowerShell) set `meta.config_supported: true` so the model config page works identically in Antigravity and in standalone browser mode.
 
@@ -169,10 +173,17 @@ Notes on titles, labels, and incremental polling:
 
 **Projects.** `normPath(repo_root || effective_cwd || cwd)`. The project list is a sidebar on wide layouts and a dropdown on narrow ones. Its counts respect the host filter but not the project filter. The sidebar has no "All projects" entry: when no project is selected, every project is shown. Clicking the selected project again, or the "Clear" button next to the heading, removes the project filter. The narrow dropdown keeps an "All projects" option because a select needs an empty choice.
 
-**Layout** (container width):
-- ≥1100px: sidebar, session list and run inspector side by side.
-- 720–1099px: sidebar and list, with the inspector as an overlay drawer.
-- <720px (side panel): compact top bar and list; opening a run shows the inspector full screen with a back button.
+**Layout** (`ui/src/lib/layout.ts`, driven by container width). Antigravity decides how wide the side panel is; the viewer only divides that width. The run inspector takes priority over the session list: once a run is open, the user is there to read it.
+- <720px: compact top bar and list. Opening a run shows the inspector in place of the list, with a back button.
+- ≥720px: sidebar, then the list, then the inspector.
+  - The sidebar is 200–400px wide (default 240) and resizable. Dragging it below 140px, or using its collapse button, turns it into a 48px icon rail with the logo, host switch, search, navigation, theme and language. Projects need the full sidebar.
+  - The inspector is resizable from its left edge (default 520px, at least 380px), and the list keeps at least 360px beside it.
+  - When the list does not fit beside the inspector at its chosen width, the list hides and the inspector fills the area right of the sidebar. The user can also maximize it on purpose.
+  - A maximized inspector offers "Show the list alongside" when the list could fit: it narrows the inspector just enough and remembers that width.
+  - While the inspector covers the list, choosing a host, a project or "Sessions" closes it so the list shows the result.
+  - Double-clicking a handle resets its width. A focused handle moves with the arrow keys (Shift for bigger steps; Enter resets).
+- Widths, the collapsed sidebar and the maximized inspector are remembered separately for each surface (`aux_pane`, `global`, `standalone`).
+- Switching between split and maximized keeps the inspector mounted, so the open tab, scroll position and loaded trace survive.
 
 **Inspector.** Tabs: Trace (per turn, scoped to this run or the whole thread), Output (rendered or raw), Prompt, Log, Details.
 - Attach to chat: shown only when `updateModelContext` is available.
@@ -190,7 +201,7 @@ Notes on titles, labels, and incremental polling:
 - Saving shows a change count. On an etag conflict the page reloads the file and keeps the unsaved edits.
 - When `CODEX_WORKER_CONFIG` is set to an empty string, the page is read-only.
 
-**Keyboard and deep links.** `⌘K` / `Ctrl+K` / `/` opens search, `j` / `k` move between runs, and `Esc` closes the inspector. In `--serve`, `#run=<id>` and `#thread=<session_id>` deep-link to a run, and the host, project and range filters plus theme and language are saved in `localStorage`. Inside Antigravity they stay in memory.
+**Keyboard and deep links.** `⌘K` / `Ctrl+K` / `/` opens search, `j` / `k` move between runs, and `Esc` closes the inspector. In `--serve`, `#run=<id>` and `#thread=<session_id>` deep-link to a run, and the host, project and range filters plus theme and language are saved in `localStorage`. Inside Antigravity they stay in memory. The layout is saved in both (Section 2.3).
 
 ---
 

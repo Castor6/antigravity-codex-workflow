@@ -1,9 +1,10 @@
-import { BarChart3, Languages, MessagesSquare, Moon, Search, SlidersHorizontal, Sun, X } from 'lucide-react';
+import { BarChart3, Languages, MessagesSquare, Moon, PanelLeftClose, PanelLeftOpen, Search, SlidersHorizontal, Sun, X } from 'lucide-react';
 import type { ReactNode } from 'react';
-import type { Filters, GroupingResult } from '../../lib/grouping';
+import { HOST_ORDER, type Filters, type GroupingResult } from '../../lib/grouping';
 import { useI18n } from '../../lib/i18n';
-import { cx, IconButton } from '../common/primitives';
-import { HostSwitcher, LiveIndicator, ProjectList, ProjectSelect } from './controls';
+import { CodexWorkerLogo, HostIcon } from '../common/icons';
+import { cx, hostLabelKey, IconButton } from '../common/primitives';
+import { HostSwitcher, LiveIndicator, ProjectList, ProjectSelect, useUpdatedTitle } from './controls';
 
 export type View = 'sessions' | 'stats' | 'config';
 
@@ -37,14 +38,46 @@ function NavItem({ active, icon, label, onClick }: { active: boolean; icon: Reac
   );
 }
 
-export function Sidebar(props: ShellProps) {
-  const { t, lang, setLang } = useI18n();
-  const { view, onView, filters, onFilters, grouping, onOpenSearch, live, theme, onToggleTheme, configAvailable } = props;
+/** Project mark + name; the tooltip says when the data was last refreshed. */
+function AppTitle({ lastUpdated }: { lastUpdated: number | null }) {
+  const { t } = useI18n();
+  const updated = useUpdatedTitle(lastUpdated);
   return (
-    <aside className="flex w-60 shrink-0 flex-col border-r border-line-subtle bg-surface-muted">
-      <div className="flex items-center justify-between px-3 pt-3 pb-2">
-        <span className="text-[13px] font-semibold text-ink">{t('app_title')}</span>
+    <span title={updated} className="flex min-w-0 items-center gap-1.5 text-[13px] font-semibold text-ink">
+      <CodexWorkerLogo className="size-4 shrink-0" />
+      <span className="truncate">{t('app_title')}</span>
+    </span>
+  );
+}
+
+function ThemeLangButtons({ theme, onToggleTheme }: Pick<ShellProps, 'theme' | 'onToggleTheme'>) {
+  const { t, lang, setLang } = useI18n();
+  return (
+    <>
+      {onToggleTheme && (
+        <IconButton label={theme === 'dark' ? t('theme_light') : t('theme_dark')} onClick={onToggleTheme}>
+          {theme === 'dark' ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
+        </IconButton>
+      )}
+      <IconButton label={t('lang_toggle')} onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}>
+        <Languages className="size-3.5" />
+      </IconButton>
+    </>
+  );
+}
+
+export function Sidebar(props: ShellProps & { onCollapse: () => void }) {
+  const { t } = useI18n();
+  const { view, onView, filters, onFilters, grouping, onOpenSearch, live, theme, onToggleTheme, configAvailable, onCollapse } = props;
+  return (
+    <aside className="flex min-w-0 flex-1 flex-col border-r border-line-subtle bg-surface-muted">
+      <div className="flex items-center gap-1.5 pt-2.5 pr-1.5 pb-2 pl-3">
+        <AppTitle lastUpdated={live.lastUpdated} />
+        <div className="flex-1" />
         <LiveIndicator {...live} />
+        <IconButton label={t('sidebar_collapse')} onClick={onCollapse} className="size-6">
+          <PanelLeftClose className="size-3.5" />
+        </IconButton>
       </div>
       <div className="px-3 pb-2">
         <HostSwitcher value={filters.host} counts={grouping.hostCounts} onChange={(host) => onFilters({ host })} compact />
@@ -84,27 +117,72 @@ export function Sidebar(props: ShellProps) {
         )}
       </nav>
       <div className="flex items-center gap-1 border-t border-line-subtle px-2 py-1.5">
-        {onToggleTheme && (
-          <IconButton label={theme === 'dark' ? t('theme_light') : t('theme_dark')} onClick={onToggleTheme}>
-            {theme === 'dark' ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-          </IconButton>
-        )}
-        <IconButton label={t('lang_toggle')} onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}>
-          <Languages className="size-3.5" />
-        </IconButton>
+        <ThemeLangButtons theme={theme} onToggleTheme={onToggleTheme} />
       </div>
+    </aside>
+  );
+}
+
+/** Collapsed sidebar: an icon rail with hosts and navigation; projects need the full sidebar. */
+export function SidebarRail(props: ShellProps & { onExpand: () => void }) {
+  const { t } = useI18n();
+  const { view, onView, filters, onFilters, grouping, onOpenSearch, live, theme, onToggleTheme, configAvailable, onExpand } = props;
+  const updated = useUpdatedTitle(live.lastUpdated);
+  const divider = <div className="my-1 h-px w-6 bg-line-subtle" />;
+  return (
+    <aside className="flex min-w-0 flex-1 flex-col items-center gap-0.5 border-r border-line-subtle bg-surface-muted py-2.5">
+      <span title={`${t('app_title')} · ${updated}`} className="mb-1 text-ink">
+        <CodexWorkerLogo className="size-5" />
+      </span>
+      <IconButton label={t('sidebar_expand')} onClick={onExpand}>
+        <PanelLeftOpen className="size-3.5" />
+      </IconButton>
+      <IconButton label={t('kbd_search')} onClick={onOpenSearch} active={Boolean(filters.query)}>
+        <Search className="size-3.5" />
+      </IconButton>
+      {divider}
+      {HOST_ORDER.map((h) => (
+        <IconButton
+          key={h}
+          label={`${t(hostLabelKey(h))} (${grouping.hostCounts[h]})`}
+          active={filters.host === h}
+          aria-pressed={filters.host === h}
+          onClick={() => onFilters({ host: h })}
+        >
+          <HostIcon host={h} className="size-3.5" />
+        </IconButton>
+      ))}
+      {divider}
+      <IconButton label={t('nav_sessions')} active={view === 'sessions'} onClick={() => onView('sessions')}>
+        <MessagesSquare className="size-3.5" />
+      </IconButton>
+      <IconButton label={t('nav_stats')} active={view === 'stats'} onClick={() => onView('stats')}>
+        <BarChart3 className="size-3.5" />
+      </IconButton>
+      {configAvailable && (
+        <IconButton label={t('nav_config')} active={view === 'config'} onClick={() => onView('config')}>
+          <SlidersHorizontal className="size-3.5" />
+        </IconButton>
+      )}
+      <div className="flex-1" />
+      <span className="mb-1">
+        <LiveIndicator {...live} compact />
+      </span>
+      <ThemeLangButtons theme={theme} onToggleTheme={onToggleTheme} />
     </aside>
   );
 }
 
 /** Compact header for the Antigravity side panel (~360–520px) and other narrow widths. */
 export function TopBar(props: ShellProps) {
-  const { t, lang, setLang } = useI18n();
+  const { t } = useI18n();
   const { view, onView, filters, onFilters, grouping, onOpenSearch, live, theme, onToggleTheme, configAvailable } = props;
   return (
     <header className="flex shrink-0 flex-col gap-2 border-b border-line-subtle bg-surface px-3 pt-2.5 pb-2">
       <div className="flex items-center gap-1">
-        <span className="mr-1 text-[13px] font-semibold text-ink">{t('app_title')}</span>
+        <span className="mr-1 flex min-w-0 items-center">
+          <AppTitle lastUpdated={live.lastUpdated} />
+        </span>
         <LiveIndicator {...live} />
         <div className="flex-1" />
         <IconButton label={t('kbd_search')} onClick={onOpenSearch} active={Boolean(filters.query)}>
@@ -121,14 +199,7 @@ export function TopBar(props: ShellProps) {
             <SlidersHorizontal className="size-3.5" />
           </IconButton>
         )}
-        {onToggleTheme && (
-          <IconButton label={theme === 'dark' ? t('theme_light') : t('theme_dark')} onClick={onToggleTheme}>
-            {theme === 'dark' ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-          </IconButton>
-        )}
-        <IconButton label={t('lang_toggle')} onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}>
-          <Languages className="size-3.5" />
-        </IconButton>
+        <ThemeLangButtons theme={theme} onToggleTheme={onToggleTheme} />
       </div>
       {view !== 'config' && (
         <div className="flex items-center gap-2">

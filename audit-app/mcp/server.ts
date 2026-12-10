@@ -10,7 +10,9 @@ import {
 } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { AuditStore, AuditStoreError } from './audit-store.js';
+import { UiPrefsStore } from './ui-prefs-store.js';
 import { WorkerConfigError, WorkerConfigStore } from './worker-config-store.js';
+import { UI_PREFS_BOUNDS, UI_SURFACES } from '../shared/ui-prefs.js';
 import { WORKER_CONFIG_SCENES } from '../shared/worker-config.js';
 import type { OpenAuditViewerPayload } from '../shared/types.js';
 
@@ -24,6 +26,7 @@ interface CliConfig {
   htmlPath?: string;
   configPath?: string;
   codexHome?: string;
+  prefsPath?: string;
 }
 
 function parseCliArgs(argv: string[]): CliConfig {
@@ -52,6 +55,10 @@ function parseCliArgs(argv: string[]): CliConfig {
       cfg.codexHome = argv[++i];
     } else if (arg.startsWith('--codex-home=')) {
       cfg.codexHome = arg.slice('--codex-home='.length);
+    } else if (arg === '--prefs' && i + 1 < argv.length) {
+      cfg.prefsPath = argv[++i];
+    } else if (arg.startsWith('--prefs=')) {
+      cfg.prefsPath = arg.slice('--prefs='.length);
     }
   }
   return cfg;
@@ -111,6 +118,7 @@ export function createAuditMcpServer(cli: CliConfig = {}) {
     scriptPath,
   });
   const configStore = new WorkerConfigStore({ configPath: cli.configPath, codexHome: cli.codexHome });
+  const prefsStore = new UiPrefsStore(cli.prefsPath);
 
   const server = new McpServer({
     name: 'codex-worker-audit',
@@ -410,6 +418,83 @@ export function createAuditMcpServer(cli: CliConfig = {}) {
         return {
           content: [{ type: 'text' as const, text: `Saved ${changes.length} change(s) to ${snapshot.path}.` }],
           structuredContent: asRecord(snapshot),
+        };
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  registerAppTool(
+    server,
+    'ui_prefs_get',
+    {
+      title: 'Get Codex Worker Viewer Preferences',
+      description: 'UI-only: read the audit viewer layout preferences from ~/.codex-worker/ui-prefs.json.',
+      inputSchema: {},
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async () => {
+      try {
+        const prefs = prefsStore.read();
+        return {
+          content: [{ type: 'text' as const, text: `Viewer preferences for ${Object.keys(prefs.layout).length} surface(s).` }],
+          structuredContent: asRecord(prefs),
+        };
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  const { sidebarWidth, inspectorWidth } = UI_PREFS_BOUNDS;
+  registerAppTool(
+    server,
+    'ui_prefs_save',
+    {
+      title: 'Save Codex Worker Viewer Preferences',
+      description:
+        'UI-only: store the audit viewer layout (sidebar and run panel widths) for one surface in ~/.codex-worker/ui-prefs.json. ' +
+        'Do not call this from a model; the viewer calls it when the user resizes or collapses a panel.',
+      inputSchema: {
+        surface: z.enum(UI_SURFACES as unknown as [string, ...string[]]),
+        layout: z
+          .object({
+            sidebar_width: z.number().int().min(sidebarWidth.min).max(sidebarWidth.max),
+            sidebar_collapsed: z.boolean(),
+            inspector_width: z.number().int().min(inspectorWidth.min).max(inspectorWidth.max),
+            inspector_maximized: z.boolean(),
+          })
+          .strict(),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async ({ surface, layout }) => {
+      try {
+        const prefs = prefsStore.saveLayout(surface as Parameters<UiPrefsStore['saveLayout']>[0], layout);
+        return {
+          content: [{ type: 'text' as const, text: `Saved ${surface} layout to ${prefsStore.path}.` }],
+          structuredContent: asRecord(prefs),
         };
       } catch (err) {
         return toolError(err);

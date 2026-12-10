@@ -5,7 +5,8 @@ import { ToastProvider } from './components/common/Toast';
 import { cx, EmptyState, Spinner } from './components/common/primitives';
 import { ConfigView } from './components/config/ConfigView';
 import { RunInspector } from './components/inspector/RunInspector';
-import { Sidebar, TopBar, type ShellProps, type View } from './components/layout/Shell';
+import { ResizeHandle } from './components/layout/ResizeHandle';
+import { Sidebar, SidebarRail, TopBar, type ShellProps, type View } from './components/layout/Shell';
 import { CommandPalette } from './components/palette/CommandPalette';
 import { SessionsView } from './components/sessions/SessionsView';
 import { StatsView } from './components/stats/StatsView';
@@ -14,13 +15,20 @@ import { basename, normPath } from './lib/format';
 import { applyFilters, DEFAULT_FILTERS, HOST_ORDER, latestHost, threadRunsFor, type Filters } from './lib/grouping';
 import { useAuditHost, type AuditHostState } from './lib/host';
 import { detectLang, I18nContext, makeTranslator, useI18n, type Lang } from './lib/i18n';
+import {
+  computeLayout,
+  INSPECTOR,
+  inspectorFromDrag,
+  RAIL_WIDTH,
+  SIDEBAR,
+  sidebarFromDrag,
+  splitPatch,
+  type LayoutPlan,
+} from './lib/layout';
 import { buildRuns, conversationKey, type Run } from './lib/model';
 import { useNow, useOverviewPolling } from './lib/polling';
 import { useElementWidth } from './lib/useElementWidth';
-
-/** Width breakpoints (container width, not host surface). */
-const WIDE_MIN = 1100;
-const MEDIUM_MIN = 720;
+import { useLayoutPrefs } from './lib/useLayoutPrefs';
 
 const PREF_LANG = 'cw-audit.lang';
 const PREF_FILTERS = 'cw-audit.filters';
@@ -300,10 +308,20 @@ function Dashboard({ host }: { host: AuditHostState }) {
     setPending(null);
   }, [overview, pending, runs]);
 
-  /* ---- Layout ---- */
+  /* ---- Layout (per-surface preferences, see lib/layout.ts) ---- */
   const rootRef = useRef<HTMLDivElement | null>(null);
   const width = useElementWidth(rootRef, typeof window !== 'undefined' ? window.innerWidth : 1280);
-  const layout: 'wide' | 'medium' | 'narrow' = width >= WIDE_MIN ? 'wide' : width >= MEDIUM_MIN ? 'medium' : 'narrow';
+  const { layout, update: updateLayout, commit: commitLayout } = useLayoutPrefs(source, host.surface);
+  const showInspector = activeView === 'sessions' && selectedRun !== null;
+  const plan = computeLayout(width, layout, showInspector);
+  // Stable inspector callbacks (the inspector is memoized) read the latest plan from here.
+  const planRef = useRef<{ plan: LayoutPlan; layout: typeof layout }>({ plan, layout });
+  planRef.current = { plan, layout };
+  const maximizeInspector = useCallback(() => updateLayout({ inspector_maximized: true }), [updateLayout]);
+  const splitInspector = useCallback(() => {
+    const patch = splitPatch(planRef.current.plan, planRef.current.layout);
+    if (patch) updateLayout(patch);
+  }, [updateLayout]);
 
   const selectRun = useCallback((id: string) => setSelectedRunId(id), []);
   const closeInspector = useCallback(() => setSelectedRunId(null), []);
@@ -369,11 +387,19 @@ function Dashboard({ host }: { host: AuditHostState }) {
     );
   }
 
+  // While the run panel covers the list, changing what the list shows brings the list back.
+  const listCovered = plan.inspector === 'maximized';
   const shellProps: ShellProps = {
     view: activeView,
-    onView: setView,
+    onView: (v) => {
+      if (listCovered && v === 'sessions') closeInspector();
+      setView(v);
+    },
     filters,
-    onFilters: patchFilters,
+    onFilters: (patch) => {
+      if (listCovered && ('host' in patch || 'project' in patch)) closeInspector();
+      patchFilters(patch);
+    },
     grouping,
     onOpenSearch: () => setPaletteOpen(true),
     live: { lastUpdated, failures, running: overview.active_runs.length },
@@ -382,20 +408,21 @@ function Dashboard({ host }: { host: AuditHostState }) {
     configAvailable,
   };
 
-  const showInspector = activeView === 'sessions' && selectedRun !== null;
-  const narrowDetail = layout === 'narrow' && showInspector;
-  const inspector = selectedRun ? (
-    <RunInspector
-      key={selectedRun.threadKey}
-      run={selectedRun}
-      threadRuns={threadRuns}
-      source={source}
-      host={host}
-      onClose={closeInspector}
-      fullscreen={layout === 'narrow'}
-      serverScript={overview.meta.script_path}
-    />
-  ) : null;
+  const inspector =
+    selectedRun && plan.inspector !== 'none' ? (
+      <RunInspector
+        key={selectedRun.threadKey}
+        run={selectedRun}
+        threadRuns={threadRuns}
+        source={source}
+        host={host}
+        onClose={closeInspector}
+        variant={plan.inspector}
+        onMaximize={plan.inspector === 'split' ? maximizeInspector : null}
+        onSplit={plan.inspector === 'maximized' && plan.canSplit ? splitInspector : null}
+        serverScript={overview.meta.script_path}
+      />
+    ) : null;
 
   let main;
   if (activeView === 'stats') {
@@ -418,27 +445,54 @@ function Dashboard({ host }: { host: AuditHostState }) {
     );
   }
 
+  // Children keep fixed slots so the run panel is not remounted when it switches between
+  // split and maximized (its tab, scroll position and loaded trace survive).
   return (
     <div ref={rootRef} className="flex h-full min-h-0 w-full overflow-hidden bg-surface text-ink">
-      {layout !== 'narrow' && <Sidebar {...shellProps} />}
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {layout === 'narrow' && !narrowDetail && <TopBar {...shellProps} />}
-        {/* Kept mounted while a run is open full-screen so scroll and expansion survive "back". */}
-        <div className={cx('flex min-h-0 min-w-0 flex-1 flex-col', narrowDetail && 'hidden')}>{main}</div>
-        {narrowDetail && inspector}
-        {layout === 'medium' && showInspector && (
-          <>
-            <button
-              type="button"
-              aria-label={t('close')}
-              className="absolute inset-0 z-20 cursor-default bg-ink/10"
-              onClick={closeInspector}
-            />
-            <div className="absolute inset-y-0 right-0 z-30 flex w-[min(520px,92%)] shadow-xl">{inspector}</div>
-          </>
-        )}
+      {plan.sidebar !== 'none' && (
+        <div className="relative flex shrink-0" style={{ width: plan.sidebarWidth }}>
+          {plan.sidebar === 'rail' ? (
+            <SidebarRail {...shellProps} onExpand={() => updateLayout({ sidebar_collapsed: false })} />
+          ) : (
+            <Sidebar {...shellProps} onCollapse={() => updateLayout({ sidebar_collapsed: true })} />
+          )}
+          <ResizeHandle
+            side="right"
+            value={plan.sidebarWidth}
+            min={plan.sidebar === 'rail' ? RAIL_WIDTH : SIDEBAR.min}
+            max={plan.sidebarMax}
+            label={t('resize_sidebar')}
+            onResize={(raw) => updateLayout(sidebarFromDrag(raw, plan.sidebarMax), false)}
+            onCommit={commitLayout}
+            onReset={() => updateLayout({ sidebar_collapsed: false, sidebar_width: SIDEBAR.default })}
+          />
+        </div>
+      )}
+      {/* Kept mounted while the run panel covers it so scroll and expansion survive "back". */}
+      <div className={cx('flex min-h-0 min-w-0 flex-1 flex-col', !plan.listVisible && 'hidden')}>
+        {plan.narrow && <TopBar {...shellProps} />}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">{main}</div>
       </div>
-      {layout === 'wide' && showInspector && <div className="flex w-[clamp(420px,36%,560px)] shrink-0">{inspector}</div>}
+      {inspector && (
+        <div
+          className={cx('relative flex min-h-0 min-w-0', plan.inspector === 'split' ? 'shrink-0' : 'flex-1')}
+          style={plan.inspector === 'split' ? { width: plan.inspectorWidth } : undefined}
+        >
+          {plan.inspector === 'split' && (
+            <ResizeHandle
+              side="left"
+              value={plan.inspectorWidth}
+              min={INSPECTOR.min}
+              max={plan.inspectorMax}
+              label={t('resize_inspector')}
+              onResize={(raw) => updateLayout(inspectorFromDrag(raw, plan.inspectorMax), false)}
+              onCommit={commitLayout}
+              onReset={() => updateLayout({ inspector_width: Math.min(INSPECTOR.default, plan.inspectorMax) })}
+            />
+          )}
+          {inspector}
+        </div>
+      )}
       {paletteOpen && (
         <CommandPalette
           runs={runs}

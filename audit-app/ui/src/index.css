@@ -123,6 +123,13 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+/* While a panel is being resized: no text selection, and the resize cursor everywhere. */
+.cw-resizing,
+.cw-resizing * {
+  user-select: none !important;
+  cursor: col-resize !important;
+}
+
 @keyframes cw-pulse {
   0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--cw-accent) 55%, transparent); }
   70% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--cw-accent) 0%, transparent); }

@@ -242,10 +242,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path4) {
-  if (!path4)
+function getElementAtPath(obj, path6) {
+  if (!path6)
     return obj;
-  return path4.reduce((acc, key) => acc?.[key], obj);
+  return path6.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -494,11 +494,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path4, issues) {
+function prefixIssues(path6, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path4);
+    iss.path.unshift(path6);
     return iss;
   });
 }
@@ -687,7 +687,7 @@ function treeifyError(error40, _mapper) {
     return issue2.message;
   };
   const result = { errors: [] };
-  const processError = (error41, path4 = []) => {
+  const processError = (error41, path6 = []) => {
     var _a, _b;
     for (const issue2 of error41.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
@@ -697,7 +697,7 @@ function treeifyError(error40, _mapper) {
       } else if (issue2.code === "invalid_element") {
         processError({ issues: issue2.issues }, issue2.path);
       } else {
-        const fullpath = [...path4, ...issue2.path];
+        const fullpath = [...path6, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -727,9 +727,9 @@ function treeifyError(error40, _mapper) {
   processError(error40);
   return result;
 }
-function toDotPath(path4) {
+function toDotPath(path6) {
   const segs = [];
-  for (const seg of path4) {
+  for (const seg of path6) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -14879,8 +14879,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path4) {
-      let input = path4;
+    function removeDotSegments(path6) {
+      let input = path6;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -14954,11 +14954,11 @@ var require_utils = __commonJS({
       }
       return output.join("");
     }
-    function removeDotSegmentsRelative(path4) {
-      if (path4 === "" || path4[0] === "/") {
-        return removeDotSegments(path4);
+    function removeDotSegmentsRelative(path6) {
+      if (path6 === "" || path6[0] === "/") {
+        return removeDotSegments(path6);
       }
-      const segments = path4.split("/");
+      const segments = path6.split("/");
       const last = segments.length - 1;
       const output = [];
       let trailingDirectory = false;
@@ -15321,8 +15321,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path4 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path4 && path4 !== "/" ? path4 : void 0;
+        const path6 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path6 && path6 !== "/" ? path6 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -18859,12 +18859,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f2;
     };
-    function addFormats(ajv, list, fs4, exportName) {
+    function addFormats(ajv, list, fs5, exportName) {
       var _a;
       var _b;
       (_a = (_b = ajv.opts.code).formats) !== null && _a !== void 0 ? _a : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f2 of list)
-        ajv.addFormat(f2, fs4[f2]);
+        ajv.addFormat(f2, fs5[f2]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -18873,8 +18873,8 @@ var require_dist = __commonJS({
 });
 
 // mcp/server.ts
-import fs3 from "node:fs";
-import path3 from "node:path";
+import fs4 from "node:fs";
+import path5 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // node_modules/zod/v3/external.js
@@ -19355,8 +19355,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path4, errorMaps, issueData } = params;
-  const fullPath = [...path4, ...issueData.path || []];
+  const { data, path: path6, errorMaps, issueData } = params;
+  const fullPath = [...path6, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -19472,11 +19472,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path4, key) {
+  constructor(parent, value, path6, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path4;
+    this._path = path6;
     this._key = key;
   }
   get path() {
@@ -23060,11 +23060,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path4) {
-  if (path4.length === 0) {
+function getDotPath(path6) {
+  if (path6.length === 0) {
     return "object root";
   }
-  return path4.reduce((acc, seg, index) => {
+  return path6.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -28794,9 +28794,9 @@ function N3(Z, $, J, X, V) {
 }
 
 // mcp/audit-store.ts
-import fs2 from "node:fs";
-import os2 from "node:os";
-import path2 from "node:path";
+import fs3 from "node:fs";
+import os3 from "node:os";
+import path3 from "node:path";
 
 // shared/worker-config.ts
 var WORKER_CONFIG_SCENES = [
@@ -29021,41 +29021,24 @@ function parseCodexTopLevel(text) {
 }
 
 // mcp/worker-config-store.ts
-import crypto from "node:crypto";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import crypto2 from "node:crypto";
+import fs2 from "node:fs";
+import os2 from "node:os";
+import path2 from "node:path";
 
 // ../skills/codex-worker/config.example.toml
 var config_example_default = '# Copy to ~/.codex-worker/config.toml (macOS/Linux: ~/.codex-worker/config.toml,\n# Windows: %USERPROFILE%\\.codex-worker\\config.toml).\n# All fields are optional; leave empty or omit to fall back automatically.\n#\n# Resolution priority:\n#   Model : CLI --model > [scene].model > env CODEX_WORKER_MODEL > [default].model > ~/.codex/config.toml\n#   Effort: CLI --effort > [scene].effort > env CODEX_WORKER_EFFORT > [default].effort > scene built-in default > ~/.codex/config.toml\n\n[default]\nmodel = ""\neffort = ""\n\n[plan]\nmodel = ""\neffort = ""       # built-in default: xhigh (Agent may pass --effort max for high-risk designs)\n\n[backend]\nmodel = ""\neffort = ""       # built-in default: high (Agent may pass --effort xhigh for hard concurrency, medium for trims)\n\n[review.l1]\nmodel = ""\neffort = ""       # built-in default: high (routine single-module review)\n\n[review.l2]\nmodel = ""\neffort = ""       # built-in default: xhigh (cross-module/deep review; Agent may pass --effort max for high-risk)\n\n[review.l3]\nmodel = ""\neffort = ""       # built-in default: max (Frontier final gate; still requires explicit user approval)\n\n[imagegen]\nmodel = ""\neffort = ""       # built-in default: medium\n\n[audit]\n# Local audit ledger (~/.codex-worker/audit.jsonl) and per-run snapshots (runs/YYYY-MM/<run_id>/).\n# Env overrides: CODEX_WORKER_AUDIT, CODEX_WORKER_AUDIT_RAW_LOG,\n#                CODEX_WORKER_AUDIT_RETENTION_DAYS, CODEX_WORKER_AUDIT_DIR\nmode = "full"             # off | index | full (default: full)\nraw_log = "on-error"      # always | on-error | never (default: on-error)\nretention_days = 0        # 0 = keep snapshots forever (prune manually via audit_codex --prune --days N)\ndir = ""                  # leave empty for ~/.codex-worker\n';
 
-// mcp/worker-config-store.ts
-var CONFIG_MAX_BYTES = 262144;
-var MODELS_CACHE_MAX_BYTES = 4194304;
-var MISSING_ETAG = "missing";
-var WorkerConfigError = class extends Error {
-  code;
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-  }
-};
+// mcp/fs-util.ts
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 function expandTilde(input) {
   const home = os.homedir();
   if (input === "~") return home;
   if (input.startsWith("~/") || input.startsWith("~\\")) return path.join(home, input.slice(2));
   return input;
-}
-function resolveWorkerConfigPath(explicit) {
-  if (explicit !== void 0) return { path: explicit ? path.resolve(expandTilde(explicit)) : "", disabled: !explicit };
-  if (Object.prototype.hasOwnProperty.call(process.env, "CODEX_WORKER_CONFIG")) {
-    const raw = (process.env.CODEX_WORKER_CONFIG ?? "").trim();
-    return { path: raw ? path.resolve(expandTilde(raw)) : "", disabled: !raw };
-  }
-  return { path: path.join(os.homedir(), ".codex-worker", "config.toml"), disabled: false };
-}
-function sha256(buf) {
-  return crypto.createHash("sha256").update(buf).digest("hex");
 }
 function readSmallFile(p2, maxBytes) {
   try {
@@ -29068,6 +29051,53 @@ function readSmallFile(p2, maxBytes) {
 }
 function stripBom(text) {
   return text.charCodeAt(0) === 65279 ? text.slice(1) : text;
+}
+function writeFileAtomic(filePath, text) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 448 });
+  const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`);
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, "wx", 384);
+    fs.writeFileSync(fd, text, "utf8");
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    try {
+      fs.renameSync(tmp, filePath);
+    } catch (err) {
+      if (process.platform !== "win32") throw err;
+      fs.copyFileSync(tmp, filePath);
+      fs.rmSync(tmp, { force: true });
+    }
+  } catch (err) {
+    if (fd !== null) fs.closeSync(fd);
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
+// mcp/worker-config-store.ts
+var CONFIG_MAX_BYTES = 262144;
+var MODELS_CACHE_MAX_BYTES = 4194304;
+var MISSING_ETAG = "missing";
+var WorkerConfigError = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+};
+function resolveWorkerConfigPath(explicit) {
+  if (explicit !== void 0) return { path: explicit ? path2.resolve(expandTilde(explicit)) : "", disabled: !explicit };
+  if (Object.prototype.hasOwnProperty.call(process.env, "CODEX_WORKER_CONFIG")) {
+    const raw = (process.env.CODEX_WORKER_CONFIG ?? "").trim();
+    return { path: raw ? path2.resolve(expandTilde(raw)) : "", disabled: !raw };
+  }
+  return { path: path2.join(os2.homedir(), ".codex-worker", "config.toml"), disabled: false };
+}
+function sha256(buf) {
+  return crypto2.createHash("sha256").update(buf).digest("hex");
 }
 function parseModelsCache(buf) {
   if (!buf) return { models: [], fetchedAt: null };
@@ -29102,8 +29132,8 @@ var WorkerConfigStore = class {
   codexHome;
   constructor(options = {}) {
     this.explicitPath = options.configPath;
-    const rawCodexHome = options.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
-    this.codexHome = path.resolve(expandTilde(rawCodexHome));
+    const rawCodexHome = options.codexHome || process.env.CODEX_HOME || path2.join(os2.homedir(), ".codex");
+    this.codexHome = path2.resolve(expandTilde(rawCodexHome));
   }
   location() {
     return resolveWorkerConfigPath(this.explicitPath);
@@ -29113,10 +29143,10 @@ var WorkerConfigStore = class {
     const buf = loc.path ? readSmallFile(loc.path, CONFIG_MAX_BYTES) : null;
     const text = buf ? stripBom(buf.toString("utf8")) : "";
     const parsed = parseWorkerConfig(text);
-    const codexConfigPath = path.join(this.codexHome, "config.toml");
+    const codexConfigPath = path2.join(this.codexHome, "config.toml");
     const codexBuf = readSmallFile(codexConfigPath, CONFIG_MAX_BYTES);
     const codexTop = codexBuf ? parseCodexTopLevel(stripBom(codexBuf.toString("utf8"))) : { model: "", effort: "" };
-    const modelsPath = path.join(this.codexHome, "models_cache.json");
+    const modelsPath = path2.join(this.codexHome, "models_cache.json");
     const catalog = parseModelsCache(readSmallFile(modelsPath, MODELS_CACHE_MAX_BYTES));
     return {
       path: loc.path,
@@ -29148,7 +29178,7 @@ var WorkerConfigStore = class {
       throw new WorkerConfigError("INVALID_ARGUMENT", "base_etag and changes are required");
     }
     const current = readSmallFile(loc.path, CONFIG_MAX_BYTES);
-    if (!current && fs.existsSync(loc.path)) {
+    if (!current && fs2.existsSync(loc.path)) {
       throw new WorkerConfigError("IO", `config path is not a regular file or is too large: ${loc.path}`);
     }
     const currentEtag = current ? sha256(current) : MISSING_ETAG;
@@ -29162,26 +29192,9 @@ var WorkerConfigStore = class {
     } catch (err) {
       throw new WorkerConfigError("INVALID_ARGUMENT", err instanceof Error ? err.message : String(err));
     }
-    const dir = path.dirname(loc.path);
-    fs.mkdirSync(dir, { recursive: true, mode: 448 });
-    const tmp = path.join(dir, `.config.toml.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`);
-    let fd = null;
     try {
-      fd = fs.openSync(tmp, "wx", 384);
-      fs.writeFileSync(fd, nextText, "utf8");
-      fs.fsyncSync(fd);
-      fs.closeSync(fd);
-      fd = null;
-      try {
-        fs.renameSync(tmp, loc.path);
-      } catch (err) {
-        if (process.platform !== "win32") throw err;
-        fs.copyFileSync(tmp, loc.path);
-        fs.rmSync(tmp, { force: true });
-      }
+      writeFileAtomic(loc.path, nextText);
     } catch (err) {
-      if (fd !== null) fs.closeSync(fd);
-      fs.rmSync(tmp, { force: true });
       throw new WorkerConfigError("IO", `failed to write ${loc.path}: ${err instanceof Error ? err.message : String(err)}`);
     }
     return this.getSnapshot();
@@ -29218,10 +29231,10 @@ var AuditStoreError = class extends Error {
   }
 };
 function expandTilde2(input) {
-  const home = os2.homedir();
+  const home = os3.homedir();
   if (input === "~") return home;
   if (input.startsWith("~/") || input.startsWith("~\\")) {
-    return path2.join(home, input.slice(2));
+    return path3.join(home, input.slice(2));
   }
   return input;
 }
@@ -29229,7 +29242,7 @@ function readConfiguredAuditDir() {
   const { path: cfgPath } = resolveWorkerConfigPath();
   if (!cfgPath || !isFile(cfgPath)) return "";
   try {
-    return parseWorkerConfig(fs2.readFileSync(cfgPath, "utf8")).audit.dir;
+    return parseWorkerConfig(fs3.readFileSync(cfgPath, "utf8")).audit.dir;
   } catch {
     return "";
   }
@@ -29256,36 +29269,36 @@ function toNativePath(p2) {
 }
 function realOrAbs(p2) {
   try {
-    return fs2.realpathSync(p2);
+    return fs3.realpathSync(p2);
   } catch {
-    return path2.resolve(p2);
+    return path3.resolve(p2);
   }
 }
 function isFile(p2) {
   try {
-    return fs2.statSync(p2).isFile();
+    return fs3.statSync(p2).isFile();
   } catch {
     return false;
   }
 }
 function isDir(p2) {
   try {
-    return fs2.statSync(p2).isDirectory();
+    return fs3.statSync(p2).isDirectory();
   } catch {
     return false;
   }
 }
 function isSymlink(p2) {
   try {
-    return fs2.lstatSync(p2).isSymbolicLink();
+    return fs3.lstatSync(p2).isSymbolicLink();
   } catch {
     return false;
   }
 }
 function sameFile(a, b) {
   try {
-    const sa = fs2.statSync(a, { bigint: true });
-    const sb = fs2.statSync(b, { bigint: true });
+    const sa = fs3.statSync(a, { bigint: true });
+    const sb = fs3.statSync(b, { bigint: true });
     return sa.ino !== 0n && sa.dev === sb.dev && sa.ino === sb.ino;
   } catch {
     return false;
@@ -29317,21 +29330,21 @@ function recordAlive(rec) {
   return pidAlive(rec.wrapper_pid) || pidAlive(rec.child_pid);
 }
 function readBytes(filePath, maxBytes, fromTail) {
-  const fd = fs2.openSync(filePath, "r");
+  const fd = fs3.openSync(filePath, "r");
   try {
-    const size = fs2.fstatSync(fd).size;
+    const size = fs3.fstatSync(fd).size;
     const take = maxBytes > 0 && size > maxBytes ? maxBytes : size;
     const offset = fromTail && take < size ? size - take : 0;
     const buf = Buffer.allocUnsafe(take);
     let read = 0;
     while (read < take) {
-      const n = fs2.readSync(fd, buf, read, take - read, offset + read);
+      const n = fs3.readSync(fd, buf, read, take - read, offset + read);
       if (n <= 0) break;
       read += n;
     }
     return { buf: read < take ? buf.subarray(0, read) : buf, truncated: take < size };
   } finally {
-    fs2.closeSync(fd);
+    fs3.closeSync(fd);
   }
 }
 function truncText(val, limit = TRACE_TEXT_MAX) {
@@ -29503,7 +29516,7 @@ function slimTraceLine(rawBuf, isFirst) {
   return [null, null];
 }
 function readTraceChunkFromFile(filePath, startOffset, isActive) {
-  const size = fs2.statSync(filePath).size;
+  const size = fs3.statSync(filePath).size;
   let offset = startOffset < 0 ? 0 : startOffset;
   let reset = false;
   if (offset > size) {
@@ -29513,13 +29526,13 @@ function readTraceChunkFromFile(filePath, startOffset, isActive) {
   if (offset === size) {
     return { offset: size, size, reset, unchanged: true, has_more: false, events: [], usage: null };
   }
-  const fd = fs2.openSync(filePath, "r");
+  const fd = fs3.openSync(filePath, "r");
   try {
     const want = Math.min(TRACE_CHUNK_MAX, size - offset);
     const raw = Buffer.allocUnsafe(want);
     let got = 0;
     while (got < want) {
-      const n = fs2.readSync(fd, raw, got, want - got, offset + got);
+      const n = fs3.readSync(fd, raw, got, want - got, offset + got);
       if (n <= 0) break;
       got += n;
     }
@@ -29531,7 +29544,7 @@ function readTraceChunkFromFile(filePath, startOffset, isActive) {
         let skipped = buf.length;
         const scan = Buffer.allocUnsafe(262144);
         while (skipped < TRACE_LINE_SKIP_MAX) {
-          const n = fs2.readSync(fd, scan, 0, scan.length, offset + skipped);
+          const n = fs3.readSync(fd, scan, 0, scan.length, offset + skipped);
           if (n <= 0) break;
           const pos2 = scan.subarray(0, n).indexOf(10);
           if (pos2 >= 0) {
@@ -29580,7 +29593,7 @@ function readTraceChunkFromFile(filePath, startOffset, isActive) {
     }
     return { offset: curOff, size, reset, unchanged: false, has_more: curOff < size, events, usage: latestUsage };
   } finally {
-    fs2.closeSync(fd);
+    fs3.closeSync(fd);
   }
 }
 var AuditStore = class {
@@ -29597,20 +29610,20 @@ var AuditStore = class {
   sessionFileCache = /* @__PURE__ */ new Map();
   ledgerCache = null;
   constructor(options = {}) {
-    const rawAudit = options.auditDir || process.env.CODEX_WORKER_AUDIT_DIR || readConfiguredAuditDir() || path2.join(os2.homedir(), ".codex-worker");
-    const resolvedAudit = path2.resolve(toNativePath(expandTilde2(rawAudit)));
+    const rawAudit = options.auditDir || process.env.CODEX_WORKER_AUDIT_DIR || readConfiguredAuditDir() || path3.join(os3.homedir(), ".codex-worker");
+    const resolvedAudit = path3.resolve(toNativePath(expandTilde2(rawAudit)));
     const noSessions = options.sessionsEnabled === false || process.env.CODEX_WORKER_NO_SESSIONS === "1";
-    const rawSessions = options.sessionsDir || (process.env.CODEX_HOME ? path2.join(expandTilde2(process.env.CODEX_HOME), "sessions") : path2.join(os2.homedir(), ".codex", "sessions"));
+    const rawSessions = options.sessionsDir || (process.env.CODEX_HOME ? path3.join(expandTilde2(process.env.CODEX_HOME), "sessions") : path3.join(os3.homedir(), ".codex", "sessions"));
     this.auditDir = resolvedAudit;
-    this.auditFile = path2.join(this.auditDir, "audit.jsonl");
-    this.activeDir = path2.join(this.auditDir, "active");
+    this.auditFile = path3.join(this.auditDir, "audit.jsonl");
+    this.activeDir = path3.join(this.auditDir, "active");
     this.sessionsEnabled = !noSessions && Boolean(rawSessions);
-    this.sessionsDir = this.sessionsEnabled ? path2.resolve(toNativePath(expandTilde2(rawSessions))) : "";
+    this.sessionsDir = this.sessionsEnabled ? path3.resolve(toNativePath(expandTilde2(rawSessions))) : "";
     this.scriptPath = options.scriptPath || "";
     this.auditUncRoot = uncShareRoot(this.auditDir);
     this.sessionsUncRoot = this.sessionsDir ? uncShareRoot(this.sessionsDir) : "";
     this.auditReal = realOrAbs(this.auditDir);
-    this.auditPrefixExact = this.auditReal.endsWith(path2.sep) ? this.auditReal : this.auditReal + path2.sep;
+    this.auditPrefixExact = this.auditReal.endsWith(path3.sep) ? this.auditReal : this.auditReal + path3.sep;
   }
   isForeignUnc(p2) {
     if (process.platform !== "win32" || !p2) return false;
@@ -29618,17 +29631,17 @@ var AuditStore = class {
     return Boolean(share) && share !== this.auditUncRoot;
   }
   isWithinDir(realPath, rootReal) {
-    const prefix = rootReal.endsWith(path2.sep) ? rootReal : rootReal + path2.sep;
+    const prefix = rootReal.endsWith(path3.sep) ? rootReal : rootReal + path3.sep;
     if (process.platform === "win32") {
       if (realPath.toLowerCase().startsWith(prefix.toLowerCase())) return true;
     } else if (realPath.startsWith(prefix)) {
       return true;
     }
     if (!isDir(rootReal)) return false;
-    let cur = path2.dirname(realPath);
+    let cur = path3.dirname(realPath);
     while (true) {
       if (sameFile(cur, rootReal)) return true;
-      const parent = path2.dirname(cur);
+      const parent = path3.dirname(cur);
       if (parent === cur) return false;
       cur = parent;
     }
@@ -29648,7 +29661,7 @@ var AuditStore = class {
     if (this.isForeignUnc(native)) return empty;
     let real;
     try {
-      real = fs2.realpathSync(native);
+      real = fs3.realpathSync(native);
     } catch {
       return empty;
     }
@@ -29668,7 +29681,7 @@ var AuditStore = class {
       audit_dir: this.auditDir,
       ledger_file: this.auditFile,
       exists,
-      ledger_bytes: exists ? fs2.statSync(this.auditFile).size : 0,
+      ledger_bytes: exists ? fs3.statSync(this.auditFile).size : 0,
       sessions_enabled: this.sessionsEnabled,
       active_supported: true,
       server: "codex-worker-mcp",
@@ -29681,7 +29694,7 @@ var AuditStore = class {
   readLedgerRecords() {
     let st;
     try {
-      st = fs2.statSync(this.auditFile, { bigint: true });
+      st = fs3.statSync(this.auditFile, { bigint: true });
     } catch {
       this.ledgerCache = null;
       return [];
@@ -29727,14 +29740,14 @@ var AuditStore = class {
     if (!filePath || isSymlink(filePath)) return null;
     let real;
     try {
-      real = fs2.realpathSync(filePath);
+      real = fs3.realpathSync(filePath);
     } catch {
       return null;
     }
     if (!this.isWithinAuditDir(real) || !isFile(real)) return null;
     let rec;
     try {
-      if (fs2.statSync(real).size > ACTIVE_JSON_MAX) return null;
+      if (fs3.statSync(real).size > ACTIVE_JSON_MAX) return null;
       let text = readBytes(real, ACTIVE_JSON_MAX, false).buf.toString("utf8");
       if (text.charCodeAt(0) === 65279) text = text.slice(1);
       rec = JSON.parse(text);
@@ -29757,7 +29770,7 @@ var AuditStore = class {
     }
     let activeReal;
     try {
-      activeReal = fs2.realpathSync(this.activeDir);
+      activeReal = fs3.realpathSync(this.activeDir);
     } catch {
       return { runs, stale_count: stale, server_time: serverTime };
     }
@@ -29767,7 +29780,7 @@ var AuditStore = class {
     const finished = doneIds ?? new Set(this.readLedgerRecords().map((r2) => r2.run_id));
     let entries;
     try {
-      entries = fs2.readdirSync(activeReal);
+      entries = fs3.readdirSync(activeReal);
     } catch {
       return { runs, stale_count: stale, server_time: serverTime };
     }
@@ -29775,7 +29788,7 @@ var AuditStore = class {
       if (name.startsWith(".") || !name.endsWith(".json")) continue;
       const stem = name.slice(0, -5);
       if (!validRunId(stem) || finished.has(stem)) continue;
-      const rec = this.loadActiveFile(path2.join(activeReal, name), stem);
+      const rec = this.loadActiveFile(path3.join(activeReal, name), stem);
       if (!rec) continue;
       if (!recordAlive(rec)) {
         stale += 1;
@@ -29795,12 +29808,12 @@ var AuditStore = class {
     if (!validRunId(runId) || !isDir(this.activeDir) || isSymlink(this.activeDir)) return null;
     let activeReal;
     try {
-      activeReal = fs2.realpathSync(this.activeDir);
+      activeReal = fs3.realpathSync(this.activeDir);
     } catch {
       return null;
     }
     if (!this.isWithinAuditDir(activeReal)) return null;
-    return this.loadActiveFile(path2.join(activeReal, `${runId}.json`), runId);
+    return this.loadActiveFile(path3.join(activeReal, `${runId}.json`), runId);
   }
   peekLogHeader(rec) {
     const meta = {
@@ -29856,16 +29869,16 @@ var AuditStore = class {
     }
     let real;
     try {
-      real = fs2.realpathSync(candidate);
+      real = fs3.realpathSync(candidate);
     } catch {
       return "";
     }
     if (!this.isWithinDir(real, sessReal) || !isFile(real)) return "";
-    let cur = path2.dirname(candidate);
+    let cur = path3.dirname(candidate);
     while (cur && cur !== sessReal) {
       if (isSymlink(cur)) return "";
       if (sameFile(cur, sessReal)) break;
-      const parent = path2.dirname(cur);
+      const parent = path3.dirname(cur);
       if (parent === cur) break;
       cur = parent;
     }
@@ -29875,14 +29888,14 @@ var AuditStore = class {
     if (!isDir(dirPath) || isSymlink(dirPath)) return "";
     let names;
     try {
-      names = fs2.readdirSync(dirPath).sort().reverse();
+      names = fs3.readdirSync(dirPath).sort().reverse();
     } catch {
       return "";
     }
     for (const name of names) {
       const low = name.toLowerCase();
       if (low.startsWith("rollout-") && low.endsWith(suffixLow)) {
-        const hit = this.safeSessionFile(path2.join(dirPath, name), sessReal);
+        const hit = this.safeSessionFile(path3.join(dirPath, name), sessReal);
         if (hit) return hit;
       }
     }
@@ -29893,7 +29906,7 @@ var AuditStore = class {
     if (isSymlink(this.sessionsDir) || !isDir(this.sessionsDir)) return "";
     let sessReal;
     try {
-      sessReal = fs2.realpathSync(this.sessionsDir);
+      sessReal = fs3.realpathSync(this.sessionsDir);
     } catch {
       return "";
     }
@@ -29919,7 +29932,7 @@ var AuditStore = class {
           const y = String(d2.getUTCFullYear()).padStart(4, "0");
           const mo = String(d2.getUTCMonth() + 1).padStart(2, "0");
           const dy = String(d2.getUTCDate()).padStart(2, "0");
-          const hit2 = this.matchRolloutInDir(path2.join(sessReal, y, mo, dy), suffixLow, sessReal);
+          const hit2 = this.matchRolloutInDir(path3.join(sessReal, y, mo, dy), suffixLow, sessReal);
           if (hit2) return cacheSet(hit2);
         }
       }
@@ -29928,30 +29941,30 @@ var AuditStore = class {
     if (hit) return cacheSet(hit);
     let years;
     try {
-      years = fs2.readdirSync(sessReal).sort().reverse();
+      years = fs3.readdirSync(sessReal).sort().reverse();
     } catch {
       return "";
     }
     for (const yr of years) {
-      const yp = path2.join(sessReal, yr);
+      const yp = path3.join(sessReal, yr);
       if (!isDir(yp) || isSymlink(yp)) continue;
       let months;
       try {
-        months = fs2.readdirSync(yp).sort().reverse();
+        months = fs3.readdirSync(yp).sort().reverse();
       } catch {
         continue;
       }
       for (const mo of months) {
-        const mp = path2.join(yp, mo);
+        const mp = path3.join(yp, mo);
         if (!isDir(mp) || isSymlink(mp)) continue;
         let days;
         try {
-          days = fs2.readdirSync(mp).sort().reverse();
+          days = fs3.readdirSync(mp).sort().reverse();
         } catch {
           continue;
         }
         for (const dy of days) {
-          hit = this.matchRolloutInDir(path2.join(mp, dy), suffixLow, sessReal);
+          hit = this.matchRolloutInDir(path3.join(mp, dy), suffixLow, sessReal);
           if (hit) return cacheSet(hit);
         }
       }
@@ -30169,6 +30182,94 @@ var AuditStore = class {
   }
 };
 
+// mcp/ui-prefs-store.ts
+import os4 from "node:os";
+import path4 from "node:path";
+
+// shared/ui-prefs.ts
+var UI_SURFACES = ["aux_pane", "global", "standalone"];
+var UI_PREFS_BOUNDS = {
+  sidebarWidth: { min: 120, max: 800 },
+  inspectorWidth: { min: 240, max: 4e3 }
+};
+function isUiSurface(value) {
+  return typeof value === "string" && UI_SURFACES.includes(value);
+}
+function intInRange(value, range) {
+  return typeof value === "number" && Number.isInteger(value) && value >= range.min && value <= range.max ? value : null;
+}
+function parseUiLayoutPrefs(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw;
+  const sidebarWidth = intInRange(o.sidebar_width, UI_PREFS_BOUNDS.sidebarWidth);
+  const inspectorWidth = intInRange(o.inspector_width, UI_PREFS_BOUNDS.inspectorWidth);
+  if (sidebarWidth === null || inspectorWidth === null) return null;
+  if (typeof o.sidebar_collapsed !== "boolean" || typeof o.inspector_maximized !== "boolean") return null;
+  return {
+    sidebar_width: sidebarWidth,
+    sidebar_collapsed: o.sidebar_collapsed,
+    inspector_width: inspectorWidth,
+    inspector_maximized: o.inspector_maximized
+  };
+}
+function emptyUiPrefs() {
+  return { version: 1, layout: {} };
+}
+function normalizeUiPrefs(raw) {
+  const prefs = emptyUiPrefs();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return prefs;
+  const layout = raw.layout;
+  if (!layout || typeof layout !== "object" || Array.isArray(layout)) return prefs;
+  for (const surface of UI_SURFACES) {
+    const entry = parseUiLayoutPrefs(layout[surface]);
+    if (entry) prefs.layout[surface] = entry;
+  }
+  return prefs;
+}
+
+// mcp/ui-prefs-store.ts
+var PREFS_MAX_BYTES = 65536;
+function resolveUiPrefsPath(explicit) {
+  if (explicit) return path4.resolve(expandTilde(explicit));
+  return path4.join(os4.homedir(), ".codex-worker", "ui-prefs.json");
+}
+var UiPrefsStore = class {
+  path;
+  constructor(explicitPath) {
+    this.path = resolveUiPrefsPath(explicitPath);
+  }
+  readRaw() {
+    const buf = readSmallFile(this.path, PREFS_MAX_BYTES);
+    if (!buf) return null;
+    try {
+      const data = JSON.parse(stripBom(buf.toString("utf8")));
+      return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+    } catch {
+      return null;
+    }
+  }
+  read() {
+    const raw = this.readRaw();
+    return raw ? normalizeUiPrefs(raw) : emptyUiPrefs();
+  }
+  /** Replaces one surface's layout and keeps everything else in the file, including keys this version does not know. */
+  saveLayout(surface, layout) {
+    if (!isUiSurface(surface)) throw new Error(`INVALID_ARGUMENT: unknown surface ${String(surface)}`);
+    const entry = parseUiLayoutPrefs(layout);
+    if (!entry) throw new Error("INVALID_ARGUMENT: layout fields are missing or out of range");
+    const raw = this.readRaw() ?? {};
+    const prevLayout = raw.layout && typeof raw.layout === "object" && !Array.isArray(raw.layout) ? raw.layout : {};
+    const next = { ...raw, version: 1, layout: { ...prevLayout, [surface]: entry } };
+    try {
+      writeFileAtomic(this.path, `${JSON.stringify(next, null, 2)}
+`);
+    } catch (err) {
+      throw new Error(`IO: failed to write ${this.path}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return normalizeUiPrefs(next);
+  }
+};
+
 // mcp/server.ts
 var APP_RESOURCE_URI = "ui://codex-worker/audit-viewer.html";
 var SERVER_VERSION = "1.0.0";
@@ -30198,19 +30299,23 @@ function parseCliArgs(argv) {
       cfg.codexHome = argv[++i];
     } else if (arg.startsWith("--codex-home=")) {
       cfg.codexHome = arg.slice("--codex-home=".length);
+    } else if (arg === "--prefs" && i + 1 < argv.length) {
+      cfg.prefsPath = argv[++i];
+    } else if (arg.startsWith("--prefs=")) {
+      cfg.prefsPath = arg.slice("--prefs=".length);
     }
   }
   return cfg;
 }
 function resolveHtmlPath(cliHtml) {
-  if (cliHtml) return path3.resolve(cliHtml);
-  if (process.env.CODEX_WORKER_APP_HTML) return path3.resolve(process.env.CODEX_WORKER_APP_HTML);
-  const scriptDir = path3.dirname(fileURLToPath(import.meta.url));
-  return path3.resolve(scriptDir, "audit-app.html");
+  if (cliHtml) return path5.resolve(cliHtml);
+  if (process.env.CODEX_WORKER_APP_HTML) return path5.resolve(process.env.CODEX_WORKER_APP_HTML);
+  const scriptDir = path5.dirname(fileURLToPath(import.meta.url));
+  return path5.resolve(scriptDir, "audit-app.html");
 }
 function readAppHtml(htmlPath) {
   try {
-    const text = fs3.readFileSync(htmlPath, "utf8");
+    const text = fs4.readFileSync(htmlPath, "utf8");
     if (text.trim().length > 0) return text;
   } catch {
   }
@@ -30244,6 +30349,7 @@ function createAuditMcpServer(cli = {}) {
     scriptPath
   });
   const configStore = new WorkerConfigStore({ configPath: cli.configPath, codexHome: cli.codexHome });
+  const prefsStore = new UiPrefsStore(cli.prefsPath);
   const server = new McpServer({
     name: "codex-worker-audit",
     version: SERVER_VERSION
@@ -30516,6 +30622,77 @@ function createAuditMcpServer(cli = {}) {
         return {
           content: [{ type: "text", text: `Saved ${changes.length} change(s) to ${snapshot.path}.` }],
           structuredContent: asRecord(snapshot)
+        };
+      } catch (err) {
+        return toolError(err);
+      }
+    }
+  );
+  K3(
+    server,
+    "ui_prefs_get",
+    {
+      title: "Get Codex Worker Viewer Preferences",
+      description: "UI-only: read the audit viewer layout preferences from ~/.codex-worker/ui-prefs.json.",
+      inputSchema: {},
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"]
+        }
+      }
+    },
+    async () => {
+      try {
+        const prefs = prefsStore.read();
+        return {
+          content: [{ type: "text", text: `Viewer preferences for ${Object.keys(prefs.layout).length} surface(s).` }],
+          structuredContent: asRecord(prefs)
+        };
+      } catch (err) {
+        return toolError(err);
+      }
+    }
+  );
+  const { sidebarWidth, inspectorWidth } = UI_PREFS_BOUNDS;
+  K3(
+    server,
+    "ui_prefs_save",
+    {
+      title: "Save Codex Worker Viewer Preferences",
+      description: "UI-only: store the audit viewer layout (sidebar and run panel widths) for one surface in ~/.codex-worker/ui-prefs.json. Do not call this from a model; the viewer calls it when the user resizes or collapses a panel.",
+      inputSchema: {
+        surface: external_exports.enum(UI_SURFACES),
+        layout: external_exports.object({
+          sidebar_width: external_exports.number().int().min(sidebarWidth.min).max(sidebarWidth.max),
+          sidebar_collapsed: external_exports.boolean(),
+          inspector_width: external_exports.number().int().min(inspectorWidth.min).max(inspectorWidth.max),
+          inspector_maximized: external_exports.boolean()
+        }).strict()
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"]
+        }
+      }
+    },
+    async ({ surface, layout }) => {
+      try {
+        const prefs = prefsStore.saveLayout(surface, layout);
+        return {
+          content: [{ type: "text", text: `Saved ${surface} layout to ${prefsStore.path}.` }],
+          structuredContent: asRecord(prefs)
         };
       } catch (err) {
         return toolError(err);

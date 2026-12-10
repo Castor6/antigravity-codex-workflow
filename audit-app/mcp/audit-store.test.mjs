@@ -116,6 +116,8 @@ test('bundled MCP server exposes ui resource, entrypoints, visibility, and read-
       'audit_get_run',
       'audit_get_trace',
       'open_audit_viewer',
+      'ui_prefs_get',
+      'ui_prefs_save',
       'worker_config_get',
       'worker_config_save',
     ]);
@@ -134,15 +136,27 @@ test('bundled MCP server exposes ui resource, entrypoints, visibility, and read-
       'audit_get_trace',
       'worker_config_get',
       'worker_config_save',
+      'ui_prefs_get',
+      'ui_prefs_save',
     ]) {
       assert.deepEqual(byName.get(appOnlyName)?._meta?.ui?.visibility, ['app']);
     }
-    for (const readOnlyName of ['open_audit_viewer', 'audit_get_overview', 'audit_get_run', 'audit_get_trace', 'worker_config_get']) {
+    for (const readOnlyName of [
+      'open_audit_viewer',
+      'audit_get_overview',
+      'audit_get_run',
+      'audit_get_trace',
+      'worker_config_get',
+      'ui_prefs_get',
+    ]) {
       assert.equal(byName.get(readOnlyName)?.annotations?.readOnlyHint, true);
     }
     const saveTool = byName.get('worker_config_save');
     assert.equal(saveTool?.annotations?.readOnlyHint, false);
     assert.equal(saveTool?.annotations?.destructiveHint, true);
+    const prefsSaveTool = byName.get('ui_prefs_save');
+    assert.equal(prefsSaveTool?.annotations?.readOnlyHint, false);
+    assert.equal(prefsSaveTool?.annotations?.destructiveHint, false);
 
     // 2. Verify UI resource MIME type and HTML content.
     const { resources } = await client.listResources();
@@ -423,5 +437,67 @@ test('worker config tools read catalog and save with comment-preserving, etag-gu
     });
   } finally {
     fs.rmSync(fx.tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('ui prefs tools keep one layout per surface in an atomically written file', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-mcp-prefs-'));
+  const auditDir = path.join(tmpRoot, 'audit');
+  fs.mkdirSync(auditDir, { recursive: true });
+  const prefsPath = path.join(tmpRoot, 'cw', 'ui-prefs.json');
+  const aux = { sidebar_width: 260, sidebar_collapsed: true, inspector_width: 640, inspector_maximized: false };
+  const global = { sidebar_width: 300, sidebar_collapsed: false, inspector_width: 720, inspector_maximized: true };
+  try {
+    await withServer(['--dir', auditDir, '--no-sessions', '--prefs', prefsPath], async (client) => {
+      const empty = await client.callTool({ name: 'ui_prefs_get', arguments: {} });
+      assert.notEqual(empty.isError, true);
+      assert.deepEqual(empty.structuredContent, { version: 1, layout: {} });
+
+      const saved = await client.callTool({ name: 'ui_prefs_save', arguments: { surface: 'aux_pane', layout: aux } });
+      assert.notEqual(saved.isError, true, JSON.stringify(saved.content));
+      assert.deepEqual(saved.structuredContent.layout, { aux_pane: aux });
+      await client.callTool({ name: 'ui_prefs_save', arguments: { surface: 'global', layout: global } });
+
+      const got = await client.callTool({ name: 'ui_prefs_get', arguments: {} });
+      assert.deepEqual(got.structuredContent, { version: 1, layout: { aux_pane: aux, global } });
+      if (process.platform !== 'win32') {
+        assert.equal(fs.statSync(prefsPath).mode & 0o777, 0o600);
+      }
+
+      for (const bad of [
+        { surface: 'sidebar', layout: aux },
+        { surface: 'aux_pane', layout: { ...aux, sidebar_width: 5 } },
+        { surface: 'aux_pane', layout: { ...aux, inspector_width: 500.5 } },
+        { surface: 'aux_pane', layout: { ...aux, extra: 1 } },
+        { surface: 'aux_pane', layout: { sidebar_width: 260 } },
+      ]) {
+        const res = await client.callTool({ name: 'ui_prefs_save', arguments: bad });
+        assert.equal(res.isError, true, JSON.stringify(bad));
+      }
+      const unchanged = await client.callTool({ name: 'ui_prefs_get', arguments: {} });
+      assert.deepEqual(unchanged.structuredContent.layout, { aux_pane: aux, global });
+
+      // Keys written by a newer version survive a save; invalid entries are ignored on read.
+      fs.writeFileSync(
+        prefsPath,
+        JSON.stringify({ version: 1, future: { a: 1 }, layout: { aux_pane: aux, standalone: { sidebar_width: 'wide' } } }),
+        'utf8',
+      );
+      const partial = await client.callTool({ name: 'ui_prefs_get', arguments: {} });
+      assert.deepEqual(partial.structuredContent, { version: 1, layout: { aux_pane: aux } });
+      await client.callTool({ name: 'ui_prefs_save', arguments: { surface: 'global', layout: global } });
+      const onDisk = JSON.parse(fs.readFileSync(prefsPath, 'utf8'));
+      assert.deepEqual(onDisk.future, { a: 1 });
+      assert.deepEqual(onDisk.layout.global, global);
+
+      // A corrupt file reads as empty and is replaced by the next save.
+      fs.writeFileSync(prefsPath, '{not json', 'utf8');
+      const corrupt = await client.callTool({ name: 'ui_prefs_get', arguments: {} });
+      assert.deepEqual(corrupt.structuredContent, { version: 1, layout: {} });
+      await client.callTool({ name: 'ui_prefs_save', arguments: { surface: 'aux_pane', layout: aux } });
+      assert.deepEqual(JSON.parse(fs.readFileSync(prefsPath, 'utf8')), { version: 1, layout: { aux_pane: aux } });
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

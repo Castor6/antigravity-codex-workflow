@@ -16,6 +16,7 @@ import {
 } from '../shared/worker-config.js';
 // Bundled as text by esbuild (`loader: { '.toml': 'text' }`) so a fresh file keeps the documented template.
 import CONFIG_TEMPLATE from '../../skills/codex-worker/config.example.toml';
+import { expandTilde, readSmallFile, stripBom, writeFileAtomic } from './fs-util.js';
 
 const CONFIG_MAX_BYTES = 262_144;
 const MODELS_CACHE_MAX_BYTES = 4_194_304;
@@ -37,13 +38,6 @@ export interface WorkerConfigStoreOptions {
   codexHome?: string;
 }
 
-function expandTilde(input: string): string {
-  const home = os.homedir();
-  if (input === '~') return home;
-  if (input.startsWith('~/') || input.startsWith('~\\')) return path.join(home, input.slice(2));
-  return input;
-}
-
 /**
  * Mirrors the wrappers: `CODEX_WORKER_CONFIG` (when set, even to empty) wins;
  * an empty value disables the config file entirely.
@@ -59,20 +53,6 @@ export function resolveWorkerConfigPath(explicit?: string): { path: string; disa
 
 function sha256(buf: Buffer): string {
   return crypto.createHash('sha256').update(buf).digest('hex');
-}
-
-function readSmallFile(p: string, maxBytes: number): Buffer | null {
-  try {
-    const st = fs.lstatSync(p);
-    if (!st.isFile() || st.size > maxBytes) return null;
-    return fs.readFileSync(p);
-  } catch {
-    return null;
-  }
-}
-
-function stripBom(text: string): string {
-  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
 function parseModelsCache(buf: Buffer | null): { models: CodexModelInfo[]; fetchedAt: string | null } {
@@ -181,27 +161,9 @@ export class WorkerConfigStore {
       throw new WorkerConfigError('INVALID_ARGUMENT', err instanceof Error ? err.message : String(err));
     }
 
-    const dir = path.dirname(loc.path);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tmp = path.join(dir, `.config.toml.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`);
-    let fd: number | null = null;
     try {
-      fd = fs.openSync(tmp, 'wx', 0o600);
-      fs.writeFileSync(fd, nextText, 'utf8');
-      fs.fsyncSync(fd);
-      fs.closeSync(fd);
-      fd = null;
-      try {
-        fs.renameSync(tmp, loc.path);
-      } catch (err) {
-        // Windows can transiently refuse renames over a file another process has open.
-        if (process.platform !== 'win32') throw err;
-        fs.copyFileSync(tmp, loc.path);
-        fs.rmSync(tmp, { force: true });
-      }
+      writeFileAtomic(loc.path, nextText);
     } catch (err) {
-      if (fd !== null) fs.closeSync(fd);
-      fs.rmSync(tmp, { force: true });
       throw new WorkerConfigError('IO', `failed to write ${loc.path}: ${err instanceof Error ? err.message : String(err)}`);
     }
     return this.getSnapshot();

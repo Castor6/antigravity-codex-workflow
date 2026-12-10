@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, CornerDownRight, Eye, Inbox, Play } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { formatDuration, formatElapsed, formatRelative, formatTokens } from '../../lib/format';
 import { HOST_ORDER, type ConversationGroup, type Filters, type GroupingResult, type ThreadGroup } from '../../lib/grouping';
 import { useI18n } from '../../lib/i18n';
@@ -193,7 +193,8 @@ function ConversationCard({
   );
 }
 
-export function SessionsView({
+/** Memoized so resizing panels does not re-render the whole list. */
+export const SessionsView = memo(function SessionsView({
   grouping,
   filters,
   onFilters,
@@ -318,4 +319,4 @@ export function SessionsView({
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-4">{body}</div>
     </div>
   );
-}
+});

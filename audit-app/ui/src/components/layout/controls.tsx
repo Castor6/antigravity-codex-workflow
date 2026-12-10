@@ -170,32 +170,49 @@ export function FacetChips({ filters, onChange }: { filters: Filters; onChange: 
   );
 }
 
+/** "Updated 5s ago" tooltip text for the live data. */
+export function useUpdatedTitle(lastUpdated: number | null): string {
+  const { t, lang } = useI18n();
+  const now = useNow(5_000);
+  return lastUpdated ? t('updated_ago', { t: formatRelative(lastUpdated, now, lang) }) : t('loading');
+}
+
+/**
+ * The one global "something is running" signal (lists only mark the rows themselves),
+ * or a reconnecting warning. Renders nothing while idle and connected.
+ * `compact` shows only the glyph, for the collapsed sidebar rail.
+ */
 export function LiveIndicator({
   lastUpdated,
   failures,
   running,
+  compact,
 }: {
   lastUpdated: number | null;
   failures: number;
   running: number;
+  compact?: boolean;
 }) {
-  const { t, lang } = useI18n();
-  const now = useNow(5_000);
+  const { t } = useI18n();
+  const updated = useUpdatedTitle(lastUpdated);
   const reconnecting = failures >= 3;
-  const title = lastUpdated ? t('updated_ago', { t: formatRelative(lastUpdated, now, lang) }) : t('loading');
-  // The one global "something is running" signal; lists only mark the rows themselves.
-  if (!reconnecting && running > 0) {
+  if (reconnecting) {
+    const label = t('reconnecting');
     return (
-      <span title={title} className="inline-flex items-center gap-1 text-[11px] text-accent">
-        <RunningIcon className="size-3" />
-        {t('running_now', { n: running })}
+      <span title={compact ? `${label} · ${updated}` : updated} className="inline-flex items-center gap-1.5 text-[11px] text-warn">
+        <span className="size-1.5 rounded-full bg-warn" />
+        {!compact && label}
       </span>
     );
   }
-  return (
-    <span title={title} className={cx('inline-flex items-center gap-1.5 text-[11px]', reconnecting ? 'text-warn' : 'text-ink-subtle')}>
-      {reconnecting && <span className="size-1.5 rounded-full bg-warn" />}
-      {reconnecting ? t('reconnecting') : t('live')}
-    </span>
-  );
+  if (running > 0) {
+    const label = t('running_now', { n: running });
+    return (
+      <span title={compact ? `${label} · ${updated}` : updated} className="inline-flex items-center gap-1 text-[11px] text-accent">
+        <RunningIcon className="size-3" />
+        {!compact && label}
+      </span>
+    );
+  }
+  return null;
 }

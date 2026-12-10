@@ -57,6 +57,30 @@ export function CodexIcon(props: GlyphProps) {
   );
 }
 
+/** Codex Worker project mark (`assets/logo.svg`), drawn in currentColor so it follows the theme. */
+export function CodexWorkerLogo({ className, title }: { className?: string; title?: string }) {
+  return (
+    <svg
+      viewBox="0 0 64 64"
+      fill="none"
+      stroke="currentColor"
+      className={className}
+      role={title ? 'img' : undefined}
+      aria-label={title}
+      aria-hidden={title ? undefined : true}
+    >
+      {title && <title>{title}</title>}
+      <path
+        d="M 32.00 5.20 C 36.68 5.20 39.12 12.55 42.20 14.33 C 45.28 16.11 52.87 14.55 55.21 18.60 C 57.55 22.65 52.40 28.44 52.40 32.00 C 52.40 35.56 57.55 41.35 55.21 45.40 C 52.87 49.45 45.28 47.89 42.20 49.67 C 39.12 51.45 36.68 58.80 32.00 58.80 C 27.32 58.80 24.88 51.45 21.80 49.67 C 18.72 47.89 11.13 49.45 8.79 45.40 C 6.45 41.35 11.60 35.56 11.60 32.00 C 11.60 28.44 6.45 22.65 8.79 18.60 C 11.13 14.55 18.72 16.11 21.80 14.33 C 24.88 12.55 27.32 5.20 32.00 5.20 Z"
+        strokeWidth="4.8"
+        strokeLinejoin="round"
+      />
+      <path d="M 22 24 L 30.5 32 L 22 40" strokeWidth="5.2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M 34 40 L 42.5 40" strokeWidth="5.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 /** Glyph for the agent host that launched a run; `other` uses a generic terminal. */
 export function HostIcon({ host, className, title }: { host: HostKind; className?: string; title?: string }) {
   if (host === 'antigravity') return <AntigravityIcon className={className} title={title} />;

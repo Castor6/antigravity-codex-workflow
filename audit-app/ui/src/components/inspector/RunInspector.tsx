@@ -1,5 +1,5 @@
-import { ArrowLeft, FileText, Link2, MessageSquarePlus, Paperclip, Terminal, X } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowLeft, FileText, Link2, Maximize2, MessageSquarePlus, Minimize2, Paperclip, Terminal, X } from 'lucide-react';
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AuditRunDetail, TextSnapshot } from '../../../../shared/types';
 import type { AuditDataSource } from '../../lib/adapter';
 import { formatDateTime, formatDuration, formatInt, formatTokens, str } from '../../lib/format';
@@ -193,13 +193,21 @@ function CliLine({ text }: { text: string }) {
   );
 }
 
-export function RunInspector({
+/**
+ * `split`: beside the session list. `maximized`: fills the area right of the sidebar,
+ * by choice or because the list does not fit. `narrow`: replaces the list in the side panel.
+ */
+export type InspectorVariant = 'split' | 'maximized' | 'narrow';
+
+export const RunInspector = memo(function RunInspector({
   run,
   threadRuns,
   source,
   host,
   onClose,
-  fullscreen,
+  variant,
+  onMaximize,
+  onSplit,
   serverScript,
 }: {
   run: Run;
@@ -207,7 +215,11 @@ export function RunInspector({
   source: AuditDataSource | null;
   host: AuditHostState;
   onClose: () => void;
-  fullscreen: boolean;
+  variant: InspectorVariant;
+  /** Shown in split mode. */
+  onMaximize: (() => void) | null;
+  /** Shown when maximized and the list could fit beside the panel. */
+  onSplit: (() => void) | null;
   serverScript: string;
 }) {
   const { t } = useI18n();
@@ -284,79 +296,101 @@ export function RunInspector({
 
   const status = detail && detail.active && !detail.alive ? 'interrupted' : run.status;
 
+  const isSplit = variant === 'split';
+  // Keep long lines readable when the panel spans a wide window.
+  const column = variant === 'maximized' ? 'mx-auto w-full max-w-[1280px]' : 'w-full';
+
   return (
-    <div className={cx('flex min-h-0 min-w-0 flex-1 flex-col bg-surface', !fullscreen && 'border-l border-line-subtle')}>
-      <div className="flex shrink-0 flex-col gap-2 border-b border-line-subtle px-3 pt-2.5 pb-2">
-        <div className="flex min-w-0 items-start gap-1.5">
-          <IconButton label={fullscreen ? t('back') : t('close')} onClick={onClose} className="-ml-1">
-            {fullscreen ? <ArrowLeft className="size-4" /> : <X className="size-4" />}
-          </IconButton>
-          <div className="min-w-0 flex-1 pt-0.5">
-            <div className="line-clamp-2 text-[13px] leading-snug font-medium text-ink">{run.title}</div>
+    <div className={cx('flex min-h-0 min-w-0 flex-1 flex-col bg-surface', isSplit && 'border-l border-line-subtle')}>
+      <div className="shrink-0 border-b border-line-subtle px-3 pt-2.5 pb-2">
+        <div className={cx('flex flex-col gap-2', column)}>
+          <div className="flex min-w-0 items-start gap-1.5">
+            <IconButton
+              label={isSplit ? t('close') : variant === 'maximized' ? t('back_to_list') : t('back')}
+              onClick={onClose}
+              className="-ml-1"
+            >
+              {isSplit ? <X className="size-4" /> : <ArrowLeft className="size-4" />}
+            </IconButton>
+            <div className="min-w-0 flex-1 pt-0.5">
+              <div className="line-clamp-2 text-[13px] leading-snug font-medium text-ink">{run.title}</div>
+            </div>
+            {isSplit && onMaximize && (
+              <IconButton label={t('inspector_maximize')} onClick={onMaximize} className="-mr-1">
+                <Maximize2 className="size-3.5" />
+              </IconButton>
+            )}
+            {variant === 'maximized' && onSplit && (
+              <IconButton label={t('inspector_split')} onClick={onSplit} className="-mr-1">
+                <Minimize2 className="size-3.5" />
+              </IconButton>
+            )}
           </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-subtle">
+            <StatusPill status={status} raw={run.rawStatus} />
+            {detail && detail.active && !detail.alive && <Chip tone="warn">{t('status_stale')}</Chip>}
+            <HostBadge host={run.host} short />
+            <Chip>{run.mode}</Chip>
+            {run.scene && <Chip tone={run.scene === 'review.l3' ? 'err' : 'neutral'}>{run.scene}</Chip>}
+            {(run.model || run.effort) && <span className="font-mono">{[run.model, run.effort].filter(Boolean).join(' · ')}</span>}
+            <span className="tabular">{run.active ? <Elapsed from={run.startTs} /> : formatDuration(run.durationMs)}</span>
+            {!run.active && run.tokenDelta > 0 && <span className="tabular">{formatTokens(run.tokenDelta)}</span>}
+          </div>
+          <div className="flex flex-wrap items-center gap-0.5">
+            {host.capabilities.updateModelContext && (
+              <IconButton label={t('attach_context')} onClick={onAttach}>
+                <Paperclip className="size-3.5" />
+              </IconButton>
+            )}
+            {host.capabilities.message && (
+              <IconButton label={t('followup')} onClick={onFollowup}>
+                <MessageSquarePlus className="size-3.5" />
+              </IconButton>
+            )}
+            {host.surface === 'aux_pane' && str(r.out_file) && !run.active && (
+              <IconButton label={t('open_output')} onClick={onOpenOutput}>
+                <FileText className="size-3.5" />
+              </IconButton>
+            )}
+            {resumeCmd && (
+              <IconButton
+                label={t('copy_resume')}
+                onClick={async () => toast((await copyText(resumeCmd)) ? t('copied') : t('copy_failed'))}
+              >
+                <Terminal className="size-3.5" />
+              </IconButton>
+            )}
+            {convLink && (
+              <IconButton
+                label={run.host === 'claude-code' ? t('copy_claude_resume') : t('copy_conversation')}
+                onClick={async () => toast((await copyText(convLink)) ? t('copied') : t('copy_failed'))}
+              >
+                <Link2 className="size-3.5" />
+              </IconButton>
+            )}
+          </div>
+          <Segmented size="sm" value={tab} onChange={setTab} options={tabs} />
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-subtle">
-          <StatusPill status={status} raw={run.rawStatus} />
-          {detail && detail.active && !detail.alive && <Chip tone="warn">{t('status_stale')}</Chip>}
-          <HostBadge host={run.host} short />
-          <Chip>{run.mode}</Chip>
-          {run.scene && <Chip tone={run.scene === 'review.l3' ? 'err' : 'neutral'}>{run.scene}</Chip>}
-          {(run.model || run.effort) && <span className="font-mono">{[run.model, run.effort].filter(Boolean).join(' · ')}</span>}
-          <span className="tabular">{run.active ? <Elapsed from={run.startTs} /> : formatDuration(run.durationMs)}</span>
-          {!run.active && run.tokenDelta > 0 && <span className="tabular">{formatTokens(run.tokenDelta)}</span>}
-        </div>
-        <div className="flex flex-wrap items-center gap-0.5">
-          {host.capabilities.updateModelContext && (
-            <IconButton label={t('attach_context')} onClick={onAttach}>
-              <Paperclip className="size-3.5" />
-            </IconButton>
-          )}
-          {host.capabilities.message && (
-            <IconButton label={t('followup')} onClick={onFollowup}>
-              <MessageSquarePlus className="size-3.5" />
-            </IconButton>
-          )}
-          {host.surface === 'aux_pane' && str(r.out_file) && !run.active && (
-            <IconButton label={t('open_output')} onClick={onOpenOutput}>
-              <FileText className="size-3.5" />
-            </IconButton>
-          )}
-          {resumeCmd && (
-            <IconButton
-              label={t('copy_resume')}
-              onClick={async () => toast((await copyText(resumeCmd)) ? t('copied') : t('copy_failed'))}
-            >
-              <Terminal className="size-3.5" />
-            </IconButton>
-          )}
-          {convLink && (
-            <IconButton
-              label={run.host === 'claude-code' ? t('copy_claude_resume') : t('copy_conversation')}
-              onClick={async () => toast((await copyText(convLink)) ? t('copied') : t('copy_failed'))}
-            >
-              <Link2 className="size-3.5" />
-            </IconButton>
-          )}
-        </div>
-        <Segmented size="sm" value={tab} onChange={setTab} options={tabs} />
       </div>
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-        {tab === 'trace' && (
-          <TraceView run={run} threadRuns={threadRuns} trace={trace} onLoadMore={loadMoreTrace} onOpenLink={onOpenLink} scrollRef={scrollRef} />
-        )}
-        {tab === 'output' && (
-          <TextPane
-            snap={detail?.output}
-            missingKey="text_missing_output"
-            markdown
-            onOpenLink={onOpenLink}
-            liveNote={run.active ? t('text_live_output') : null}
-          />
-        )}
-        {tab === 'prompt' && <TextPane snap={detail?.prompt} missingKey="text_missing_prompt" onOpenLink={onOpenLink} />}
-        {tab === 'log' && <TextPane snap={detail?.log} missingKey="text_missing_log" onOpenLink={onOpenLink} />}
-        {tab === 'details' && <Details run={run} detail={detail} trace={trace} cliPrefix={cliPrefix} />}
+        <div className={column}>
+          {tab === 'trace' && (
+            <TraceView run={run} threadRuns={threadRuns} trace={trace} onLoadMore={loadMoreTrace} onOpenLink={onOpenLink} scrollRef={scrollRef} />
+          )}
+          {tab === 'output' && (
+            <TextPane
+              snap={detail?.output}
+              missingKey="text_missing_output"
+              markdown
+              onOpenLink={onOpenLink}
+              liveNote={run.active ? t('text_live_output') : null}
+            />
+          )}
+          {tab === 'prompt' && <TextPane snap={detail?.prompt} missingKey="text_missing_prompt" onOpenLink={onOpenLink} />}
+          {tab === 'log' && <TextPane snap={detail?.log} missingKey="text_missing_log" onOpenLink={onOpenLink} />}
+          {tab === 'details' && <Details run={run} detail={detail} trace={trace} cliPrefix={cliPrefix} />}
+        </div>
       </div>
     </div>
   );
-}
+});

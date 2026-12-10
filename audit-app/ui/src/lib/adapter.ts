@@ -6,9 +6,13 @@ import type {
   AuditRecord,
   AuditRunDetail,
   AuditTraceChunk,
+  UiLayoutPrefs,
+  UiPrefs,
+  UiSurface,
   WorkerConfigSaveRequest,
   WorkerConfigSnapshot,
 } from '../../../shared/types';
+import { normalizeUiPrefs } from '../../../shared/ui-prefs';
 
 export const OVERVIEW_LIMIT = 2000;
 
@@ -24,6 +28,9 @@ export interface AuditDataSource {
   getTraceChunk(runId: string, offset?: number): Promise<AuditTraceChunk>;
   getConfig(): Promise<WorkerConfigSnapshot>;
   saveConfig(req: WorkerConfigSaveRequest): Promise<WorkerConfigSnapshot>;
+  /** Viewer layout per surface: `~/.codex-worker/ui-prefs.json` in Antigravity, `localStorage` in `--serve`. */
+  getUiPrefs(): Promise<UiPrefs>;
+  saveUiPrefs(surface: UiSurface, layout: UiLayoutPrefs): Promise<UiPrefs>;
 }
 
 export class ConfigConflictError extends Error {}
@@ -93,7 +100,26 @@ export function createMcpDataSource(app: App): AuditDataSource {
       }
       return extractStructured<WorkerConfigSnapshot>(res, 'worker_config_save');
     },
+    async getUiPrefs() {
+      const res = await app.callServerTool({ name: 'ui_prefs_get', arguments: {} });
+      return normalizeUiPrefs(extractStructured<unknown>(res, 'ui_prefs_get'));
+    },
+    async saveUiPrefs(surface: UiSurface, layout: UiLayoutPrefs) {
+      const res = await app.callServerTool({ name: 'ui_prefs_save', arguments: { surface, layout } });
+      return normalizeUiPrefs(extractStructured<unknown>(res, 'ui_prefs_save'));
+    },
   };
+}
+
+const LAYOUT_STORAGE_KEY = 'cw-audit.layout';
+
+function readStoredUiPrefs(): UiPrefs {
+  try {
+    const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
+    return normalizeUiPrefs(raw ? JSON.parse(raw) : null);
+  } catch {
+    return normalizeUiPrefs(null);
+  }
 }
 
 function parseLedgerText(raw: string): AuditRecord[] {
@@ -192,6 +218,19 @@ export function createHttpDataSource(basePrefix = ''): AuditDataSource {
         headers: { 'Content-Type': 'application/json', 'X-CW-Write-Token': writeToken },
         body: JSON.stringify(req),
       });
+    },
+    async getUiPrefs() {
+      return readStoredUiPrefs();
+    },
+    async saveUiPrefs(surface: UiSurface, layout: UiLayoutPrefs) {
+      const prefs = readStoredUiPrefs();
+      prefs.layout[surface] = layout;
+      try {
+        window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(prefs));
+      } catch {
+        // Storage unavailable (privacy mode): the layout stays in memory for this visit.
+      }
+      return prefs;
     },
   };
 }
