@@ -30,6 +30,18 @@ If you use both a coordinator agent (Gemini in Antigravity, Claude in Claude Cod
 
 ---
 
+## See It in Action
+
+<p align="center">
+  <img alt="End-to-end demo: ask Antigravity to open Codex Worker and generate an image, watch the live rollout trace stream in the side pane, and preview the saved result" src="./assets/demo.webp" width="100%" />
+</p>
+
+<p align="center">
+  <em>One prompt in Antigravity opens the built-in Codex Worker side pane, streams the live Codex rollout trace step by step, returns a clean summary to chat, and previews the generated asset directly.</em>
+</p>
+
+---
+
 ## Quick Start
 
 **Prerequisites**: A locally installed and signed-in [OpenAI Codex CLI](https://github.com/openai/codex) (`codex --version`). Node.js is required for the built-in Antigravity audit viewer.
@@ -104,9 +116,68 @@ No need to memorize terms like "anti-bloat guardrails" or "L2 audit", and no nee
 
 ---
 
+## Visual Dashboard (Antigravity Plugin & `--serve`)
+
+In **Antigravity**, open the built-in viewer from the left sidebar **Plugins > Codex Worker**, the conversation top-right **`⋮` > Plugins > Codex Worker** menu, or by asking Antigravity to open it (`open_audit_viewer`).
+
+In **Claude Code / other clients** (or to view in a browser), launch the same unified single-file UI locally at `http://127.0.0.1:47815/` (examples below use the default Antigravity plugin path; for Claude Code or standalone skill installs, substitute that skill directory's `audit_codex.sh` / `audit_codex.ps1`):
+
+```bash
+# macOS / Linux (uses python3, or falls back automatically to node)
+~/.gemini/config/plugins/codex-worker/skills/codex-worker/scripts/audit_codex.sh --serve
+```
+
+```powershell
+# Windows (zero external dependencies)
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\codex-worker\skills\codex-worker\scripts\audit_codex.ps1" --serve
+```
+
+### Side-by-Side Run Inspector
+
+Opens beside the list (or maximized / full-screen on narrow panels) with five tabs — **Trace** (incremental rollout replay from `$CODEX_HOME/sessions`, toggleable between **This run** and **Whole thread**, folding reasoning and tool calls into compact step summaries), **Output** (rendered Markdown or raw), **Prompt**, **Log**, and **Details** (metadata, token breakdown, and one-click copy for `run_codex --mode resume`, `conversation://`, or `claude --resume`). Inside Antigravity's side panel, it also lets you **Attach to chat**, **Ask agent to follow up**, or **Open output in editor**.
+
+<p align="center">
+  <img alt="Side-by-side Antigravity chat and Codex Worker Run Inspector" src="./assets/dashboard-inspector.png" width="100%" />
+</p>
+
+### Sessions & Conversation Threads
+
+Switches cleanly between hosts (**Antigravity**, **Claude Code**, and **Other**, with a pulsing dot on any host that has an active run) and filters by project, time range, status, scene, model, or search (`/` / `Ctrl/⌘+K`). Runs group into collapsible **host conversation cards** (by Antigravity conversation or Claude Code session, chaining initial runs and `resume` follow-ups into Codex threads, tagging Claude Code runs launched inside Antigravity as `via Antigravity`, and surfacing icons/spinners only for running or attention-needed states).
+
+<p align="center">
+  <img alt="Sessions view grouped by host conversation and project" src="./assets/dashboard-sessions.png" width="100%" />
+</p>
+
+### Overview & Token Analytics
+
+Six KPI cards (runs, success rate, session-deduplicated tokens, total duration, Codex sessions & resumes, Frontier L3 count), a daily/weekly activity chart switchable between runs/tokens and chart/table views, and clickable scene, model, and project breakdown bars that filter in place.
+
+<p align="center">
+  <img alt="Overview dashboard with KPI cards, activity chart, and scene/model/project breakdowns" src="./assets/dashboard-overview.png" width="100%" />
+</p>
+
+<details>
+<summary>Dashboard flags, adaptive refresh, layout, shortcuts & security model</summary>
+
+- **Adaptive auto-refresh**: No manual refresh button or toggle needed — polls overview every 2s (and active run details + incremental trace every 1.5s) while tasks are running, backs off to 5s → 15s when idle, pauses while hidden, and refreshes immediately on focus.
+- **Resizable, per-surface layout & themes**: Drag to resize the sidebar (or collapse it into an icon rail) and the inspector (or maximize/split alongside the list); narrow side panels switch automatically to a compact top bar. Layout preferences persist per surface (`aux_pane`, `global`, `standalone`) in `~/.codex-worker/ui-prefs.json` (Antigravity) or `localStorage` (`--serve`). Supports English/Chinese UI and syncs automatically with Antigravity's light/dark theme (with a manual toggle in `--serve`).
+- **Server options**: Reuses an existing dashboard instance on the default port range when the audit directory and `--no-sessions` setting match. Pass `--port <N>` to pin a port, `--no-open` to skip launching the browser, or `--no-sessions` to restrict reads strictly to the audit directory and disable rollout traces.
+- **Keyboard shortcuts & deep links**: `/` or `Ctrl/⌘+K` opens the command palette; `j`/`k` navigates between runs; `Esc` closes the inspector; `--serve` supports `#run=<id>` and `#thread=<session_id>` URL hashes.
+- **Unified single-file bundle & loopback security boundary**: The entire UI lives in one self-contained, zero-CDN file ([`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html) / [`audit-app.html`](./scripts/audit-app.html)). `--serve` binds strictly to `127.0.0.1`, rejects foreign `Host` headers (DNS-rebinding guard), sends no CORS headers, protects `POST /api/config` with same-origin `Origin`, per-process `X-CW-Write-Token`, `Content-Type`, 16 KiB body limit, and ETag conflict checks, serves snapshot files only inside the audit directory, and (unless `--no-sessions` is set) reads only `rollout-*-<session_id>.jsonl` files inside `$CODEX_HOME/sessions` matching recorded or active `run_codex` UUIDs — rejecting symlinks/path traversal and stripping bulky `encrypted_content`/`world_state` fields.
+
+</details>
+
+---
+
 ## Per-Scene Configuration & Quota Discipline (`~/.codex-worker/config.toml`)
 
-All operating systems share one optional config file at **`~/.codex-worker/config.toml`** (Windows: `%USERPROFILE%\.codex-worker\config.toml`; template: [`config.example.toml`](./skills/codex-worker/config.example.toml)). **Every field is optional** — leave any key empty or omit the file completely to fall back automatically:
+Edit per-scene models, reasoning effort, and `[audit]` settings visually in the dashboard's **Models** tab (powered by `$CODEX_HOME/models_cache.json` and ledger history, constraining effort levels to what each model supports, displaying effective value sources & 30-day usage, and switching read-only when `CODEX_WORKER_CONFIG` is empty):
+
+<p align="center">
+  <img alt="Visual per-scene model and reasoning effort configuration UI" src="./assets/dashboard-models.png" width="100%" />
+</p>
+
+Or configure the same optional file directly at **`~/.codex-worker/config.toml`** (Windows: `%USERPROFILE%\.codex-worker\config.toml`; template: [`config.example.toml`](./skills/codex-worker/config.example.toml)). **Every field is optional** — leave any key empty or omit the file completely to fall back automatically:
 
 ```toml
 # ~/.codex-worker/config.toml (all fields optional; leave empty to fall back)
@@ -160,6 +231,32 @@ Resolution priority:
 | `plan` | Workhorse | `xhigh` | Blind architecture planning & 1-round critique (`--effort max` for irreversible migrations/auth/sync) |
 | `review.l2` | Workhorse | `xhigh` | Cross-module / pre-commit closeout (`--effort max` for high-risk auth/billing/migrations/release scripts) |
 | `review.l3` | Frontier | `max` | High-stakes release audit or unsolved RCA — **explicit user approval required, never auto-triggered** |
+
+---
+
+## Local Audit Ledger CLI (`audit_codex.sh` / `audit_codex.ps1`)
+
+Every wrapper invocation (whether `ok`, `failed`, or `interrupted`) appends a lightweight local record under `~/.codex-worker/` (**never touching the target repository**, Unix `0700`/`0600` permissions, fail-open so audit I/O errors never affect the main run):
+
+- **`~/.codex-worker/audit.jsonl`**: One compact JSON line per run — automatically capturing the calling host (`antigravity`, `claude-code`, or `other`) with its `ANTIGRAVITY_CONVERSATION_ID` / `antigravity_conversation_title` or `CLAUDE_CODE_SESSION_ID` / `claude_session_title`, repo/branch, `scene`, `label`, requested vs effective `model` & `effort`, duration, Codex `session_id`, token usage, and a prompt preview.
+- **`~/.codex-worker/runs/YYYY-MM/<run_id>/`**: Stores the exact `prompt.txt` and `output.md` snapshots (plus `raw.log` on errors/interrupts by default), kept indefinitely unless you configure `retention_days` or prune manually.
+
+Query and summarize locally with zero external dependencies (use `audit_codex.ps1` on Windows):
+
+```bash
+# List recent runs (combinable with --repo . / --scene / --status / --caller / --days / --conversation / --session / --grep)
+skills/codex-worker/scripts/audit_codex.sh --recent 20
+skills/codex-worker/scripts/audit_codex.sh --repo . --days 7
+
+# Aggregated stats by scene, model, and repo (deduplicates resumed Codex sessions; supports --json)
+skills/codex-worker/scripts/audit_codex.sh --stats --days 7
+
+# Inspect full metadata, prompt.txt, and output.md for one run (supports unique run_id prefix)
+skills/codex-worker/scripts/audit_codex.sh --show 20261202T143245Z
+
+# Prune old run snapshots while keeping audit.jsonl intact (add --dry-run to preview)
+skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
+```
 
 ---
 
@@ -232,66 +329,6 @@ export CODEX_WORKER_EFFORT="high"
 
 ---
 
-## Local Audit Ledger & Visual Dashboard (`audit_codex.sh` / `audit_codex.ps1`)
-
-Every wrapper invocation (whether `ok`, `failed`, or `interrupted`) appends a lightweight local record under `~/.codex-worker/` (**never touching the target repository**, Unix `0700`/`0600` permissions, fail-open so audit I/O errors never affect the main run):
-
-- **`~/.codex-worker/audit.jsonl`**: One compact JSON line per run — automatically capturing the calling host (`antigravity`, `claude-code`, or `other`) with its `ANTIGRAVITY_CONVERSATION_ID` / `antigravity_conversation_title` or `CLAUDE_CODE_SESSION_ID` / `claude_session_title`, repo/branch, `scene`, `label`, requested vs effective `model` & `effort`, duration, Codex `session_id`, token usage, and a prompt preview.
-- **`~/.codex-worker/runs/YYYY-MM/<run_id>/`**: Stores the exact `prompt.txt` and `output.md` snapshots (plus `raw.log` on errors/interrupts by default), kept indefinitely unless you configure `retention_days` or prune manually.
-
-Query and summarize locally with zero external dependencies (use `audit_codex.ps1` on Windows):
-
-```bash
-# List recent runs (combinable with --repo . / --scene / --status / --caller / --days / --conversation / --session / --grep)
-skills/codex-worker/scripts/audit_codex.sh --recent 20
-skills/codex-worker/scripts/audit_codex.sh --repo . --days 7
-
-# Aggregated stats by scene, model, and repo (deduplicates resumed Codex sessions; supports --json)
-skills/codex-worker/scripts/audit_codex.sh --stats --days 7
-
-# Inspect full metadata, prompt.txt, and output.md for one run (supports unique run_id prefix)
-skills/codex-worker/scripts/audit_codex.sh --show 20261202T143245Z
-
-# Prune old run snapshots while keeping audit.jsonl intact (add --dry-run to preview)
-skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
-```
-
-### Visual Dashboard (Antigravity Plugin & `--serve`)
-
-In **Antigravity**, open the built-in viewer from the left sidebar **Plugins > Codex Worker**, the conversation top-right **`⋮` > Plugins > Codex Worker** menu, or by asking Antigravity to open it (`open_audit_viewer`).
-
-In **Claude Code / other clients** (or to view in a browser), launch the local dashboard from your terminal (examples below use the default Antigravity plugin path; for Claude Code or standalone skill installs, substitute that skill directory's `audit_codex.sh` / `audit_codex.ps1`):
-
-```bash
-# macOS / Linux (uses python3, or falls back automatically to node)
-~/.gemini/config/plugins/codex-worker/skills/codex-worker/scripts/audit_codex.sh --serve
-```
-
-```powershell
-# Windows (zero external dependencies)
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\codex-worker\skills\codex-worker\scripts\audit_codex.ps1" --serve
-```
-
-It opens `http://127.0.0.1:47815/` (sharing the exact same single-file UI as the Antigravity MCP App) with three primary views plus a split/maximizable run inspector:
-
-- **Sessions**: Switches cleanly between hosts (**Antigravity**, **Claude Code**, and **Other**, with a pulsing dot on any host that has an active run) and filters by project, time range, status, scene, model, or search (`/` / `Ctrl/⌘+K`). Runs group into collapsible **host conversation cards** (by Antigravity conversation or Claude Code session, chaining initial runs and `resume` follow-ups into Codex threads, tagging Claude Code runs launched inside Antigravity as `via Antigravity`, and surfacing icons/spinners only for running or attention-needed states).
-- **Run Inspector**: Opens beside the list (or maximized / full-screen on narrow panels) with five tabs — **Trace** (incremental rollout replay from `$CODEX_HOME/sessions`, toggleable between **This run** and **Whole thread**, folding reasoning and tool calls into compact step summaries), **Output** (rendered Markdown or raw), **Prompt**, **Log**, and **Details** (metadata, token breakdown, and one-click copy for `run_codex --mode resume`, `conversation://`, or `claude --resume`). Inside Antigravity's side panel, it also lets you **Attach to chat**, **Ask agent to follow up**, or **Open output in editor**.
-- **Overview**: Six KPI cards (runs, success rate, session-deduplicated tokens, total duration, Codex sessions & resumes, Frontier L3 count), a daily/weekly activity chart switchable between runs/tokens and chart/table views, and clickable scene, model, and project breakdown bars that filter in place.
-- **Models**: Visually edits `~/.codex-worker/config.toml` per scene using the Codex model catalog from `$CODEX_HOME/models_cache.json` and ledger history, constraining effort levels to what each model supports, showing effective value sources and 30-day usage, and managing `[audit]` settings (automatically read-only when `CODEX_WORKER_CONFIG` is empty).
-
-<details>
-<summary>Dashboard flags, adaptive refresh, layout, shortcuts & security model</summary>
-
-- **Adaptive auto-refresh**: No manual refresh button or toggle needed — polls overview every 2s (and active run details + incremental trace every 1.5s) while tasks are running, backs off to 5s → 15s when idle, pauses while hidden, and refreshes immediately on focus.
-- **Resizable, per-surface layout & themes**: Drag to resize the sidebar (or collapse it into an icon rail) and the inspector (or maximize/split alongside the list); narrow side panels switch automatically to a compact top bar. Layout preferences persist per surface (`aux_pane`, `global`, `standalone`) in `~/.codex-worker/ui-prefs.json` (Antigravity) or `localStorage` (`--serve`). Supports English/Chinese UI and syncs automatically with Antigravity's light/dark theme (with a manual toggle in `--serve`).
-- **Server options**: Reuses an existing dashboard instance on the default port range when the audit directory and `--no-sessions` setting match. Pass `--port <N>` to pin a port, `--no-open` to skip launching the browser, or `--no-sessions` to restrict reads strictly to the audit directory and disable rollout traces.
-- **Keyboard shortcuts & deep links**: `/` or `Ctrl/⌘+K` opens the command palette; `j`/`k` navigates between runs; `Esc` closes the inspector; `--serve` supports `#run=<id>` and `#thread=<session_id>` URL hashes.
-- **Unified single-file bundle & loopback security boundary**: The entire UI lives in one self-contained, zero-CDN file ([`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html) / [`audit-app.html`](./scripts/audit-app.html)). `--serve` binds strictly to `127.0.0.1`, rejects foreign `Host` headers (DNS-rebinding guard), sends no CORS headers, protects `POST /api/config` with same-origin `Origin`, per-process `X-CW-Write-Token`, `Content-Type`, 16 KiB body limit, and ETag conflict checks, serves snapshot files only inside the audit directory, and (unless `--no-sessions` is set) reads only `rollout-*-<session_id>.jsonl` files inside `$CODEX_HOME/sessions` matching recorded or active `run_codex` UUIDs — rejecting symlinks/path traversal and stripping bulky `encrypted_content`/`world_state` fields.
-
-</details>
-
----
-
 ## Repository Structure
 
 ```text
@@ -302,6 +339,11 @@ codex-worker/
 │   ├── plugin.json
 │   └── marketplace.json
 ├── assets/
+│   ├── demo.webp
+│   ├── dashboard-inspector.png
+│   ├── dashboard-sessions.png
+│   ├── dashboard-overview.png
+│   ├── dashboard-models.png
 │   ├── hero.png
 │   ├── logo.svg
 │   └── social-preview.png
@@ -341,6 +383,10 @@ codex-worker/
 ├── README.zh-CN.md
 └── LICENSE
 ```
+
+## Links
+
+- [LINUX DO](https://linux.do/)
 
 ## Credits, License & Disclaimer
 
