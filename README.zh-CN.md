@@ -10,12 +10,12 @@
 
 ### 核心特性
 
-- **多宿主支持**：提供 Antigravity 一行脚本安装、Claude Code 纯 Skill 插件（`codex-worker@castor6`），也支持 `--target` 装进其他兼容 Agent Skills 的客户端。
+- **多宿主支持**：提供 Antigravity 完整插件（`agy plugin install` 或一行安装脚本，自带内置 MCP 审计面板）、Claude Code 纯 Skill 插件（`codex-worker@castor6`），也支持通过 `npx skills add` 或 `--target` 装进 Cursor、Windsurf、OpenCode、Gemini CLI 等其他兼容 Agent Skills 的客户端。
 - **跨平台零依赖封装**：功能完全对等的 `run_codex.sh`（macOS/Linux Bash 3.2+）与 `run_codex.ps1`（Windows PowerShell 5.1 / 7+），无需 Node.js 或额外运行环境。
 - **6 条开箱护栏**：隔离刷屏日志只回传干净终稿（省主 Agent 上下文）、双盲独立规划、前后端分工与小活不派阈值、防过度防御与测试预算、L0–L3 分级只读审查（2 轮熔断），以及统一批量 `imagegen` 出图。
 - **按场景配置额度**：可选的 `~/.codex-worker/config.toml` 统一管理各场景（`plan`、`backend`、`review.l1`–`l3`、`imagegen`）的模型与推理强度。
 - **本地审计账本与可视化面板**：每次调用自动静默记账到 `~/.codex-worker/audit.jsonl`，配套统一的单文件本地浏览器面板（`audit_codex --serve`）与 Antigravity 插件视图，支持按会话实时回放 rollout 轨迹与可视化编辑 `config.toml` 模型配置。
-- **零常驻注入**：不带 Hook、不启 MCP Server、不修改全局 Rules，也不留后台常驻进程。
+- **极简低侵入**：不带 Hook、不修改全局 Rules，也不留后台常驻进程；Claude Code 与纯 Skill 安装零 MCP，Antigravity 插件仅按需提供一个本地 stdio MCP App（`codex-worker_audit`）用于内置审计与模型配置界面。
 
 ### 为什么不直接调 `codex exec`？
 
@@ -34,9 +34,19 @@
 
 **前置条件**：已安装 [Google Antigravity](https://antigravity.google/) 或 [Claude Code](https://claude.com/claude-code)（或其他兼容 Agent Skills 的客户端），且本地终端能直接跑通已登录的 [OpenAI Codex CLI](https://github.com/openai/codex)（`codex --version`；封装脚本已实测兼容 macOS 系统 `/bin/bash 3.2`、Linux Bash 5+、Windows PowerShell 5.1 / 7+ 及 Codex CLI `0.172.x` 的 `exec`/`resume`/`review` 参数契约）。
 
-### Antigravity 及其他客户端（安装脚本）
+### Antigravity（完整插件：Skill + 内置审计面板）
 
-无需克隆仓库，也不需要 Node.js / `git`——在终端执行对应系统的命令即可：脚本会自动下载归档包、先在临时目录跑完零 Token 离线自测，通过后再装到 Antigravity 专属全局目录 `~/.gemini/config/skills/codex-worker`（**绝不碰 `~/.agents`**）；如需装到其他客户端，加上 `--target <目录>` 即可。**以后想更新（或从改名前的旧安装迁移），直接重跑同一条命令即可无痛原地升级**（未托管的同名目录默认拒绝覆盖，`~/.codex-worker/config.toml` 与审计记录始终保留）：
+内置的 Antigravity MCP 审计面板需要本机已安装 Node.js（如不想依赖 Node.js，可加 `--skill-only` 装纯 Skill 版）。
+
+**方式 A —— 已安装 Antigravity CLI（`agy`）：**
+
+```bash
+agy plugin install https://github.com/Castor6/codex-worker
+```
+
+**方式 B —— 未安装 `agy` CLI（Antigravity 桌面端 / IDE，无需 `git clone`）：**
+
+在终端执行对应系统的命令即可：脚本会自动下载归档包、先在临时目录跑完零 Token 离线自测，通过后再装到 `~/.gemini/config/plugins/codex-worker`（**绝不碰 `~/.agents`**）。**以后想更新，直接重跑同一条命令即可原地升级**（未托管的同名目录默认拒绝覆盖，`~/.codex-worker/config.toml` 与审计记录始终保留）：
 
 **macOS / Linux：**
 
@@ -51,51 +61,56 @@ irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1 | ie
 ```
 
 <details>
-<summary>更多安装方式（锁定版本、卸载、本地克隆 / --link、或交给 Agent 帮装）</summary>
+<summary>更多 Antigravity 安装选项（纯 Skill 免 Node.js、锁定版本、卸载、本地克隆、或交给 Antigravity 帮装）</summary>
 
-**锁定标签/分支或干净卸载：**
+**仅安装独立 Skill（免 Node.js / 无 MCP）、锁定标签或干净卸载：**
 
 ```bash
-# macOS / Linux：锁定版本或卸载
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --skill-only
 curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --ref v1.0.0
 curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --uninstall
 ```
 
 ```powershell
-# Windows（PowerShell）：锁定版本或卸载
+# Windows（PowerShell）
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --skill-only
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --ref v1.0.0
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --uninstall
 ```
 
-**从本地克隆安装或链接（适合本地开发调试）：**
+**从本地克隆安装（或插件开发联调）：**
 
 ```bash
 git clone https://github.com/Castor6/codex-worker.git && cd codex-worker
 
-# 复制安装，或加 --link 将 ~/.gemini/config/skills/codex-worker 软链到当前仓库
-./install.sh --link
+# 复制安装插件（macOS/Linux 可加 --link 软链插件目录）
+./install.sh
 
-# 单项目级安装（仅作用于单个仓库）
-./install.sh --target /path/to/your-repo/.agents/skills/codex-worker
+# 单项目级插件安装（仅作用于单个仓库）
+./install.sh --plugin --target /path/to/your-repo/.agents/plugins/codex-worker
 ```
 
 ```powershell
 git clone https://github.com/Castor6/codex-worker.git
 Set-Location codex-worker
 
-# 复制安装，或加 --link 创建 Windows 目录联接（无需管理员权限）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --link
+# 复制安装插件（Antigravity 在 Windows 下会忽略 plugins/ 目录里的 junction）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+
+# 或用于本地 UI 实时热联调：
+cd audit-app; npm run sync:local -- --dev-html
 ```
 
 **或者直接把这句话发给 Antigravity 帮你审查并安装：**
 
 ```text
-帮我用 https://github.com/Castor6/codex-worker 里的安装脚本（macOS/Linux 用 install.sh，Windows 用 install.ps1）把 codex-worker Skill 装到 ~/.gemini/config/skills/codex-worker（不要碰 ~/.agents），并确认离线自测通过。
+帮我用 https://github.com/Castor6/codex-worker 里的安装脚本（macOS/Linux 用 install.sh，Windows 用 install.ps1）把 codex-worker 插件装到 ~/.gemini/config/plugins/codex-worker（不要碰 ~/.agents），并确认离线自测通过。
 ```
 
 </details>
 
-### Claude Code（插件）
+### Claude Code（纯 Skill 插件）
 
 在 Claude Code 里把本仓库添加为插件市场，再安装插件（只含 Skill，不带 Hook、MCP 或任何常驻规则）：
 
@@ -106,7 +121,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --link
 
 较新的 Claude Code 也支持一步安装：`/plugin install codex-worker --marketplace Castor6/codex-worker`。在终端里对应的命令是 `claude plugin marketplace add Castor6/codex-worker && claude plugin install codex-worker@castor6`。后续用 `claude plugin update codex-worker@castor6`（或 `/plugin` 菜单）更新，用 `claude plugin uninstall codex-worker@castor6` 卸载；无论哪种操作，`~/.codex-worker/config.toml` 和历史审计账本都会保留。
 
-不想走插件系统、只想装成普通 Skill？使用上面的安装脚本并加上 `--target ~/.claude/skills/codex-worker` 即可。
+不想走插件系统、只想装成普通 Skill？使用下面的独立 Skill 安装方式并加上 `--target ~/.claude/skills/codex-worker` 即可。
+
+### 其他 Agent（Cursor、Windsurf、OpenCode、Gemini CLI 等 —— 独立 Skill）
+
+任何兼容 Agent Skills 规范的客户端都可直接安装 `skills/codex-worker`（零 MCP，封装脚本本身无外部运行依赖）：
+
+```bash
+# 使用标准 Agent Skills CLI（自动识别常见客户端）
+npx skills add Castor6/codex-worker
+```
+
+或使用零 Node.js 安装脚本并指定 `--target <目录>`：
+
+```bash
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --target /path/to/skills/codex-worker
+```
+
+```powershell
+# Windows（PowerShell）
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --target C:\path\to\skills\codex-worker
+```
 
 ### 装完怎么用？（全程不用提 “Codex” 两个字）
 
@@ -288,18 +324,20 @@ skills/codex-worker/scripts/audit_codex.sh --show 20261202T143245Z
 skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 ```
 
-### 可视化面板（`--serve`）
+### 可视化面板（Antigravity 内置视图 & `--serve`）
 
-想在浏览器里直观回顾？启动本地 Codex 风格面板（下面路径对应 Antigravity 安装脚本；使用 Claude Code 插件时可直接让 Claude Code 帮你启动或告知 Skill 目录；本地克隆仓库则把前缀换成 `skills/codex-worker/scripts/`）：
+在已安装 **Antigravity 插件**的环境中，可以直接在应用内打开同一套面板——通过左侧边栏 **Plugins > Codex Worker**、对话侧边栏 **`+`** 菜单，或直接让 Antigravity 帮你打开 Codex Worker 审计面板（`open_audit_viewer`）。
+
+如果想在独立浏览器里查看（或使用 Claude Code / 其他 Agent Skills 客户端），可在终端启动本地 Codex 风格面板（下面路径对应 Antigravity 插件安装；`--skill-only` 安装请把前缀改为 `~/.gemini/config/skills/codex-worker/scripts/`；使用 Claude Code 插件时可直接让 Claude Code 帮你启动或告知 Skill 目录；本地克隆仓库则使用 `skills/codex-worker/scripts/`）：
 
 ```bash
 # macOS / Linux（优先用 python3，未安装时自动回退到 node）
-~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh --serve
+~/.gemini/config/plugins/codex-worker/skills/codex-worker/scripts/audit_codex.sh --serve
 ```
 
 ```powershell
 # Windows（零外部依赖）
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\skills\codex-worker\scripts\audit_codex.ps1" --serve
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\codex-worker\skills\codex-worker\scripts\audit_codex.ps1" --serve
 ```
 
 启动后自动打开 `http://127.0.0.1:47815/`，提供 4 个核心视图：
@@ -325,6 +363,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\co
 
 ```text
 codex-worker/
+├── .antigravity-plugin/
+│   └── plugin.json
 ├── .claude-plugin/
 │   ├── plugin.json
 │   └── marketplace.json
@@ -332,6 +372,10 @@ codex-worker/
 │   ├── hero.png
 │   ├── logo.svg
 │   └── social-preview.png
+├── audit-app/                # React + MCP App 源码（已预构建至 scripts/）
+├── scripts/
+│   ├── mcp-server.mjs        # 预构建的 Antigravity stdio MCP Server
+│   └── audit-app.html        # 预构建的单文件审计 UI
 ├── skills/
 │   └── codex-worker/
 │       ├── SKILL.md
@@ -355,6 +399,7 @@ codex-worker/
 │   ├── audit_codex.test.sh
 │   ├── audit_codex.test.ps1
 │   └── plugin.test.sh
+├── mcp_config.json
 ├── install.sh
 ├── install.ps1
 ├── README.md

@@ -82,7 +82,7 @@ function Invoke-Installer {
   $psi.EnvironmentVariables['HOME'] = $FakeHome
   $psi.EnvironmentVariables['TMP'] = $TmpRoot
   $psi.EnvironmentVariables['TEMP'] = $TmpRoot
-  foreach ($k in @('ACW_REPO','ACW_REF','ACW_TARGET','ACW_SOURCE','ACW_ARCHIVE','ACW_LINK','ACW_SKIP_TESTS','ACW_FORCE','ACW_UNINSTALL')) {
+  foreach ($k in @('ACW_REPO','ACW_REF','ACW_TARGET','ACW_SOURCE','ACW_ARCHIVE','ACW_PLUGIN','ACW_SKILL_ONLY','ACW_LINK','ACW_SKIP_TESTS','ACW_FORCE','ACW_UNINSTALL','ANTIGRAVITY_CSRF_TOKEN','ANTIGRAVITY_LS_ADDRESS')) {
     $psi.EnvironmentVariables[$k] = ''
   }
 
@@ -110,11 +110,22 @@ function Invoke-Installer {
 }
 
 try {
-  # Build GitHub-style zip archives containing the real skill + offline wrapper test.
+  # Build GitHub-style zip archives containing the Antigravity plugin files, skill, and offline wrapper tests.
   $archiveStageParent = Join-Path $TmpRoot 'archive-stage'
   $archiveStage = Join-Path $archiveStageParent 'codex-worker-main'
+  [void](New-Item -ItemType Directory -Path (Join-Path $archiveStage '.antigravity-plugin') -Force)
+  [void](New-Item -ItemType Directory -Path (Join-Path $archiveStage '.claude-plugin') -Force)
+  [void](New-Item -ItemType Directory -Path (Join-Path $archiveStage 'assets') -Force)
+  [void](New-Item -ItemType Directory -Path (Join-Path $archiveStage 'scripts') -Force)
   [void](New-Item -ItemType Directory -Path (Join-Path $archiveStage 'skills') -Force)
   [void](New-Item -ItemType Directory -Path (Join-Path $archiveStage 'tests') -Force)
+  Copy-Item -LiteralPath (Join-Path $RootDir '.antigravity-plugin\plugin.json') -Destination (Join-Path $archiveStage '.antigravity-plugin\plugin.json') -Force
+  Copy-Item -LiteralPath (Join-Path $RootDir '.claude-plugin\plugin.json') -Destination (Join-Path $archiveStage '.claude-plugin\plugin.json') -Force
+  Copy-Item -LiteralPath (Join-Path $RootDir 'mcp_config.json') -Destination (Join-Path $archiveStage 'mcp_config.json') -Force
+  Copy-Item -LiteralPath (Join-Path $RootDir 'README.md') -Destination (Join-Path $archiveStage 'README.md') -Force
+  Copy-Item -LiteralPath (Join-Path $RootDir 'assets\logo.svg') -Destination (Join-Path $archiveStage 'assets\logo.svg') -Force
+  Copy-Item -LiteralPath (Join-Path $RootDir 'scripts\mcp-server.mjs') -Destination (Join-Path $archiveStage 'scripts\mcp-server.mjs') -Force
+  Copy-Item -LiteralPath (Join-Path $RootDir 'scripts\audit-app.html') -Destination (Join-Path $archiveStage 'scripts\audit-app.html') -Force
   Copy-Item -LiteralPath (Join-Path $RootDir 'skills\codex-worker') -Destination (Join-Path $archiveStage 'skills\codex-worker') -Recurse -Force
   Copy-Item -LiteralPath (Join-Path $RootDir 'tests\run_codex.test.ps1') -Destination (Join-Path $archiveStage 'tests\run_codex.test.ps1') -Force
   Copy-Item -LiteralPath (Join-Path $RootDir 'tests\audit_codex.test.ps1') -Destination (Join-Path $archiveStage 'tests\audit_codex.test.ps1') -Force
@@ -139,30 +150,40 @@ try {
   Assert-Eq "$($res.ExitCode)" '0' 'help exits 0'
   Assert-Contains $res.Combined 'Usage: install.ps1 [OPTIONS]' 'help prints usage'
 
-  # 2. Fresh archive install to default target (with real offline self-test enabled)
-  $defaultTarget = Join-Path $FakeHome '.gemini\config\skills\codex-worker'
+  # 2. Fresh archive install defaults to Antigravity plugin target (with real offline self-test enabled)
+  $defaultTarget = Join-Path $FakeHome '.gemini\config\plugins\codex-worker'
   $res = Invoke-Installer @('--archive', $archiveV1)
   Assert-Eq "$($res.ExitCode)" '0' 'fresh archive install exits 0'
   Assert-Contains $res.Combined 'Running offline self-test...' 'fresh install runs offline self-test'
-  Assert-Contains $res.Combined "Installed: $defaultTarget" 'fresh install targets ~/.gemini/config/skills/codex-worker'
-  Assert-PathExists (Join-Path $defaultTarget 'SKILL.md') 'SKILL.md installed'
-  Assert-PathExists (Join-Path $defaultTarget 'scripts\run_codex.ps1') 'run_codex.ps1 installed'
-  Assert-PathExists (Join-Path $defaultTarget 'scripts\audit_codex.ps1') 'audit_codex.ps1 installed'
+  Assert-Contains $res.Combined "Installed: $defaultTarget" 'fresh install targets ~/.gemini/config/plugins/codex-worker'
+  Assert-PathExists (Join-Path $defaultTarget '.antigravity-plugin\plugin.json') 'Antigravity plugin.json installed'
+  Assert-PathExists (Join-Path $defaultTarget 'mcp_config.json') 'mcp_config.json installed'
+  Assert-PathExists (Join-Path $defaultTarget 'README.md') 'README.md installed'
+  Assert-PathExists (Join-Path $defaultTarget 'assets\logo.svg') 'logo.svg installed'
+  Assert-PathExists (Join-Path $defaultTarget 'scripts\mcp-server.mjs') 'mcp-server.mjs installed'
+  Assert-PathExists (Join-Path $defaultTarget 'scripts\audit-app.html') 'audit-app.html installed'
+  Assert-PathExists (Join-Path $defaultTarget 'skills\codex-worker\SKILL.md') 'plugin SKILL.md installed'
+  Assert-PathExists (Join-Path $defaultTarget 'skills\codex-worker\scripts\run_codex.ps1') 'plugin run_codex.ps1 installed'
+  Assert-PathExists (Join-Path $defaultTarget 'skills\codex-worker\scripts\audit_codex.ps1') 'plugin audit_codex.ps1 installed'
   Assert-PathExists (Join-Path $defaultTarget '.codex-worker-install.json') 'install metadata written'
+  Assert-Contains ([System.IO.File]::ReadAllText((Join-Path $defaultTarget '.codex-worker-install.json'), $utf8NoBom)) '"mode": "plugin"' 'plugin marker records plugin mode'
+  Assert-PathMissing (Join-Path $defaultTarget '.claude-plugin') 'plugin install excludes .claude-plugin'
+  Assert-PathMissing (Join-Path $defaultTarget 'tests') 'plugin install excludes tests'
   Assert-PathMissing (Join-Path $FakeHome '.agents') 'never creates ~/.agents'
 
-  # 3. Managed update without --force replaces files cleanly and leaves no leftovers
+  # 3. Managed plugin update without --force replaces files cleanly and leaves no leftovers
   $res = Invoke-Installer @('--archive', $archiveV2, '--skip-tests')
   Assert-Eq "$($res.ExitCode)" '0' 'managed update exits 0'
   Assert-Contains $res.Combined "Updated: $defaultTarget" 'second install reports update'
-  Assert-PathExists (Join-Path $defaultTarget 'VERSION.txt') 'updated file present'
-  $leftovers = @(Get-ChildItem -LiteralPath (Join-Path $FakeHome '.gemini\config\skills') -Force -Filter '.codex-worker.*')
+  Assert-Contains $res.Combined 'codex-worker_audit' 'plugin update prints MCP refresh note'
+  Assert-PathExists (Join-Path $defaultTarget 'skills\codex-worker\VERSION.txt') 'updated file present'
+  $leftovers = @(Get-ChildItem -LiteralPath (Join-Path $FakeHome '.gemini\config\plugins') -Force -Filter '.codex-worker.*')
   Assert-Eq "$($leftovers.Count)" '0' 'no leftover staging or backup directories'
 
-  # 4. Uninstall managed directory preserves ~/.codex-worker/config.toml
+  # 4. Uninstall managed plugin preserves ~/.codex-worker/config.toml
   $res = Invoke-Installer @('--uninstall')
   Assert-Eq "$($res.ExitCode)" '0' 'uninstall exits 0'
-  Assert-Contains $res.Combined "Uninstalled: $defaultTarget" 'uninstall removes managed dir'
+  Assert-Contains $res.Combined "Uninstalled: $defaultTarget" 'uninstall removes managed plugin dir'
   Assert-PathMissing $defaultTarget 'target directory removed'
   Assert-PathExists (Join-Path $FakeConfigDir 'config.toml') 'user config.toml preserved on uninstall'
   Assert-PathExists (Join-Path $FakeConfigDir 'audit.jsonl') 'user audit.jsonl preserved on uninstall'
@@ -171,6 +192,25 @@ try {
   $res = Invoke-Installer @('--uninstall')
   Assert-Eq "$($res.ExitCode)" '0' 'idempotent uninstall exits 0'
   Assert-Contains $res.Combined 'Nothing to uninstall' 'idempotent uninstall message'
+
+  # 5b. --skill-only installs standalone skill into ~/.gemini/config/skills/codex-worker
+  $skillDefaultTarget = Join-Path $FakeHome '.gemini\config\skills\codex-worker'
+  $res = Invoke-Installer @('--skill-only', '--archive', $archiveV1, '--skip-tests')
+  Assert-Eq "$($res.ExitCode)" '0' '--skill-only exits 0'
+  Assert-Contains $res.Combined "Installed: $skillDefaultTarget" '--skill-only targets ~/.gemini/config/skills/codex-worker'
+  Assert-PathExists (Join-Path $skillDefaultTarget 'SKILL.md') 'standalone SKILL.md installed'
+  Assert-PathMissing (Join-Path $skillDefaultTarget 'mcp_config.json') 'standalone skill excludes mcp_config.json'
+  Assert-Contains ([System.IO.File]::ReadAllText((Join-Path $skillDefaultTarget '.codex-worker-install.json'), $utf8NoBom)) '"mode": "skill"' 'skill marker records skill mode'
+  $res = Invoke-Installer @('--skill-only', '--uninstall')
+  Assert-Eq "$($res.ExitCode)" '0' '--skill-only --uninstall exits 0'
+  Assert-PathMissing $skillDefaultTarget 'standalone skill dir removed'
+
+  # 5c. --plugin with custom --target installs plugin layout there
+  $customPluginTarget = Join-Path $TmpRoot 'custom-plugin\codex-worker'
+  $res = Invoke-Installer @('--plugin', '--target', $customPluginTarget, '--archive', $archiveV1, '--skip-tests')
+  Assert-Eq "$($res.ExitCode)" '0' '--plugin --target exits 0'
+  Assert-PathExists (Join-Path $customPluginTarget '.antigravity-plugin\plugin.json') 'custom plugin target has plugin.json'
+  Assert-PathExists (Join-Path $customPluginTarget 'skills\codex-worker\SKILL.md') 'custom plugin target has SKILL.md'
 
   # 6. Refuses to overwrite or uninstall an unmanaged directory without --force
   $unmanagedTarget = Join-Path $TmpRoot 'custom-target\codex-worker'
@@ -200,9 +240,15 @@ try {
   Assert-Contains $res.Combined 'offline self-test failed' 'prints self-test failure message'
   Assert-PathMissing $failTarget 'target untouched when self-test fails'
 
-  # 8. --link mode creates a Junction without dirtying source repo; uninstall removes Junction only
+  # 8. --link mode creates a Junction in skill mode; rejected in plugin mode on Windows
   $localSrc = Join-Path $TmpRoot 'local-repo'
+  [void](New-Item -ItemType Directory -Path (Join-Path $localSrc '.antigravity-plugin') -Force)
+  [void](New-Item -ItemType Directory -Path (Join-Path $localSrc 'scripts') -Force)
   [void](New-Item -ItemType Directory -Path (Join-Path $localSrc 'skills') -Force)
+  Copy-Item -LiteralPath (Join-Path $RootDir '.antigravity-plugin\plugin.json') -Destination (Join-Path $localSrc '.antigravity-plugin\plugin.json') -Force
+  Copy-Item -LiteralPath (Join-Path $RootDir 'mcp_config.json') -Destination (Join-Path $localSrc 'mcp_config.json') -Force
+  Copy-Item -LiteralPath (Join-Path $RootDir 'scripts\mcp-server.mjs') -Destination (Join-Path $localSrc 'scripts\mcp-server.mjs') -Force
+  Copy-Item -LiteralPath (Join-Path $RootDir 'scripts\audit-app.html') -Destination (Join-Path $localSrc 'scripts\audit-app.html') -Force
   Copy-Item -LiteralPath (Join-Path $RootDir 'skills\codex-worker') -Destination (Join-Path $localSrc 'skills\codex-worker') -Recurse -Force
   $linkTarget = Join-Path $TmpRoot 'link-target\codex-worker'
 
@@ -221,6 +267,10 @@ try {
   Assert-PathMissing $linkTarget 'junction removed'
   Assert-PathExists (Join-Path $localSrc 'skills\codex-worker\SKILL.md') 'uninstalling junction preserves source repo files'
 
+  $res = Invoke-Installer @('--plugin', '--source', $localSrc, '--link', '--skip-tests')
+  Assert-Eq "$($res.ExitCode)" '2' 'plugin --link rejected on Windows'
+  Assert-Contains $res.Combined 'ignores Windows junctions' 'explains Windows plugin junction limitation'
+
   # 9. Scriptblock / iex execution mode does not terminate the host shell
   $sbTarget = Join-Path $TmpRoot 'scriptblock-target\codex-worker'
   $sbCmd = "& ([scriptblock]::Create((Get-Content -LiteralPath '$Installer' -Raw))) --archive '$archiveV1' --target '$sbTarget' --skip-tests; Write-Output 'HOST_SURVIVED'"
@@ -235,6 +285,8 @@ try {
   $psi.StandardErrorEncoding = $utf8NoBom
   $psi.EnvironmentVariables['USERPROFILE'] = $FakeHome
   $psi.EnvironmentVariables['HOME'] = $FakeHome
+  $psi.EnvironmentVariables['ANTIGRAVITY_CSRF_TOKEN'] = ''
+  $psi.EnvironmentVariables['ANTIGRAVITY_LS_ADDRESS'] = ''
   $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -Command `"$sbCmd`""
   $proc = [System.Diagnostics.Process]::Start($psi)
   $sbOut = $proc.StandardOutput.ReadToEnd() + $proc.StandardError.ReadToEnd()
@@ -244,11 +296,17 @@ try {
   Assert-PathExists (Join-Path $sbTarget 'SKILL.md') 'scriptblock execution installed SKILL.md'
 
   # 10. Invalid flags and unsafe targets rejected with exit code 2
-  $res = Invoke-Installer @('--archive', $archiveV1, '--link', '--skip-tests')
+  $res = Invoke-Installer @('--plugin', '--skill-only', '--archive', $archiveV1, '--skip-tests')
+  Assert-Eq "$($res.ExitCode)" '2' '--plugin and --skill-only rejected'
+
+  $res = Invoke-Installer @('--archive', $archiveV1, '--skill-only', '--link', '--skip-tests')
   Assert-Eq "$($res.ExitCode)" '2' '--link with --archive rejected'
 
   $res = Invoke-Installer @('--target', $FakeHome, '--archive', $archiveV1, '--skip-tests')
   Assert-Eq "$($res.ExitCode)" '2' 'unsafe target HOME rejected'
+
+  $res = Invoke-Installer @('--target', (Join-Path $FakeHome '.gemini\config\plugins'), '--archive', $archiveV1, '--skip-tests')
+  Assert-Eq "$($res.ExitCode)" '2' 'unsafe target plugins root rejected'
 
   $res = Invoke-Installer @('--target', (Join-Path $FakeHome '.gemini\config\skills'), '--archive', $archiveV1, '--skip-tests')
   Assert-Eq "$($res.ExitCode)" '2' 'unsafe target skills root rejected'
@@ -258,6 +316,9 @@ try {
 
   $res = Invoke-Installer @('--target', (Join-Path $localSrc 'skills\codex-worker'), '--source', $localSrc, '--skip-tests')
   Assert-Eq "$($res.ExitCode)" '2' 'target equal to source skill dir rejected'
+
+  $res = Invoke-Installer @('--plugin', '--target', $localSrc, '--source', $localSrc, '--skip-tests')
+  Assert-Eq "$($res.ExitCode)" '2' 'target equal to source repo dir rejected'
 
   $res = Invoke-Installer @('--repo', 'bad repo!', '--ref', 'main', '--skip-tests')
   Assert-Eq "$($res.ExitCode)" '2' 'invalid --repo rejected'

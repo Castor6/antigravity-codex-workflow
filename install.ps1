@@ -2,8 +2,10 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# Installer and updater for the `codex-worker` skill on Windows (default target: Antigravity's skills dir;
-# Claude Code users can install the plugin instead or pass --target ~/.claude/skills/codex-worker).
+# Installer and updater for `codex-worker` on Windows:
+# - Default: Antigravity plugin (~/.gemini/config/plugins/codex-worker), bundling the skill and local MCP audit UI.
+# - Skill-only (--skill-only or custom --target): standalone Agent Skill for Claude Code, Cursor, OpenCode, or
+#   zero-Node setups without touching ~/.agents.
 # Supports remote one-liner install (`irm ... | iex`) as well as local repo install/junction.
 # Compatible with Windows PowerShell 5.1 and PowerShell 7+.
 
@@ -17,7 +19,8 @@ try {
 
 $DefaultRepo = 'Castor6/codex-worker'
 $DefaultRef = 'main'
-$DefaultTarget = Join-Path $HOME '.gemini\config\skills\codex-worker'
+$DefaultPluginTarget = Join-Path $HOME '.gemini\config\plugins\codex-worker'
+$DefaultSkillTarget = Join-Path $HOME '.gemini\config\skills\codex-worker'
 $MarkerFile = '.codex-worker-install.json'
 # Keep this value unchanged across the repo rename: existing installs are recognized by it.
 $MarkerManagedBy = 'antigravity-codex-workflow-installer'
@@ -27,9 +30,12 @@ $script:Repo = if ($env:ACW_REPO) { $env:ACW_REPO } else { $DefaultRepo }
 $script:RepoSet = $false
 $script:Ref = if ($env:ACW_REF) { $env:ACW_REF } else { $DefaultRef }
 $script:RefSet = $false
-$script:Target = if ($env:ACW_TARGET) { $env:ACW_TARGET } else { $DefaultTarget }
+$script:Target = if ($env:ACW_TARGET) { $env:ACW_TARGET } else { '' }
+$script:TargetSet = [bool]$script:Target
 $script:SourceDir = if ($env:ACW_SOURCE) { $env:ACW_SOURCE } else { '' }
 $script:ArchiveFile = if ($env:ACW_ARCHIVE) { $env:ACW_ARCHIVE } else { '' }
+$script:PluginMode = ($env:ACW_PLUGIN -eq '1')
+$script:SkillOnly = ($env:ACW_SKILL_ONLY -eq '1')
 $script:LinkMode = ($env:ACW_LINK -eq '1')
 $script:SkipTests = ($env:ACW_SKIP_TESTS -eq '1')
 $script:Force = ($env:ACW_FORCE -eq '1')
@@ -44,32 +50,40 @@ function Show-Usage {
   @'
 Usage: install.ps1 [OPTIONS]
 
-Install, update, or uninstall the `codex-worker` skill into
-~/.gemini/config/skills/codex-worker (Antigravity) without touching ~/.agents.
-Claude Code: install the plugin, or pass --target ~/.claude/skills/codex-worker.
+Install, update, or uninstall `codex-worker`.
+By default, installs the full Antigravity plugin (skill + local MCP audit UI) into
+~/.gemini/config/plugins/codex-worker without touching ~/.agents.
+Pass --skill-only (or a custom --target <dir>) to install only the standalone skill
+with zero Node.js dependency.
 
 Options:
-  --target <dir>      Install directory (default: ~/.gemini/config/skills/codex-worker)
+  --plugin            Install as an Antigravity plugin (default when --target is omitted)
+  --skill-only        Install only the standalone skill (default target: ~/.gemini/config/skills/codex-worker)
+  --target <dir>      Install directory (implies --skill-only unless --plugin is also passed)
   --ref <git-ref>     Git branch, tag, or commit SHA to download (default: main)
   --repo <owner/repo> GitHub repository (default: Castor6/codex-worker)
   --source <dir>      Install from an existing local repository checkout
   --archive <file>    Install from a local .zip archive instead of downloading
   --link              Create a Windows directory junction to local skills/codex-worker
-                      (local source only; no administrator privileges required)
+                      (skill mode + local source only; Antigravity ignores plugin junctions on Windows)
   --skip-tests        Skip running the offline self-test before installing
   --force             Overwrite or uninstall an existing non-managed target
-  --uninstall         Remove the installed skill (keeps ~/.codex-worker/config.toml)
+  --uninstall         Remove the installed plugin/skill (keeps ~/.codex-worker/config.toml)
   -h, --help          Show this help
 
 Examples:
-  # Install or update directly from GitHub (no git clone required)
+  # Install or update the Antigravity plugin directly from GitHub (no git clone required)
   irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1 | iex
+
+  # Install only the standalone skill (e.g. without Node.js, or into another client)
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --skill-only
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --target ~/.claude/skills/codex-worker
 
   # Pin a specific tag or branch
   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --ref v1.0.0
 
-  # Junction from a local clone for development
-  powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --link
+  # Junction from a local clone for skill development
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --skill-only --link
 
   # Uninstall
   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --uninstall
@@ -174,17 +188,22 @@ function Test-ManagedDir {
 function Test-CodexWorkerLink {
   param([string]$LinkPath)
   if (-not (Test-IsReparsePoint $LinkPath)) { return $false }
-  $skillMd = Join-Path $LinkPath 'SKILL.md'
-  if (-not (Test-Path -LiteralPath $skillMd -PathType Leaf)) { return $false }
-  try {
-    $lines = [System.IO.File]::ReadAllLines($skillMd, $utf8NoBom)
-    foreach ($line in $lines) {
-      if ($line -match '^\s*name:\s*codex-worker\s*$') {
-        return $true
+  $candidates = @(
+    (Join-Path $LinkPath 'SKILL.md'),
+    (Join-Path $LinkPath 'skills\codex-worker\SKILL.md')
+  )
+  foreach ($skillMd in $candidates) {
+    if (-not (Test-Path -LiteralPath $skillMd -PathType Leaf)) { continue }
+    try {
+      $lines = [System.IO.File]::ReadAllLines($skillMd, $utf8NoBom)
+      foreach ($line in $lines) {
+        if ($line -match '^\s*name:\s*codex-worker\s*$') {
+          return $true
+        }
       }
+    } catch {
+      continue
     }
-  } catch {
-    return $false
   }
   return $false
 }
@@ -202,6 +221,7 @@ function Validate-TargetPath {
     (Join-Path $homeNorm '.gemini'),
     (Join-Path $homeNorm '.gemini\config'),
     (Join-Path $homeNorm '.gemini\config\skills'),
+    (Join-Path $homeNorm '.gemini\config\plugins'),
     (Join-Path $homeNorm '.claude'),
     (Join-Path $homeNorm '.claude\skills')
   )
@@ -262,9 +282,18 @@ function Invoke-InstallerMain {
   while ($i -lt $CliArgs.Count) {
     $arg = [string]$CliArgs[$i]
     switch -CaseSensitive ($arg) {
+      { $_ -eq '--plugin' -or $_ -eq '-Plugin' } {
+        $script:PluginMode = $true
+        $i += 1
+      }
+      { $_ -eq '--skill-only' -or $_ -eq '-SkillOnly' } {
+        $script:SkillOnly = $true
+        $i += 1
+      }
       { $_ -eq '--target' -or $_ -eq '-Target' } {
         if ($i + 1 -ge $CliArgs.Count) { Fail-Install "missing value for $arg" 2 }
         $script:Target = [string]$CliArgs[$i + 1]
+        $script:TargetSet = $true
         $i += 2
       }
       { $_ -eq '--ref' -or $_ -eq '-Ref' } {
@@ -315,8 +344,22 @@ function Invoke-InstallerMain {
     }
   }
 
+  if ($script:PluginMode -and $script:SkillOnly) {
+    Fail-Install '--plugin and --skill-only are mutually exclusive' 2
+  }
+
+  $installMode = 'plugin'
+  if ($script:SkillOnly) {
+    $installMode = 'skill'
+  } elseif ($script:TargetSet -and (-not $script:PluginMode)) {
+    $installMode = 'skill'
+  }
+
   if (-not $script:Target) {
-    Fail-Install '--target must not be empty' 2
+    if ($script:TargetSet) {
+      Fail-Install '--target must not be empty' 2
+    }
+    $script:Target = if ($installMode -eq 'plugin') { $DefaultPluginTarget } else { $DefaultSkillTarget }
   }
   $targetPath = Normalize-PathString $script:Target
   Validate-TargetPath $targetPath
@@ -386,8 +429,12 @@ function Invoke-InstallerMain {
     }
   }
 
+  if ($script:LinkMode -and $installMode -eq 'plugin') {
+    Fail-Install '--link is not supported for Antigravity plugins on Windows (Antigravity ignores Windows junctions under plugins/); omit --link to install a copy, or run "npm run sync:local -- --dev-html" inside audit-app/ for development' 2
+  }
+
   if ($script:LinkMode -and $installSourceKind -ne 'local') {
-    Fail-Install '--link requires a local repository checkout (run .\install.ps1 --link from a clone or pass --source <dir>)' 2
+    Fail-Install '--link requires a local repository checkout (run .\install.ps1 --skill-only --link from a clone or pass --source <dir>)' 2
   }
 
   if ($installSourceKind -eq 'remote') {
@@ -440,14 +487,24 @@ function Invoke-InstallerMain {
     }
   }
 
+  $srcRepoReal = (Resolve-Path -LiteralPath $repoRoot).ProviderPath
   $srcSkillDir = (Resolve-Path -LiteralPath (Join-Path $repoRoot 'skills\codex-worker')).ProviderPath
 
-  # Prevent installing directly over the source skill directory itself.
+  if ($installMode -eq 'plugin') {
+    foreach ($reqRel in @('.antigravity-plugin\plugin.json', 'mcp_config.json', 'scripts\mcp-server.mjs', 'scripts\audit-app.html')) {
+      if (-not (Test-Path -LiteralPath (Join-Path $repoRoot $reqRel) -PathType Leaf)) {
+        Fail-Install "source is missing required Antigravity plugin file: $reqRel" 1
+      }
+    }
+  }
+
+  # Prevent installing directly over the source directory itself.
   $existingItem = Get-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue
   if ($null -ne $existingItem -and $existingItem.PSIsContainer -and (-not (Test-IsReparsePoint $targetPath))) {
     $targetReal = (Resolve-Path -LiteralPath $targetPath).ProviderPath
-    if ($targetReal.Equals($srcSkillDir, [System.StringComparison]::OrdinalIgnoreCase)) {
-      Fail-Install "--target resolves to the source skill directory itself: $targetReal" 2
+    if ($targetReal.Equals($srcSkillDir, [System.StringComparison]::OrdinalIgnoreCase) -or
+        $targetReal.Equals($srcRepoReal, [System.StringComparison]::OrdinalIgnoreCase)) {
+      Fail-Install "--target resolves to the source directory itself: $targetReal" 2
     }
   }
 
@@ -525,13 +582,32 @@ function Invoke-InstallerMain {
     Write-Output "${action} (junction): $targetPath -> $srcSkillDir"
   } else {
     $script:StagingDir = New-TempDirPath $targetParent '.codex-worker.staging.'
-    Copy-Item -LiteralPath $srcSkillDir -Destination $script:StagingDir -Recurse -Force
+    if ($installMode -eq 'plugin') {
+      [void](New-Item -ItemType Directory -Path (Join-Path $script:StagingDir '.antigravity-plugin') -Force)
+      [void](New-Item -ItemType Directory -Path (Join-Path $script:StagingDir 'scripts') -Force)
+      [void](New-Item -ItemType Directory -Path (Join-Path $script:StagingDir 'skills') -Force)
+      Copy-Item -LiteralPath (Join-Path $repoRoot '.antigravity-plugin\plugin.json') -Destination (Join-Path $script:StagingDir '.antigravity-plugin\plugin.json') -Force
+      Copy-Item -LiteralPath (Join-Path $repoRoot 'mcp_config.json') -Destination (Join-Path $script:StagingDir 'mcp_config.json') -Force
+      Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts\mcp-server.mjs') -Destination (Join-Path $script:StagingDir 'scripts\mcp-server.mjs') -Force
+      Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts\audit-app.html') -Destination (Join-Path $script:StagingDir 'scripts\audit-app.html') -Force
+      if (Test-Path -LiteralPath (Join-Path $repoRoot 'README.md') -PathType Leaf) {
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination (Join-Path $script:StagingDir 'README.md') -Force
+      }
+      if (Test-Path -LiteralPath (Join-Path $repoRoot 'assets\logo.svg') -PathType Leaf) {
+        [void](New-Item -ItemType Directory -Path (Join-Path $script:StagingDir 'assets') -Force)
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'assets\logo.svg') -Destination (Join-Path $script:StagingDir 'assets\logo.svg') -Force
+      }
+      Copy-Item -LiteralPath $srcSkillDir -Destination (Join-Path $script:StagingDir 'skills\codex-worker') -Recurse -Force
+    } else {
+      Copy-Item -LiteralPath $srcSkillDir -Destination $script:StagingDir -Recurse -Force
+    }
 
     $installedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $metaRef = if ($installSourceKind -eq 'remote') { $script:Ref } else { $installSourceKind }
     $metaJson = @"
 {
   "managed_by": "$(Escape-JsonString $MarkerManagedBy)",
+  "mode": "$(Escape-JsonString $installMode)",
   "skill": "codex-worker",
   "repo": "$(Escape-JsonString $script:Repo)",
   "ref": "$(Escape-JsonString $metaRef)",
@@ -559,7 +635,7 @@ function Invoke-InstallerMain {
         # Roll back previous installation if swap fails.
         try { Move-Item -LiteralPath $script:BackupDir -Destination $targetPath } catch {}
         $script:BackupDir = ''
-        Fail-Install "failed to move staged skill into ${targetPath}: $($_.Exception.Message)" 1
+        Fail-Install "failed to move staged install into ${targetPath}: $($_.Exception.Message)" 1
       }
       Remove-Item -LiteralPath $script:BackupDir -Recurse -Force
       $script:BackupDir = ''
@@ -576,7 +652,53 @@ function Invoke-InstallerMain {
   } elseif ($installSourceKind -eq 'archive') {
     Write-Output "Source: $($script:ArchiveFile)"
   } else {
-    Write-Output "Source: $srcSkillDir"
+    $srcDisplay = if ($installMode -eq 'plugin') { $srcRepoReal } else { $srcSkillDir }
+    Write-Output "Source: $srcDisplay"
+  }
+
+  if ($installMode -eq 'plugin') {
+    if ($null -eq (Get-Command 'node' -ErrorAction SilentlyContinue)) {
+      Write-Output "Note: 'node' was not found on PATH. Install Node.js for the Antigravity MCP audit viewer, or re-run with --skill-only."
+    }
+    if ($action -ne 'Installed') {
+      $refreshedMcp = $false
+      if ($env:ANTIGRAVITY_CSRF_TOKEN) {
+        $lsAddr = if ($env:ANTIGRAVITY_LS_ADDRESS) { $env:ANTIGRAVITY_LS_ADDRESS } else { 'localhost:5387' }
+        if ($lsAddr -match '^(localhost|127\.0\.0\.1):[0-9]{1,5}$') {
+          try {
+            $req = [System.Net.HttpWebRequest]::Create("http://$lsAddr/exa.language_server_pb.LanguageServerService/RefreshMcpServers")
+            $req.Method = 'POST'
+            $req.Proxy = $null
+            $req.Timeout = 2000
+            $req.ReadWriteTimeout = 2000
+            $req.ContentType = 'application/json'
+            $req.Headers.Add('x-codeium-csrf-token', $env:ANTIGRAVITY_CSRF_TOKEN)
+            $bodyBytes = $utf8NoBom.GetBytes('{"serverName":"codex-worker_audit"}')
+            $req.ContentLength = $bodyBytes.Length
+            $reqStream = $req.GetRequestStream()
+            try {
+              $reqStream.Write($bodyBytes, 0, $bodyBytes.Length)
+            } finally {
+              $reqStream.Dispose()
+            }
+            $resp = $req.GetResponse()
+            try {
+              if ([int]$resp.StatusCode -ge 200 -and [int]$resp.StatusCode -lt 300) {
+                $refreshedMcp = $true
+                Write-Output 'Refreshed running Antigravity MCP server: codex-worker_audit'
+              }
+            } finally {
+              $resp.Dispose()
+            }
+          } catch {
+            # Best-effort only; fall through to manual refresh note.
+          }
+        }
+      }
+      if (-not $refreshedMcp) {
+        Write-Output "Note: if Antigravity is already running, refresh 'codex-worker_audit' in MCP Servers settings to pick up server updates."
+      }
+    }
   }
 
   if ($null -eq (Get-Command 'codex' -ErrorAction SilentlyContinue)) {
@@ -584,7 +706,12 @@ function Invoke-InstallerMain {
   }
   $userConfigPath = Join-Path $HOME '.codex-worker\config.toml'
   if (-not (Test-Path -LiteralPath $userConfigPath -PathType Leaf)) {
-    Write-Output "Optional config: copy $targetPath\config.example.toml to $userConfigPath to customize per-scene models/effort."
+    $exampleCfg = if ($installMode -eq 'plugin') {
+      Join-Path $targetPath 'skills\codex-worker\config.example.toml'
+    } else {
+      Join-Path $targetPath 'config.example.toml'
+    }
+    Write-Output "Optional config: copy $exampleCfg to $userConfigPath to customize per-scene models/effort."
   }
 }
 

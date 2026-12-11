@@ -94,6 +94,16 @@ jobs:
                   f"({base_plugin.get('version')} -> {head_plugin.get('version')})"
               )
 
+          base_ag_raw = git_show(base, ".antigravity-plugin/plugin.json")
+          if base_ag_raw is not None:
+              base_ag_plugin = json.loads(base_ag_raw)
+              head_ag_plugin = json.loads(open(".antigravity-plugin/plugin.json", encoding="utf-8").read())
+              if base_ag_plugin.get("version") != head_ag_plugin.get("version"):
+                  errors.append(
+                      f"Only release-please PRs may change .antigravity-plugin/plugin.json version "
+                      f"({base_ag_plugin.get('version')} -> {head_ag_plugin.get('version')})"
+                  )
+
           base_skill_ver = skill_version(git_show(base, "skills/codex-worker/SKILL.md"))
           head_skill_ver = skill_version(open("skills/codex-worker/SKILL.md", encoding="utf-8").read())
           if base_skill_ver != head_skill_ver:
@@ -191,13 +201,11 @@ jobs:
           )
 
           AUDIT_APP_ONLY_EXACT = {
-              "mcp_config.json",
               "scripts/audit-app.html",
               "scripts/mcp-server.mjs",
           }
           AUDIT_APP_ONLY_PATTERNS = (
               re.compile(r"\Aaudit-app/.+\Z"),
-              re.compile(r"\A\.antigravity-plugin/.+\Z"),
           )
 
           def matches(path: str, exact: set, patterns: tuple) -> bool:

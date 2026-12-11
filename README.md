@@ -10,12 +10,12 @@ English | [简体中文](./README.zh-CN.md)
 
 ### Highlights
 
-- **Multi-host**: Ships as a one-command Antigravity installer, a skills-only Claude Code plugin (`codex-worker@castor6`), or a standalone skill (`--target`) for any Agent Skills client.
+- **Multi-host**: Ships as an Antigravity plugin (`agy plugin install` or one-command installer with a built-in MCP audit viewer), a skills-only Claude Code plugin (`codex-worker@castor6`), or a standalone Agent Skill (`npx skills add` / `--target`) for Cursor, Windsurf, OpenCode, Gemini CLI, and other clients.
 - **Cross-platform native wrappers**: Feature-identical `run_codex.sh` (macOS/Linux Bash 3.2+) and `run_codex.ps1` (Windows PowerShell 5.1 / 7+) with zero runtime dependencies.
 - **6 disciplined guardrails**: Clean-output log isolation (protects your agent's context), blind co-planning, FE/BE split + small-task threshold, anti-over-defense + test budget, L0–L3 read-only review with a 2-round breaker, and batched `imagegen`.
 - **Per-scene quota config**: Optional `~/.codex-worker/config.toml` sets model and reasoning effort per scene (`plan`, `backend`, `review.l1`–`l3`, `imagegen`).
 - **Local audit ledger & visual dashboard**: Fail-open `~/.codex-worker/audit.jsonl` plus a unified local browser UI (`audit_codex --serve`) and Antigravity MCP App with live session trace replay and visual `config.toml` model editing.
-- **Zero injection**: No hooks, no MCP servers, no always-on global rules, and no background daemons.
+- **Minimal footprint**: No hooks, no always-on global rules, and no background daemons. Claude Code and standalone skill installs ship zero MCP servers; the Antigravity plugin adds only a single local stdio MCP App (`codex-worker_audit`) for the on-demand audit & config viewer.
 
 ### Why Not Raw `codex exec`?
 
@@ -34,9 +34,19 @@ If you use both a coordinator agent (Gemini in Antigravity, Claude in Claude Cod
 
 **Prerequisites**: [Google Antigravity](https://antigravity.google/) or [Claude Code](https://claude.com/claude-code) (or another Agent Skills–compatible client), plus a locally installed and signed-in [OpenAI Codex CLI](https://github.com/openai/codex) (`codex --version`; wrappers tested on macOS system `/bin/bash 3.2`, Linux GNU Bash 5+, Windows PowerShell 5.1 / 7+, and Codex CLI `0.172.x` `exec`/`resume`/`review` flag contracts).
 
-### Antigravity & Other Clients (Installer)
+### Antigravity (Plugin — Skill + Built-in Audit Viewer)
 
-No `git clone` or Node.js required — run the OS-matching command below. It downloads the skill archive, runs the zero-token offline self-test first, and installs into `~/.gemini/config/skills/codex-worker` (never touching `~/.agents`). Pass `--target <dir>` to install into another Agent Skills client. **Re-run the exact same command anytime to update in place** — existing installs from before the rename upgrade seamlessly, unmanaged directories are never overwritten without `--force`, and `~/.codex-worker/config.toml` is always preserved:
+Requires Node.js for the built-in Antigravity MCP audit viewer (or pass `--skill-only` below for a zero-Node standalone skill install).
+
+**Option A — With Antigravity CLI (`agy`):**
+
+```bash
+agy plugin install https://github.com/Castor6/codex-worker
+```
+
+**Option B — Without `agy` CLI (Antigravity Desktop App / IDE, no `git clone` required):**
+
+Run the OS-matching command below. It downloads the release archive, runs the zero-token offline self-test first, and installs the plugin into `~/.gemini/config/plugins/codex-worker` (never touching `~/.agents`). **Re-run the exact same command anytime to update in place** — unmanaged directories are never overwritten without `--force`, and `~/.codex-worker/config.toml` plus your audit ledger are always preserved:
 
 **macOS / Linux:**
 
@@ -51,51 +61,56 @@ irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1 | ie
 ```
 
 <details>
-<summary>More installer options (pin version, uninstall, local clone / --link, or ask your agent)</summary>
+<summary>More Antigravity installer options (skill-only without Node.js, pin version, uninstall, local clone, or ask Antigravity)</summary>
 
-**Pin a tag/branch or uninstall:**
+**Install standalone skill only (no Node.js / no MCP server), pin a ref, or uninstall:**
 
 ```bash
-# macOS / Linux: pin a ref or uninstall
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --skill-only
 curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --ref v1.0.0
 curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --uninstall
 ```
 
 ```powershell
-# Windows (PowerShell): pin a ref or uninstall
+# Windows (PowerShell)
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --skill-only
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --ref v1.0.0
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --uninstall
 ```
 
-**Install or link from a local clone (recommended for development):**
+**Install from a local clone (or sync for plugin development):**
 
 ```bash
 git clone https://github.com/Castor6/codex-worker.git && cd codex-worker
 
-# Copy install (or pass --link to symlink ~/.gemini/config/skills/codex-worker to this clone)
-./install.sh --link
+# Install plugin copy (or pass --link on macOS/Linux to symlink the plugin dir)
+./install.sh
 
-# Project-local install (only inside one repository)
-./install.sh --target /path/to/your-repo/.agents/skills/codex-worker
+# Project-local plugin install (only inside one repository)
+./install.sh --plugin --target /path/to/your-repo/.agents/plugins/codex-worker
 ```
 
 ```powershell
 git clone https://github.com/Castor6/codex-worker.git
 Set-Location codex-worker
 
-# Copy install (or pass --link to create a Windows directory junction without admin rights)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --link
+# Install plugin copy (Antigravity ignores Windows junctions under plugins/)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+
+# Or for live UI iteration against this clone:
+cd audit-app; npm run sync:local -- --dev-html
 ```
 
 **Or let Antigravity inspect and run the installer for you:**
 
 ```text
-Please install the codex-worker skill from https://github.com/Castor6/codex-worker using its install script (install.sh on macOS/Linux, install.ps1 on Windows) into ~/.gemini/config/skills/codex-worker without touching ~/.agents, and confirm the offline self-test passes.
+Please install the codex-worker Antigravity plugin from https://github.com/Castor6/codex-worker using its install script (install.sh on macOS/Linux, install.ps1 on Windows) into ~/.gemini/config/plugins/codex-worker without touching ~/.agents, and confirm the offline self-test passes.
 ```
 
 </details>
 
-### Claude Code (Plugin)
+### Claude Code (Skills-Only Plugin)
 
 Inside Claude Code, add this repository as a plugin marketplace and install the plugin (skills only: no hooks, MCP servers, or always-on rules):
 
@@ -106,7 +121,28 @@ Inside Claude Code, add this repository as a plugin marketplace and install the 
 
 Recent Claude Code versions also support one-step install: `/plugin install codex-worker --marketplace Castor6/codex-worker`. From a terminal, run `claude plugin marketplace add Castor6/codex-worker && claude plugin install codex-worker@castor6`. Update later with `claude plugin update codex-worker@castor6` (or the `/plugin` menu), and remove with `claude plugin uninstall codex-worker@castor6`; `~/.codex-worker/config.toml` and your audit ledger are always preserved.
 
-Prefer a plain skill without the plugin system? Use the installer above with `--target ~/.claude/skills/codex-worker`.
+Prefer a plain skill without the plugin system? Use the standalone skill options below with `--target ~/.claude/skills/codex-worker`.
+
+### Other Agents (Cursor, Windsurf, OpenCode, Gemini CLI, etc. — Standalone Skill)
+
+Any Agent Skills–compatible client can install `skills/codex-worker` directly (zero MCP servers, zero runtime dependencies for the wrapper scripts):
+
+```bash
+# Standard Agent Skills CLI (auto-detects supported clients)
+npx skills add Castor6/codex-worker
+```
+
+Or use the zero-Node installer with `--target <dir>`:
+
+```bash
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --target /path/to/skills/codex-worker
+```
+
+```powershell
+# Windows (PowerShell)
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --target C:\path\to\skills\codex-worker
+```
 
 ### How to Use It (You Don't Even Need to Mention "Codex")
 
@@ -288,18 +324,20 @@ skills/codex-worker/scripts/audit_codex.sh --show 20261202T143245Z
 skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 ```
 
-### Visual Dashboard (`--serve`)
+### Visual Dashboard (Antigravity Plugin & `--serve`)
 
-Prefer browsing visually? Launch the local Codex-style dashboard (paths below are for the Antigravity installer; with the Claude Code plugin, ask Claude Code to launch the dashboard or show the `codex-worker` skill path; from a local clone, use `skills/codex-worker/scripts/`):
+In **Antigravity with the plugin installed**, open the exact same viewer directly inside the app — from the left sidebar (**Plugins > Codex Worker**), the side panel **`+`** menu, or by asking Antigravity to open the Codex Worker audit viewer (`open_audit_viewer`).
+
+Prefer browsing in a standalone browser (or using Claude Code / another Agent Skills client)? Launch the local Codex-style dashboard (paths below are for the Antigravity plugin install; with `--skill-only` use `~/.gemini/config/skills/codex-worker/scripts/`, with Claude Code ask it for the `codex-worker` skill path, or from a local clone use `skills/codex-worker/scripts/`):
 
 ```bash
 # macOS / Linux (uses python3, or falls back automatically to node)
-~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh --serve
+~/.gemini/config/plugins/codex-worker/skills/codex-worker/scripts/audit_codex.sh --serve
 ```
 
 ```powershell
 # Windows (zero external dependencies)
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\skills\codex-worker\scripts\audit_codex.ps1" --serve
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\codex-worker\skills\codex-worker\scripts\audit_codex.ps1" --serve
 ```
 
 It opens `http://127.0.0.1:47815/` with four main views:
@@ -325,6 +363,8 @@ It opens `http://127.0.0.1:47815/` with four main views:
 
 ```text
 codex-worker/
+├── .antigravity-plugin/
+│   └── plugin.json
 ├── .claude-plugin/
 │   ├── plugin.json
 │   └── marketplace.json
@@ -332,6 +372,10 @@ codex-worker/
 │   ├── hero.png
 │   ├── logo.svg
 │   └── social-preview.png
+├── audit-app/                # React + MCP App source (pre-built into scripts/)
+├── scripts/
+│   ├── mcp-server.mjs        # Bundled Antigravity stdio MCP server
+│   └── audit-app.html        # Bundled single-file Audit UI
 ├── skills/
 │   └── codex-worker/
 │       ├── SKILL.md
@@ -355,6 +399,7 @@ codex-worker/
 │   ├── audit_codex.test.sh
 │   ├── audit_codex.test.ps1
 │   └── plugin.test.sh
+├── mcp_config.json
 ├── install.sh
 ├── install.ps1
 ├── README.md
