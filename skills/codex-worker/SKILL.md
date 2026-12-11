@@ -13,7 +13,7 @@ description: >-
   (4) raster page artwork ("首页缺配图", "need hero illustrations") -> batched `imagegen`;
   (5) auditing past Codex runs ("审计回顾 Codex 记录", "audit Codex runs") -> local `audit_codex`.
 metadata:
-  version: "1.1.0" # x-release-please-version
+  version: "1.1.1" # x-release-please-version
 ---
 
 # Codex Worker (Coding Agent × Codex CLI)

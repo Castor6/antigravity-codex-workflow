@@ -1,6 +1,6 @@
 {
   "name": "codex-worker",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Pair your coding agent with local OpenAI Codex CLI: blind co-planning, contract-locked backend dispatch with anti-bloat guardrails, L0-L3 read-only review, batched imagegen, and a local audit ledger with a read-only dashboard. On-demand skill only: no hooks, no MCP, no always-on rules.",
   "author": {
     "name": "Castor6",
