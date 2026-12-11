@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/Castor6/codex-worker/compare/v1.1.0...v1.1.1) (2026-12-11)
+
+
+### Documentation
+
+* refresh hero banner and social preview ([#10](https://github.com/Castor6/codex-worker/issues/10)) ([c5f3d66](https://github.com/Castor6/codex-worker/commit/c5f3d66cb3b183c033dd92fe35e51dd9182c7fe5))
+
 ## [1.1.0](https://github.com/Castor6/codex-worker/compare/v1.0.0...v1.1.0) (2026-12-11)
 
 
