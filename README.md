@@ -66,7 +66,7 @@ npx skills add Castor6/codex-worker
 - **Uninstall Antigravity plugin** (keeps `~/.codex-worker/config.toml` and audit history):
   - macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --uninstall`
   - Windows: `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --uninstall`
-- **Custom skill directory** (e.g. project-local or non-default client): append `--target <dir>` to `install.sh` / `install.ps1` (add `--plugin` for a project-local Antigravity plugin such as `.agents/plugins/codex-worker`).
+- **Skill-only or custom directory** (zero Node.js, project-local, or another client): append `--skill-only` or `--target <dir>` to `install.sh` / `install.ps1` (add `--plugin` for a project-local Antigravity plugin such as `.agents/plugins/codex-worker`).
 - **Claude Code CLI**: `claude plugin update codex-worker@castor6` / `claude plugin uninstall codex-worker@castor6`.
 - **Local clone / development**: run `./install.sh` (or `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`), or `cd audit-app && npm run sync:local -- --dev-html` for live UI iteration.
 - **Ask Antigravity to install it for you**:
@@ -168,10 +168,12 @@ Resolution priority:
 `run_codex.sh` (macOS/Linux) and `run_codex.ps1` (Windows PowerShell) expose identical flags and can also be invoked directly from your terminal or scripts:
 
 ```bash
-# Blind read-only architectural pass (reads [plan], built-in xhigh; add --effort max for high-risk designs)
+# Blind read-only architectural pass (reads [plan], built-in xhigh; add --effort max for high-risk designs;
+# optional --label sets a concise task title in the audit ledger & UI)
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
   --scene plan \
+  --label "Offline sync architecture" \
   --sandbox read-only \
   --cwd /path/to/repo \
   --prompt "Perform a read-only architecture and failure-mode analysis..."
@@ -256,9 +258,9 @@ skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 
 ### Visual Dashboard (Antigravity Plugin & `--serve`)
 
-In **Antigravity**, open the built-in viewer from **Plugins > Codex Worker**, the side panel **`+`** menu, or by asking Antigravity to open it (`open_audit_viewer`).
+In **Antigravity**, open the built-in viewer from the left sidebar **Plugins > Codex Worker**, the conversation top-right **`⋮` > Plugins > Codex Worker** menu, or by asking Antigravity to open it (`open_audit_viewer`).
 
-In **Claude Code / other clients** (or to view in a browser), launch the local dashboard from your terminal:
+In **Claude Code / other clients** (or to view in a browser), launch the local dashboard from your terminal (examples below use the default Antigravity plugin path; for Claude Code or standalone skill installs, substitute that skill directory's `audit_codex.sh` / `audit_codex.ps1`):
 
 ```bash
 # macOS / Linux (uses python3, or falls back automatically to node)
@@ -270,20 +272,21 @@ In **Claude Code / other clients** (or to view in a browser), launch the local d
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\codex-worker\skills\codex-worker\scripts\audit_codex.ps1" --serve
 ```
 
-It opens `http://127.0.0.1:47815/` with four main views:
+It opens `http://127.0.0.1:47815/` (sharing the exact same single-file UI as the Antigravity MCP App) with three primary views plus a split/maximizable run inspector:
 
-- **Codex-style session sidebar**: Groups initial runs and `resume` follow-ups by Codex `session_id` under **Recent** and collapsible per-repo **Projects**. Active calls from `~/.codex-worker/active/` (verified against live PIDs) display a spinning status icon, with multi-term search (`/` or `Ctrl/⌘+K`) and persistent filters (status, caller, recency, scene, model).
-- **Live rollout chat view**: Incrementally replays turns from `$CODEX_HOME/sessions`, rendering prompts as bubbles, folding reasoning & tool calls into compact summaries (`Worked for 3m12s · 8 tool calls`), and live-following an open active turn every 2.5s while **Auto refresh** is enabled (falling back cleanly to saved `prompt.txt` / `output.md` or live `raw.log`).
-- **Details panel (`ⓘ`)**: Inspects per-run metadata, copyable host links (`conversation://` for Antigravity, `claude --resume` for Claude Code), ready-to-run `--show` / `--session` commands, and raw `output.md` / `prompt.txt` / `raw.log` snapshots.
-- **Overview analytics**: KPI cards (runs, success rate, session-deduplicated tokens, duration, L3 count, caller breakdown), stacked daily runs/tokens chart, clickable scene/model/repo bars, and a filterable, sortable run table — with light/dark themes, English/Chinese UI, and a top-bar **Auto refresh** toggle.
+- **Sessions**: Switches cleanly between hosts (**Antigravity**, **Claude Code**, and **Other**, with a pulsing dot on any host that has an active run) and filters by project, time range, status, scene, model, or search (`/` / `Ctrl/⌘+K`). Runs group into collapsible **host conversation cards** (by Antigravity conversation or Claude Code session, chaining initial runs and `resume` follow-ups into Codex threads, tagging Claude Code runs launched inside Antigravity as `via Antigravity`, and surfacing icons/spinners only for running or attention-needed states).
+- **Run Inspector**: Opens beside the list (or maximized / full-screen on narrow panels) with five tabs — **Trace** (incremental rollout replay from `$CODEX_HOME/sessions`, toggleable between **This run** and **Whole thread**, folding reasoning and tool calls into compact step summaries), **Output** (rendered Markdown or raw), **Prompt**, **Log**, and **Details** (metadata, token breakdown, and one-click copy for `run_codex --mode resume`, `conversation://`, or `claude --resume`). Inside Antigravity's side panel, it also lets you **Attach to chat**, **Ask agent to follow up**, or **Open output in editor**.
+- **Overview**: Six KPI cards (runs, success rate, session-deduplicated tokens, total duration, Codex sessions & resumes, Frontier L3 count), a daily/weekly activity chart switchable between runs/tokens and chart/table views, and clickable scene, model, and project breakdown bars that filter in place.
+- **Models**: Visually edits `~/.codex-worker/config.toml` per scene using the Codex model catalog from `$CODEX_HOME/models_cache.json` and ledger history, constraining effort levels to what each model supports, showing effective value sources and 30-day usage, and managing `[audit]` settings (automatically read-only when `CODEX_WORKER_CONFIG` is empty).
 
 <details>
-<summary>Dashboard flags, keyboard shortcuts & security model</summary>
+<summary>Dashboard flags, adaptive refresh, layout, shortcuts & security model</summary>
 
+- **Adaptive auto-refresh**: No manual refresh button or toggle needed — polls overview every 2s (and active run details + incremental trace every 1.5s) while tasks are running, backs off to 5s → 15s when idle, pauses while hidden, and refreshes immediately on focus.
+- **Resizable, per-surface layout & themes**: Drag to resize the sidebar (or collapse it into an icon rail) and the inspector (or maximize/split alongside the list); narrow side panels switch automatically to a compact top bar. Layout preferences persist per surface (`aux_pane`, `global`, `standalone`) in `~/.codex-worker/ui-prefs.json` (Antigravity) or `localStorage` (`--serve`). Supports English/Chinese UI and syncs automatically with Antigravity's light/dark theme (with a manual toggle in `--serve`).
 - **Server options**: Reuses an existing dashboard instance on the default port range when the audit directory and `--no-sessions` setting match. Pass `--port <N>` to pin a port, `--no-open` to skip launching the browser, or `--no-sessions` to restrict reads strictly to the audit directory and disable rollout traces.
-- **Keyboard shortcuts & deep links**: `/` or `Ctrl/⌘+K` opens the search palette; `j`/`k` switches sessions; `Esc` closes the details panel (press again to return to Overview); legacy `#run=<id>` URLs jump straight to the matching session.
-- **Unified single-file bundle & model config**: The entire UI lives in one self-contained file ([`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html), shared with the Antigravity MCP App, no CDN) and supports editing `~/.codex-worker/config.toml` from the Models view (disabled automatically when `CODEX_WORKER_CONFIG` is empty).
-- **Loopback security boundary**: Binds strictly to `127.0.0.1`, rejects foreign `Host` headers (DNS-rebinding guard), sends no CORS headers, protects `POST /api/config` with same-origin `Origin`, per-process `X-CW-Write-Token`, `Content-Type`, 16 KiB body limit, and ETag conflict checks, serves snapshot files only inside the audit directory, and (unless `--no-sessions` is set) reads only `rollout-*-<session_id>.jsonl` files inside `$CODEX_HOME/sessions` matching recorded or active `run_codex` UUIDs — rejecting symlinks/path traversal and stripping bulky `encrypted_content`/`world_state` fields.
+- **Keyboard shortcuts & deep links**: `/` or `Ctrl/⌘+K` opens the command palette; `j`/`k` navigates between runs; `Esc` closes the inspector; `--serve` supports `#run=<id>` and `#thread=<session_id>` URL hashes.
+- **Unified single-file bundle & loopback security boundary**: The entire UI lives in one self-contained, zero-CDN file ([`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html) / [`audit-app.html`](./scripts/audit-app.html)). `--serve` binds strictly to `127.0.0.1`, rejects foreign `Host` headers (DNS-rebinding guard), sends no CORS headers, protects `POST /api/config` with same-origin `Origin`, per-process `X-CW-Write-Token`, `Content-Type`, 16 KiB body limit, and ETag conflict checks, serves snapshot files only inside the audit directory, and (unless `--no-sessions` is set) reads only `rollout-*-<session_id>.jsonl` files inside `$CODEX_HOME/sessions` matching recorded or active `run_codex` UUIDs — rejecting symlinks/path traversal and stripping bulky `encrypted_content`/`world_state` fields.
 
 </details>
 
@@ -303,6 +306,8 @@ codex-worker/
 │   ├── logo.svg
 │   └── social-preview.png
 ├── audit-app/                # React + MCP App source (pre-built into scripts/)
+├── docs/
+│   └── antigravity-ui-spec.md
 ├── scripts/
 │   ├── mcp-server.mjs        # Bundled Antigravity stdio MCP server
 │   └── audit-app.html        # Bundled single-file Audit UI

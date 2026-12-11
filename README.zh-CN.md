@@ -66,7 +66,7 @@ npx skills add Castor6/codex-worker
 - **卸载 Antigravity 插件**（保留 `~/.codex-worker/config.toml` 与审计记录）：
   - macOS / Linux：`curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --uninstall`
   - Windows：`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --uninstall`
-- **自定义目录**：在 `install.sh` / `install.ps1` 后追加 `--target <目录>`（如需项目级 Antigravity 插件，可加 `--plugin --target .agents/plugins/codex-worker`）。
+- **仅装纯 Skill 或自定义目录**（零 Node.js、项目级安装或其他客户端）：在 `install.sh` / `install.ps1` 后追加 `--skill-only` 或 `--target <目录>`（如需项目级 Antigravity 插件，可加 `--plugin --target .agents/plugins/codex-worker`）。
 - **Claude Code 终端管理**：`claude plugin update codex-worker@castor6` / `claude plugin uninstall codex-worker@castor6`。
 - **本地克隆与开发联调**：执行 `./install.sh`（Windows 执行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`），或运行 `cd audit-app && npm run sync:local -- --dev-html` 做 UI 实时联调。
 - **直接让 Antigravity 帮你安装**：
@@ -168,10 +168,12 @@ dir = ""                  # 留空默认 ~/.codex-worker
 `run_codex.sh`（macOS/Linux）和 `run_codex.ps1`（Windows PowerShell）参数完全一致，也可以直接在终端或自己的脚本里单跑：
 
 ```bash
-# 只读双盲架构规划（读取 [plan]，内置默认 xhigh；高危可加 --effort max）
+# 只读双盲架构规划（读取 [plan]，内置默认 xhigh；高危可加 --effort max；
+# 可选 --label 为审计账本与面板设置简短任务标题）
 skills/codex-worker/scripts/run_codex.sh \
   --mode exec \
   --scene plan \
+  --label "Offline sync architecture" \
   --sandbox read-only \
   --cwd /path/to/repo \
   --prompt "Perform a read-only architecture and failure-mode analysis..."
@@ -256,9 +258,9 @@ skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 
 ### 可视化面板（Antigravity 内置视图 & `--serve`）
 
-在 **Antigravity** 中，可直接从 **Plugins > Codex Worker**、对话侧边栏 **`+`** 菜单，或直接让 Antigravity 打开内置面板（`open_audit_viewer`）。
+在 **Antigravity** 中，可直接从左侧栏 **Plugins > Codex Worker**、对话右上角 **`⋮` > Plugins > Codex Worker**，或直接让 Antigravity 打开内置面板（`open_audit_viewer`）。
 
-在 **Claude Code / 其他客户端**（或想在浏览器中打开），可在终端运行：
+在 **Claude Code / 其他客户端**（或想在浏览器中打开），可在终端运行（下方示例使用 Antigravity 默认插件路径；Claude Code 或纯 Skill 安装请替换为对应 Skill 目录下的 `audit_codex.sh` / `audit_codex.ps1`）：
 
 ```bash
 # macOS / Linux（优先用 python3，未安装时自动回退到 node）
@@ -270,20 +272,21 @@ skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\codex-worker\skills\codex-worker\scripts\audit_codex.ps1" --serve
 ```
 
-启动后自动打开 `http://127.0.0.1:47815/`，提供 4 个核心视图：
+启动后自动打开 `http://127.0.0.1:47815/`（与 Antigravity 内置插件共用同一套单文件 UI），提供 3 个主视图与可分栏/最大化的运行检查器：
 
-- **Codex 风格会话侧栏**：按 Codex `session_id` 自动合并首跑与后续 `resume`，分「最近」与可折叠的「项目」列表展示；来自 `~/.codex-worker/active/` 的进行中任务（按存活 PID 校验）会显示旋转图标，并支持多词搜索（`/` 或 `Ctrl/⌘+K`）与持久化多维筛选（状态、调用方、最近活动、场景、模型）。
-- **实时 Rollout 对话流**：增量瘦身读取 `$CODEX_HOME/sessions` 中的 Codex 原生轨迹，Prompt 以气泡展示、思考摘要与工具调用折叠为紧凑进度条（如「已处理 3m12s · 8 次工具调用」），开启「自动刷新」时每 2.5 秒跟随进行中的轮次（无 rollout 时自动回退到 `prompt.txt` / `output.md` 或实时 `raw.log`）。
-- **详情与快照面板（ⓘ）**：查看每次调用的完整元数据、可一键复制的宿主回跳入口（Antigravity `conversation://` 链接 / Claude Code `claude --resume` 命令）、`--show` / `--session` 命令行，以及 `output.md`、`prompt.txt`、`raw.log` 原始快照。
-- **全局统计概览**：包含核心指标卡片（调用量、成功率、按 session 去重 Token、耗时、L3 次数、调用方占比）、每日堆叠趋势图、可点击下钻的场景/模型/项目分布，以及可排序检索的调用明细表——支持浅/深色主题、中英文切换与顶栏「自动刷新」总开关。
+- **会话**：按宿主切换（**Antigravity**、**Claude Code**、**其他**，有运行中任务的宿主带脉冲指示点）并按项目、时间范围、状态、场景、模型及关键词（`/` 或 `Ctrl/⌘+K`）筛选。调用记录自动聚合为默认折叠的**宿主对话卡片**（按 Antigravity 对话或 Claude Code 会话分组，将首跑与 `resume` 串联为 Codex 线程，标识经由 Antigravity 启动的 Claude Code 会话，并仅在运行中或异常时高亮状态图标）。
+- **运行检查器**：点选任意运行在右侧分栏展开（支持最大化或窄屏全宽切换），包含 5 个标签页——**过程**（从 `$CODEX_HOME/sessions` 增量回放轨迹，支持在「本次运行 / 整个线程」间切换，并将思考摘要与工具调用折叠为紧凑进度条）、**输出**（Markdown 渲染 / 原文切换）、**提示词**、**日志**和**详情**（完整元数据、Token 明细，以及一键复制 `run_codex --mode resume`、`conversation://` 或 `claude --resume` 命令）。在 Antigravity 侧栏中还支持一键**附加到对话**、**让 Agent 跟进**和**在编辑器打开输出**。
+- **概览**：6 张核心指标卡片（运行次数、成功率、按会话去重 Token、总耗时、Codex 会话与续接次数、Frontier L3 次数）、支持按运行数/Token 以及柱状图/数据表切换的按日/按周活动趋势，以及按场景、模型、项目可点击下钻的分布条。
+- **模型配置**：按场景可视化编辑 `~/.codex-worker/config.toml`（从 `$CODEX_HOME/models_cache.json` 与账本汇总模型列表，按所选模型自动限制可选推理强度，展示实际生效值来源与近 30 天用量），并支持配置 `[audit]` 选项（当 `CODEX_WORKER_CONFIG` 设为空时自动只读）。
 
 <details>
-<summary>面板参数、快捷键与安全边界</summary>
+<summary>面板参数、自适应刷新、布局、快捷键与安全边界</summary>
 
+- **自适应自动刷新**：无需手动刷新按钮或开关——有活跃任务时每 2 秒刷新概览、每 1.5 秒增量拉取选中活跃运行的详情与轨迹；空闲时自动退避（5 秒 → 15 秒），标签页隐藏自动暂停、回到前台立即刷新。
+- **可调宽布局与主题同步**：宽屏下支持拖拽调整侧栏宽度（或折叠为图标栏）以及调整检查器宽度、切换最大化/并排列表，窄屏自动切为紧凑顶栏；布局偏好按界面（`aux_pane` / `global` / `standalone`）分别持久化（Antigravity 存于 `~/.codex-worker/ui-prefs.json`，`--serve` 存于 `localStorage`）。支持中英文切换，在 Antigravity 内自动同步宿主浅/深色主题（浏览器模式支持手动切换）。
 - **启动参数与复用**：默认端口段遇到同一审计目录且 `--no-sessions` 设置一致的已有实例会自动复用；可用 `--port <N>` 指定端口、`--no-open` 跳过自动打开浏览器、`--no-sessions` 禁止读取 `$CODEX_HOME/sessions` 并关闭轨迹时间线。
-- **快捷键与直达链接**：`/` 或 `Ctrl/⌘+K` 打开搜索面板；`j`/`k` 切换会话；`Esc` 先关闭详情抽屉、再按一次返回概览；兼容旧的 `#run=<id>` 链接直达对应会话。
-- **统一单文件与模型配置编辑**：整个页面打包在单文件 [`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html)（与 Antigravity 插件共用同一套 UI，无 CDN），支持在「模型配置」页直接可视化修改 `~/.codex-worker/config.toml`（当 `CODEX_WORKER_CONFIG` 设为空时自动只读）。
-- **本机安全隔离边界**：仅监听 `127.0.0.1`，拒绝非本机 `Host` 头（防 DNS rebinding）、不返回任何 CORS 头；`POST /api/config` 受同源 `Origin`、进程随机 `X-CW-Write-Token`、`Content-Type`、16 KiB 体积上限及 ETag 并发冲突保护；快照只读取审计目录内文件，并在未传 `--no-sessions` 时仅按已登记/活跃任务的 `session_id` UUID 精确只读 `$CODEX_HOME/sessions` 中对应的 `rollout-*-<session_id>.jsonl`（拒绝符号链接与路径越界，自动剔除 `encrypted_content`/`world_state` 等大字段）。
+- **快捷键与直达链接**：`/` 或 `Ctrl/⌘+K` 打开命令搜索面板；`j`/`k` 切换运行；`Esc` 关闭检查器；`--serve` 支持 `#run=<id>` 与 `#thread=<session_id>` 哈希直达。
+- **统一单文件与本机安全隔离边界**：整个页面打包在无 CDN 的单文件内（[`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html) / [`audit-app.html`](./scripts/audit-app.html)）。`--serve` 仅监听 `127.0.0.1`，拒绝非本机 `Host` 头（防 DNS rebinding）、不返回任何 CORS 头；`POST /api/config` 受同源 `Origin`、进程随机 `X-CW-Write-Token`、`Content-Type`、16 KiB 体积上限及 ETag 并发冲突保护；快照只读取审计目录内文件，并在未传 `--no-sessions` 时仅按已登记/活跃任务的 `session_id` UUID 精确只读 `$CODEX_HOME/sessions` 中对应的 `rollout-*-<session_id>.jsonl`（拒绝符号链接与路径越界，自动剔除 `encrypted_content`/`world_state` 等大字段）。
 
 </details>
 
@@ -303,6 +306,8 @@ codex-worker/
 │   ├── logo.svg
 │   └── social-preview.png
 ├── audit-app/                # React + MCP App 源码（已预构建至 scripts/）
+├── docs/
+│   └── antigravity-ui-spec.md
 ├── scripts/
 │   ├── mcp-server.mjs        # 预构建的 Antigravity stdio MCP Server
 │   └── audit-app.html        # 预构建的单文件审计 UI
