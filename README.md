@@ -258,7 +258,7 @@ skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 
 ### Visual Dashboard (Antigravity Plugin & `--serve`)
 
-In **Antigravity**, open the built-in viewer from **Plugins > Codex Worker**, the side panel **`+`** menu, or by asking Antigravity to open it (`open_audit_viewer`).
+In **Antigravity**, open the built-in viewer from the left sidebar **Plugins > Codex Worker**, the conversation top-right **`⋮` > Plugins > Codex Worker** menu, or by asking Antigravity to open it (`open_audit_viewer`).
 
 In **Claude Code / other clients** (or to view in a browser), launch the local dashboard from your terminal (examples below use the default Antigravity plugin path; for Claude Code or standalone skill installs, substitute that skill directory's `audit_codex.sh` / `audit_codex.ps1`):
 

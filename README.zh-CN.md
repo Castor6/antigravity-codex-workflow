@@ -258,7 +258,7 @@ skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 
 ### 可视化面板（Antigravity 内置视图 & `--serve`）
 
-在 **Antigravity** 中，可直接从 **Plugins > Codex Worker**、对话侧边栏 **`+`** 菜单，或直接让 Antigravity 打开内置面板（`open_audit_viewer`）。
+在 **Antigravity** 中，可直接从左侧栏 **Plugins > Codex Worker**、对话右上角 **`⋮` > Plugins > Codex Worker**，或直接让 Antigravity 打开内置面板（`open_audit_viewer`）。
 
 在 **Claude Code / 其他客户端**（或想在浏览器中打开），可在终端运行（下方示例使用 Antigravity 默认插件路径；Claude Code 或纯 Skill 安装请替换为对应 Skill 目录下的 `audit_codex.sh` / `audit_codex.ps1`）：
 

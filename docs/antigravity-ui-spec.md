@@ -250,7 +250,7 @@ The unified React UI (built to both `scripts/audit-app.html` and `skills/codex-w
    npm run build:ui
    ```
    *(Run `npm run build && npm run sync:local -- --dev-html` if you also changed `audit-app/mcp/**`.)*
-3. **Close and reopen the `Codex Worker` view in Antigravity** (from the left sidebar **Plugins** or side panel **`+`** menu).
+3. **Close and reopen the `Codex Worker` view in Antigravity** (from the left sidebar **Plugins** or the conversation top-right **`⋮` > Plugins** menu).
    - Because `scripts/mcp-server.mjs` reads `CODEX_WORKER_APP_HTML` / `scripts/audit-app.html` fresh from disk on every `resources/read`, **UI edits take effect immediately without restarting the MCP server**.
    - Only restart the `codex-worker_audit` MCP server when `scripts/mcp-server.mjs` itself changes.
 
