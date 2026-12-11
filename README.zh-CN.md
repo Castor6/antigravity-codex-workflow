@@ -30,6 +30,18 @@
 
 ---
 
+## 效果预览
+
+<p align="center">
+  <img alt="端到端演示：在 Antigravity 中一句话唤起 Codex Worker 并出图，侧边栏实时流式回放 Codex 过程轨迹，完成后直接预览生成结果" src="./assets/demo.webp" width="100%" />
+</p>
+
+<p align="center">
+  <em>在 Antigravity 中一句话提需求：自动打开内置 Codex Worker 侧边栏、实时流式回放 Codex 执行轨迹、向对话回传洁净摘要，并直接点开预览生成的图片。</em>
+</p>
+
+---
+
 ## 快速开始
 
 **前置**：本地已安装并登录 [OpenAI Codex CLI](https://github.com/openai/codex)（`codex --version`）。Antigravity 内置审计面板需本机有 Node.js。
@@ -104,9 +116,68 @@ npx skills add Castor6/codex-worker
 
 ---
 
+## 可视化面板（Antigravity 内置视图 & `--serve`）
+
+在 **Antigravity** 中，可直接从左侧栏 **Plugins > Codex Worker**、对话右上角 **`⋮` > Plugins > Codex Worker**，或直接让 Antigravity 打开内置面板（`open_audit_viewer`）。
+
+在 **Claude Code / 其他客户端**（或想在浏览器中打开），可在终端运行以下任一命令，在 `http://127.0.0.1:47815/` 启动与 Antigravity 插件完全一致的单文件 UI（下方示例使用 Antigravity 默认插件路径；Claude Code 或纯 Skill 安装请替换为对应 Skill 目录下的 `audit_codex.sh` / `audit_codex.ps1`）：
+
+```bash
+# macOS / Linux（优先用 python3，未安装时自动回退到 node）
+~/.gemini/config/plugins/codex-worker/skills/codex-worker/scripts/audit_codex.sh --serve
+```
+
+```powershell
+# Windows（零外部依赖）
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\codex-worker\skills\codex-worker\scripts\audit_codex.ps1" --serve
+```
+
+### 侧边栏运行检查器
+
+点选任意运行在右侧分栏展开（支持最大化或窄屏全宽切换），包含 5 个标签页——**过程**（从 `$CODEX_HOME/sessions` 增量回放轨迹，支持在「本次运行 / 整个线程」间切换，并将思考摘要与工具调用折叠为紧凑进度条）、**输出**（Markdown 渲染 / 原文切换）、**提示词**、**日志**和**详情**（完整元数据、Token 明细，以及一键复制 `run_codex --mode resume`、`conversation://` 或 `claude --resume` 命令）。在 Antigravity 侧栏中还支持一键**附加到对话**、**让 Agent 跟进**和**在编辑器打开输出**。
+
+<p align="center">
+  <img alt="Antigravity 对话与 Codex Worker 侧边栏运行检查器联动" src="./assets/dashboard-inspector.png" width="100%" />
+</p>
+
+### 会话与线程聚合
+
+按宿主切换（**Antigravity**、**Claude Code**、**其他**，有运行中任务的宿主带脉冲指示点）并按项目、时间范围、状态、场景、模型及关键词（`/` 或 `Ctrl/⌘+K`）筛选。调用记录自动聚合为默认折叠的**宿主对话卡片**（按 Antigravity 对话或 Claude Code 会话分组，将首跑与 `resume` 串联为 Codex 线程，标识经由 Antigravity 启动的 Claude Code 会话，并仅在运行中或异常时高亮状态图标）。
+
+<p align="center">
+  <img alt="按宿主、项目与对话分组的会话列表视图" src="./assets/dashboard-sessions.png" width="100%" />
+</p>
+
+### 用量概览与趋势统计
+
+6 张核心指标卡片（运行次数、成功率、按会话去重 Token、总耗时、Codex 会话与续接次数、Frontier L3 次数）、支持按运行数/Token 以及柱状图/数据表切换的按日/按周活动趋势，以及按场景、模型、项目可点击下钻的分布条。
+
+<p align="center">
+  <img alt="包含核心指标卡片、活动趋势与多维分布的概览仪表盘" src="./assets/dashboard-overview.png" width="100%" />
+</p>
+
+<details>
+<summary>面板参数、自适应刷新、布局、快捷键与安全边界</summary>
+
+- **自适应自动刷新**：无需手动刷新按钮或开关——有活跃任务时每 2 秒刷新概览、每 1.5 秒增量拉取选中活跃运行的详情与轨迹；空闲时自动退避（5 秒 → 15 秒），标签页隐藏自动暂停、回到前台立即刷新。
+- **可调宽布局与主题同步**：宽屏下支持拖拽调整侧栏宽度（或折叠为图标栏）以及调整检查器宽度、切换最大化/并排列表，窄屏自动切为紧凑顶栏；布局偏好按界面（`aux_pane` / `global` / `standalone`）分别持久化（Antigravity 存于 `~/.codex-worker/ui-prefs.json`，`--serve` 存于 `localStorage`）。支持中英文切换，在 Antigravity 内自动同步宿主浅/深色主题（浏览器模式支持手动切换）。
+- **启动参数与复用**：默认端口段遇到同一审计目录且 `--no-sessions` 设置一致的已有实例会自动复用；可用 `--port <N>` 指定端口、`--no-open` 跳过自动打开浏览器、`--no-sessions` 禁止读取 `$CODEX_HOME/sessions` 并关闭轨迹时间线。
+- **快捷键与直达链接**：`/` 或 `Ctrl/⌘+K` 打开命令搜索面板；`j`/`k` 切换运行；`Esc` 关闭检查器；`--serve` 支持 `#run=<id>` 与 `#thread=<session_id>` 哈希直达。
+- **统一单文件与本机安全隔离边界**：整个页面打包在无 CDN 的单文件内（[`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html) / [`audit-app.html`](./scripts/audit-app.html)）。`--serve` 仅监听 `127.0.0.1`，拒绝非本机 `Host` 头（防 DNS rebinding）、不返回任何 CORS 头；`POST /api/config` 受同源 `Origin`、进程随机 `X-CW-Write-Token`、`Content-Type`、16 KiB 体积上限及 ETag 并发冲突保护；快照只读取审计目录内文件，并在未传 `--no-sessions` 时仅按已登记/活跃任务的 `session_id` UUID 精确只读 `$CODEX_HOME/sessions` 中对应的 `rollout-*-<session_id>.jsonl`（拒绝符号链接与路径越界，自动剔除 `encrypted_content`/`world_state` 等大字段）。
+
+</details>
+
+---
+
 ## 场景配置与额度纪律（`~/.codex-worker/config.toml`）
 
-所有系统统一支持在 **`~/.codex-worker/config.toml`**（Windows 对应 `%USERPROFILE%\.codex-worker\config.toml`，模板见 [`config.example.toml`](./skills/codex-worker/config.example.toml)）里按场景配置模型与推理强度。**所有字段均可留空或不配置**，留空即自动回退：
+可在可视化面板的**模型配置**页中按场景直接点选模型、推理强度与 `[audit]` 选项（自动汇总 `$CODEX_HOME/models_cache.json` 与账本模型列表，按所选模型限制可选推理强度，展示实际生效值来源与近 30 天用量；当 `CODEX_WORKER_CONFIG` 设为空时自动只读）：
+
+<p align="center">
+  <img alt="按场景可视化编辑模型、推理强度与审计选项的模型配置界面" src="./assets/dashboard-models.png" width="100%" />
+</p>
+
+也可以直接编辑跨平台共用的可选配置文件 **`~/.codex-worker/config.toml`**（Windows 对应 `%USERPROFILE%\.codex-worker\config.toml`，模板见 [`config.example.toml`](./skills/codex-worker/config.example.toml)）。**所有字段均可留空或不配置**，留空即自动回退：
 
 ```toml
 # ~/.codex-worker/config.toml（所有字段均可选，留空或注释掉即回退）
@@ -160,6 +231,32 @@ dir = ""                  # 留空默认 ~/.codex-worker
 | `plan` | 主力档 | `xhigh` | 双盲架构规划与 1 轮互批（不可逆核心迁移/鉴权/同步传 `--effort max`） |
 | `review.l2` | 主力档 | `xhigh` | 跨模块/提交前深度 L2 审查（鉴权/资金/发版脚本等高风险传 `--effort max`） |
 | `review.l3` | 旗舰档 | `max` | 关键发版终审或 L2 没挖出来的疑难 Bug——**必须先征得你同意，绝不自动调用** |
+
+---
+
+## 本地审计账本 CLI（`audit_codex.sh` / `audit_codex.ps1`）
+
+每次通过封装脚本调用 Codex（包含正常完成、报错或被中断）都会静默写入用户目录 `~/.codex-worker/`（**绝不污染业务仓库的 `git status`**，Unix 权限 `0700`/`0600`，写入失败时 fail-open 绝不阻塞主任务）：
+
+- **`~/.codex-worker/audit.jsonl`**：每行一条结构化索引记录，自动捕获调用方（`antigravity`、`claude-code` 或 `other`）及其 `ANTIGRAVITY_CONVERSATION_ID` / `antigravity_conversation_title` 或 `CLAUDE_CODE_SESSION_ID` / `claude_session_title`、项目与分支、`scene`、`label`、请求/实际生效 `model` 与 `effort`、耗时、Codex `session_id`、Token 消耗和 Prompt 摘要。
+- **`~/.codex-worker/runs/YYYY-MM/<run_id>/`**：默认保存完整 `prompt.txt` 和 `output.md`（失败/中断时附带 `raw.log`），默认不自动删除（`retention_days = 0`）。
+
+配套的零依赖查询脚本（Windows 替换为 `audit_codex.ps1`）：
+
+```bash
+# 查看最近 20 次调用（支持 --repo . / --scene / --status / --caller / --days / --conversation / --session / --grep 组合过滤）
+skills/codex-worker/scripts/audit_codex.sh --recent 20
+skills/codex-worker/scripts/audit_codex.sh --repo . --days 7
+
+# 按场景 / 模型 / 项目汇总统计（自动按 session_id 去重，避免 resume 续跑重复计算 Token；支持 --json）
+skills/codex-worker/scripts/audit_codex.sh --stats --days 7
+
+# 查看单次调用的完整元数据、prompt.txt 与 output.md（支持 run_id 唯一前缀匹配）
+skills/codex-worker/scripts/audit_codex.sh --show 20261202T143245Z
+
+# 按需清理超期快照（永远保留 audit.jsonl；加 --dry-run 可先预览）
+skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
+```
 
 ---
 
@@ -232,66 +329,6 @@ export CODEX_WORKER_EFFORT="high"
 
 ---
 
-## 本地审计账本与可视化面板（`audit_codex.sh` / `audit_codex.ps1`）
-
-每次通过封装脚本调用 Codex（包含正常完成、报错或被中断）都会静默写入用户目录 `~/.codex-worker/`（**绝不污染业务仓库的 `git status`**，Unix 权限 `0700`/`0600`，写入失败时 fail-open 绝不阻塞主任务）：
-
-- **`~/.codex-worker/audit.jsonl`**：每行一条结构化索引记录，自动捕获调用方（`antigravity`、`claude-code` 或 `other`）及其 `ANTIGRAVITY_CONVERSATION_ID` / `antigravity_conversation_title` 或 `CLAUDE_CODE_SESSION_ID` / `claude_session_title`、项目与分支、`scene`、`label`、请求/实际生效 `model` 与 `effort`、耗时、Codex `session_id`、Token 消耗和 Prompt 摘要。
-- **`~/.codex-worker/runs/YYYY-MM/<run_id>/`**：默认保存完整 `prompt.txt` 和 `output.md`（失败/中断时附带 `raw.log`），默认不自动删除（`retention_days = 0`）。
-
-配套的零依赖查询脚本（Windows 替换为 `audit_codex.ps1`）：
-
-```bash
-# 查看最近 20 次调用（支持 --repo . / --scene / --status / --caller / --days / --conversation / --session / --grep 组合过滤）
-skills/codex-worker/scripts/audit_codex.sh --recent 20
-skills/codex-worker/scripts/audit_codex.sh --repo . --days 7
-
-# 按场景 / 模型 / 项目汇总统计（自动按 session_id 去重，避免 resume 续跑重复计算 Token；支持 --json）
-skills/codex-worker/scripts/audit_codex.sh --stats --days 7
-
-# 查看单次调用的完整元数据、prompt.txt 与 output.md（支持 run_id 唯一前缀匹配）
-skills/codex-worker/scripts/audit_codex.sh --show 20261202T143245Z
-
-# 按需清理超期快照（永远保留 audit.jsonl；加 --dry-run 可先预览）
-skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
-```
-
-### 可视化面板（Antigravity 内置视图 & `--serve`）
-
-在 **Antigravity** 中，可直接从左侧栏 **Plugins > Codex Worker**、对话右上角 **`⋮` > Plugins > Codex Worker**，或直接让 Antigravity 打开内置面板（`open_audit_viewer`）。
-
-在 **Claude Code / 其他客户端**（或想在浏览器中打开），可在终端运行（下方示例使用 Antigravity 默认插件路径；Claude Code 或纯 Skill 安装请替换为对应 Skill 目录下的 `audit_codex.sh` / `audit_codex.ps1`）：
-
-```bash
-# macOS / Linux（优先用 python3，未安装时自动回退到 node）
-~/.gemini/config/plugins/codex-worker/skills/codex-worker/scripts/audit_codex.sh --serve
-```
-
-```powershell
-# Windows（零外部依赖）
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\codex-worker\skills\codex-worker\scripts\audit_codex.ps1" --serve
-```
-
-启动后自动打开 `http://127.0.0.1:47815/`（与 Antigravity 内置插件共用同一套单文件 UI），提供 3 个主视图与可分栏/最大化的运行检查器：
-
-- **会话**：按宿主切换（**Antigravity**、**Claude Code**、**其他**，有运行中任务的宿主带脉冲指示点）并按项目、时间范围、状态、场景、模型及关键词（`/` 或 `Ctrl/⌘+K`）筛选。调用记录自动聚合为默认折叠的**宿主对话卡片**（按 Antigravity 对话或 Claude Code 会话分组，将首跑与 `resume` 串联为 Codex 线程，标识经由 Antigravity 启动的 Claude Code 会话，并仅在运行中或异常时高亮状态图标）。
-- **运行检查器**：点选任意运行在右侧分栏展开（支持最大化或窄屏全宽切换），包含 5 个标签页——**过程**（从 `$CODEX_HOME/sessions` 增量回放轨迹，支持在「本次运行 / 整个线程」间切换，并将思考摘要与工具调用折叠为紧凑进度条）、**输出**（Markdown 渲染 / 原文切换）、**提示词**、**日志**和**详情**（完整元数据、Token 明细，以及一键复制 `run_codex --mode resume`、`conversation://` 或 `claude --resume` 命令）。在 Antigravity 侧栏中还支持一键**附加到对话**、**让 Agent 跟进**和**在编辑器打开输出**。
-- **概览**：6 张核心指标卡片（运行次数、成功率、按会话去重 Token、总耗时、Codex 会话与续接次数、Frontier L3 次数）、支持按运行数/Token 以及柱状图/数据表切换的按日/按周活动趋势，以及按场景、模型、项目可点击下钻的分布条。
-- **模型配置**：按场景可视化编辑 `~/.codex-worker/config.toml`（从 `$CODEX_HOME/models_cache.json` 与账本汇总模型列表，按所选模型自动限制可选推理强度，展示实际生效值来源与近 30 天用量），并支持配置 `[audit]` 选项（当 `CODEX_WORKER_CONFIG` 设为空时自动只读）。
-
-<details>
-<summary>面板参数、自适应刷新、布局、快捷键与安全边界</summary>
-
-- **自适应自动刷新**：无需手动刷新按钮或开关——有活跃任务时每 2 秒刷新概览、每 1.5 秒增量拉取选中活跃运行的详情与轨迹；空闲时自动退避（5 秒 → 15 秒），标签页隐藏自动暂停、回到前台立即刷新。
-- **可调宽布局与主题同步**：宽屏下支持拖拽调整侧栏宽度（或折叠为图标栏）以及调整检查器宽度、切换最大化/并排列表，窄屏自动切为紧凑顶栏；布局偏好按界面（`aux_pane` / `global` / `standalone`）分别持久化（Antigravity 存于 `~/.codex-worker/ui-prefs.json`，`--serve` 存于 `localStorage`）。支持中英文切换，在 Antigravity 内自动同步宿主浅/深色主题（浏览器模式支持手动切换）。
-- **启动参数与复用**：默认端口段遇到同一审计目录且 `--no-sessions` 设置一致的已有实例会自动复用；可用 `--port <N>` 指定端口、`--no-open` 跳过自动打开浏览器、`--no-sessions` 禁止读取 `$CODEX_HOME/sessions` 并关闭轨迹时间线。
-- **快捷键与直达链接**：`/` 或 `Ctrl/⌘+K` 打开命令搜索面板；`j`/`k` 切换运行；`Esc` 关闭检查器；`--serve` 支持 `#run=<id>` 与 `#thread=<session_id>` 哈希直达。
-- **统一单文件与本机安全隔离边界**：整个页面打包在无 CDN 的单文件内（[`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html) / [`audit-app.html`](./scripts/audit-app.html)）。`--serve` 仅监听 `127.0.0.1`，拒绝非本机 `Host` 头（防 DNS rebinding）、不返回任何 CORS 头；`POST /api/config` 受同源 `Origin`、进程随机 `X-CW-Write-Token`、`Content-Type`、16 KiB 体积上限及 ETag 并发冲突保护；快照只读取审计目录内文件，并在未传 `--no-sessions` 时仅按已登记/活跃任务的 `session_id` UUID 精确只读 `$CODEX_HOME/sessions` 中对应的 `rollout-*-<session_id>.jsonl`（拒绝符号链接与路径越界，自动剔除 `encrypted_content`/`world_state` 等大字段）。
-
-</details>
-
----
-
 ## 仓库结构
 
 ```text
@@ -302,6 +339,11 @@ codex-worker/
 │   ├── plugin.json
 │   └── marketplace.json
 ├── assets/
+│   ├── demo.webp
+│   ├── dashboard-inspector.png
+│   ├── dashboard-sessions.png
+│   ├── dashboard-overview.png
+│   ├── dashboard-models.png
 │   ├── hero.png
 │   ├── logo.svg
 │   └── social-preview.png
@@ -341,6 +383,10 @@ codex-worker/
 ├── README.zh-CN.md
 └── LICENSE
 ```
+
+## 友情链接
+
+- [LINUX DO](https://linux.do/)
 
 ## 致谢、开源协议与免责声明
 
