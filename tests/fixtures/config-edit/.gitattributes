@@ -1,0 +1,2 @@
+# Preserve exact byte-for-byte line endings and BOMs in config-edit fixtures across OS checkouts.
+*.toml -text

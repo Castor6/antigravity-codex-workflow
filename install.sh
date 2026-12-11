@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Installer and updater for the `codex-worker` skill (default target: Antigravity's skills dir;
-# Claude Code users can install the plugin instead or pass --target ~/.claude/skills/codex-worker).
+# Installer and updater for `codex-worker`:
+# - Default: Antigravity plugin (~/.gemini/config/plugins/codex-worker), bundling the skill and local MCP audit UI.
+# - Skill-only (--skill-only or custom --target): standalone Agent Skill for Claude Code, Cursor, OpenCode, or
+#   zero-Node setups without touching ~/.agents.
 # Supports remote one-liner install (`curl ... | bash`) as well as local repo install/link.
 # Compatible with macOS system /bin/bash 3.2 and Linux GNU Bash 5+.
 
 DEFAULT_REPO="Castor6/codex-worker"
 DEFAULT_REF="main"
-DEFAULT_TARGET="${HOME}/.gemini/config/skills/codex-worker"
+DEFAULT_PLUGIN_TARGET="${HOME}/.gemini/config/plugins/codex-worker"
+DEFAULT_SKILL_TARGET="${HOME}/.gemini/config/skills/codex-worker"
 MARKER_FILE=".codex-worker-install.json"
 # Keep this value unchanged across the repo rename: existing installs are recognized by it.
 MARKER_MANAGED_BY="antigravity-codex-workflow-installer"
@@ -17,14 +20,20 @@ REPO="${ACW_REPO:-$DEFAULT_REPO}"
 REPO_SET=0
 REF="${ACW_REF:-$DEFAULT_REF}"
 REF_SET=0
-TARGET="${ACW_TARGET:-$DEFAULT_TARGET}"
+TARGET="${ACW_TARGET:-}"
+TARGET_SET=0
+if [[ -n "$TARGET" ]]; then TARGET_SET=1; fi
 SOURCE_DIR="${ACW_SOURCE:-}"
 ARCHIVE_FILE="${ACW_ARCHIVE:-}"
+PLUGIN_MODE=0
+SKILL_ONLY=0
 LINK_MODE=0
 SKIP_TESTS=0
 FORCE=0
 UNINSTALL=0
 
+if [[ "${ACW_PLUGIN:-0}" == "1" ]]; then PLUGIN_MODE=1; fi
+if [[ "${ACW_SKILL_ONLY:-0}" == "1" ]]; then SKILL_ONLY=1; fi
 if [[ "${ACW_LINK:-0}" == "1" ]]; then LINK_MODE=1; fi
 if [[ "${ACW_SKIP_TESTS:-0}" == "1" ]]; then SKIP_TESTS=1; fi
 if [[ "${ACW_FORCE:-0}" == "1" ]]; then FORCE=1; fi
@@ -38,26 +47,34 @@ usage() {
   cat <<'EOF'
 Usage: install.sh [OPTIONS]
 
-Install, update, or uninstall the `codex-worker` skill into
-~/.gemini/config/skills/codex-worker (Antigravity) without touching ~/.agents.
-Claude Code: install the plugin, or pass --target ~/.claude/skills/codex-worker.
+Install, update, or uninstall `codex-worker`.
+By default, installs the full Antigravity plugin (skill + local MCP audit UI) into
+~/.gemini/config/plugins/codex-worker without touching ~/.agents.
+Pass --skill-only (or a custom --target <dir>) to install only the standalone skill
+with zero Node.js dependency.
 
 Options:
-  --target <dir>     Install directory (default: ~/.gemini/config/skills/codex-worker)
+  --plugin           Install as an Antigravity plugin (default when --target is omitted)
+  --skill-only       Install only the standalone skill (default target: ~/.gemini/config/skills/codex-worker)
+  --target <dir>     Install directory (implies --skill-only unless --plugin is also passed)
   --ref <git-ref>    Git branch, tag, or commit SHA to download (default: main)
   --repo <owner/repo>
                      GitHub repository (default: Castor6/codex-worker)
   --source <dir>     Install from an existing local repository checkout
   --archive <file>   Install from a local .tar.gz archive instead of downloading
-  --link             Symlink target to local skills/codex-worker (local source only)
+  --link             Symlink target to local checkout (local source only)
   --skip-tests       Skip running the offline self-test before installing
   --force            Overwrite or uninstall an existing non-managed target
-  --uninstall        Remove the installed skill (keeps ~/.codex-worker/config.toml)
+  --uninstall        Remove the installed plugin/skill (keeps ~/.codex-worker/config.toml)
   -h, --help         Show this help
 
 Examples:
-  # Install or update directly from GitHub (no git clone required)
+  # Install or update the Antigravity plugin directly from GitHub (no git clone required)
   curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash
+
+  # Install only the standalone skill (e.g. without Node.js, or into another client)
+  curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --skill-only
+  curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --target ~/.claude/skills/codex-worker
 
   # Pin a specific tag or branch
   curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --ref v1.0.0
@@ -155,6 +172,10 @@ is_codex_worker_symlink() {
   if [[ -f "$link_path/SKILL.md" ]] && grep -Eq '^[[:space:]]*name:[[:space:]]*codex-worker[[:space:]]*$' "$link_path/SKILL.md"; then
     return 0
   fi
+  if [[ -f "$link_path/.antigravity-plugin/plugin.json" && -f "$link_path/skills/codex-worker/SKILL.md" ]] && \
+     grep -Eq '^[[:space:]]*name:[[:space:]]*codex-worker[[:space:]]*$' "$link_path/skills/codex-worker/SKILL.md"; then
+    return 0
+  fi
   return 1
 }
 
@@ -165,7 +186,7 @@ validate_target_path() {
   norm="$(normalize_path "$raw")"
   home_norm="$(normalize_path "$HOME")"
   case "$norm" in
-    "/"|"."|".."|"$home_norm"|"$home_norm/.gemini"|"$home_norm/.gemini/config"|"$home_norm/.gemini/config/skills"|"$home_norm/.claude"|"$home_norm/.claude/skills")
+    "/"|"."|".."|"$home_norm"|"$home_norm/.gemini"|"$home_norm/.gemini/config"|"$home_norm/.gemini/config/skills"|"$home_norm/.gemini/config/plugins"|"$home_norm/.claude"|"$home_norm/.claude/skills")
       fail "refusing unsafe --target path: $norm" 2
       ;;
   esac
@@ -187,9 +208,18 @@ validate_ref() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --plugin)
+      PLUGIN_MODE=1
+      shift
+      ;;
+    --skill-only)
+      SKILL_ONLY=1
+      shift
+      ;;
     --target)
       require_value "$1" "$#"
       TARGET="$2"
+      TARGET_SET=1
       shift 2
       ;;
     --ref)
@@ -239,6 +269,28 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$PLUGIN_MODE" -eq 1 && "$SKILL_ONLY" -eq 1 ]]; then
+  fail "--plugin and --skill-only are mutually exclusive" 2
+fi
+
+INSTALL_MODE="plugin"
+if [[ "$SKILL_ONLY" -eq 1 ]]; then
+  INSTALL_MODE="skill"
+elif [[ "$TARGET_SET" -eq 1 && "$PLUGIN_MODE" -eq 0 ]]; then
+  INSTALL_MODE="skill"
+fi
+
+if [[ -z "$TARGET" ]]; then
+  if [[ "$TARGET_SET" -eq 1 ]]; then
+    fail "--target must not be empty" 2
+  fi
+  if [[ "$INSTALL_MODE" == "plugin" ]]; then
+    TARGET="$DEFAULT_PLUGIN_TARGET"
+  else
+    TARGET="$DEFAULT_SKILL_TARGET"
+  fi
+fi
 
 TARGET="$(normalize_path "$(expand_tilde "$TARGET")")"
 validate_target_path "$TARGET"
@@ -367,12 +419,27 @@ for script_sh in "$SRC_SKILL_DIR/scripts/run_codex.sh" "$SRC_SKILL_DIR/scripts/a
   fi
 done
 
-# Prevent installing a skill directly over its own source directory.
+if [[ "$INSTALL_MODE" == "plugin" ]]; then
+  for req_file in \
+    ".antigravity-plugin/plugin.json" \
+    "mcp_config.json" \
+    "scripts/mcp-server.mjs" \
+    "scripts/audit-app.html"; do
+    [[ -f "$REPO_ROOT/$req_file" ]] || fail "source is missing required Antigravity plugin file: $req_file" 1
+  done
+fi
+
+# Prevent installing directly over the source directory itself.
+SRC_ROOT_REAL="$(resolve_dir_physical "$REPO_ROOT")"
 SRC_SKILL_REAL="$(resolve_dir_physical "$SRC_SKILL_DIR")"
+SRC_LINK_REAL="$SRC_SKILL_REAL"
+if [[ "$INSTALL_MODE" == "plugin" ]]; then
+  SRC_LINK_REAL="$SRC_ROOT_REAL"
+fi
 if [[ -d "$TARGET" && ! -L "$TARGET" ]]; then
   TARGET_REAL="$(resolve_dir_physical "$TARGET")"
-  if [[ -n "$TARGET_REAL" && "$TARGET_REAL" == "$SRC_SKILL_REAL" ]]; then
-    fail "--target resolves to the source skill directory itself: $TARGET_REAL" 2
+  if [[ -n "$TARGET_REAL" && ( "$TARGET_REAL" == "$SRC_SKILL_REAL" || "$TARGET_REAL" == "$SRC_ROOT_REAL" ) ]]; then
+    fail "--target resolves to the source directory itself: $TARGET_REAL" 2
   fi
 fi
 
@@ -400,8 +467,8 @@ if [[ -L "$TARGET" ]]; then
   EXISTING_KIND="symlink"
   if [[ "$LINK_MODE" -eq 1 ]]; then
     EXISTING_REAL="$(resolve_dir_physical "$TARGET")"
-    if [[ -n "$EXISTING_REAL" && "$EXISTING_REAL" == "$SRC_SKILL_REAL" ]]; then
-      echo "Already linked: $TARGET -> $SRC_SKILL_REAL"
+    if [[ -n "$EXISTING_REAL" && "$EXISTING_REAL" == "$SRC_LINK_REAL" ]]; then
+      echo "Already linked: $TARGET -> $SRC_LINK_REAL"
       exit 0
     fi
   fi
@@ -439,13 +506,31 @@ if [[ "$LINK_MODE" -eq 1 ]]; then
   elif [[ "$EXISTING_KIND" == "dir" ]]; then
     rm -rf -- "$TARGET"
   fi
-  ln -s "$SRC_SKILL_REAL" "$TARGET"
-  echo "${ACTION} (symlink): $TARGET -> $SRC_SKILL_REAL"
+  ln -s "$SRC_LINK_REAL" "$TARGET"
+  echo "${ACTION} (symlink): $TARGET -> $SRC_LINK_REAL"
 else
   # Stage in the same parent directory so mv is atomic on the target filesystem.
   STAGING_DIR="$(mktemp -d "${TARGET_PARENT}/.codex-worker.staging.XXXXXX")"
-  cp -R -- "$SRC_SKILL_DIR"/. "$STAGING_DIR"/
-  for script_sh in "$STAGING_DIR/scripts/run_codex.sh" "$STAGING_DIR/scripts/audit_codex.sh"; do
+  if [[ "$INSTALL_MODE" == "plugin" ]]; then
+    mkdir -p -- "$STAGING_DIR/.antigravity-plugin" "$STAGING_DIR/scripts" "$STAGING_DIR/skills/codex-worker"
+    cp -- "$REPO_ROOT/.antigravity-plugin/plugin.json" "$STAGING_DIR/.antigravity-plugin/plugin.json"
+    cp -- "$REPO_ROOT/mcp_config.json" "$STAGING_DIR/mcp_config.json"
+    cp -- "$REPO_ROOT/scripts/mcp-server.mjs" "$STAGING_DIR/scripts/mcp-server.mjs"
+    cp -- "$REPO_ROOT/scripts/audit-app.html" "$STAGING_DIR/scripts/audit-app.html"
+    if [[ -f "$REPO_ROOT/README.md" ]]; then
+      cp -- "$REPO_ROOT/README.md" "$STAGING_DIR/README.md"
+    fi
+    if [[ -f "$REPO_ROOT/assets/logo.svg" ]]; then
+      mkdir -p -- "$STAGING_DIR/assets"
+      cp -- "$REPO_ROOT/assets/logo.svg" "$STAGING_DIR/assets/logo.svg"
+    fi
+    cp -R -- "$SRC_SKILL_DIR"/. "$STAGING_DIR/skills/codex-worker"/
+    STAGED_SCRIPTS_DIR="$STAGING_DIR/skills/codex-worker/scripts"
+  else
+    cp -R -- "$SRC_SKILL_DIR"/. "$STAGING_DIR"/
+    STAGED_SCRIPTS_DIR="$STAGING_DIR/scripts"
+  fi
+  for script_sh in "$STAGED_SCRIPTS_DIR/run_codex.sh" "$STAGED_SCRIPTS_DIR/audit_codex.sh"; do
     if [[ -f "$script_sh" ]]; then
       chmod +x "$script_sh"
     fi
@@ -459,6 +544,7 @@ else
   cat >"$STAGING_DIR/$MARKER_FILE" <<EOF
 {
   "managed_by": "$(json_escape "$MARKER_MANAGED_BY")",
+  "mode": "$(json_escape "$INSTALL_MODE")",
   "skill": "codex-worker",
   "repo": "$(json_escape "$REPO")",
   "ref": "$(json_escape "$META_REF")",
@@ -481,7 +567,7 @@ EOF
     else
       # Roll back previous installation if swap fails.
       mv -- "$BACKUP_DIR/prev" "$TARGET" || true
-      fail "failed to move staged skill into $TARGET" 1
+      fail "failed to move staged install into $TARGET" 1
     fi
   else
     mv -- "$STAGING_DIR" "$TARGET"
@@ -496,12 +582,42 @@ if [[ "$INSTALL_SOURCE_KIND" == "remote" ]]; then
 elif [[ "$INSTALL_SOURCE_KIND" == "archive" ]]; then
   echo "Source: $ARCHIVE_FILE"
 else
-  echo "Source: $SRC_SKILL_REAL"
+  echo "Source: $SRC_LINK_REAL"
+fi
+
+if [[ "$INSTALL_MODE" == "plugin" ]]; then
+  if ! command -v node >/dev/null 2>&1; then
+    echo "Note: 'node' was not found on PATH. Install Node.js for the Antigravity MCP audit viewer, or re-run with --skill-only."
+  fi
+  if [[ "$ACTION" != "Installed" ]]; then
+    REFRESHED_MCP=0
+    if [[ -n "${ANTIGRAVITY_CSRF_TOKEN:-}" ]] && command -v curl >/dev/null 2>&1; then
+      LS_ADDR="${ANTIGRAVITY_LS_ADDRESS:-localhost:5387}"
+      if [[ "$LS_ADDR" =~ ^(localhost|127\.0\.0\.1):[0-9]{1,5}$ ]]; then
+        if curl -sf --noproxy '*' --max-time 2 \
+          -H "Content-Type: application/json" \
+          -H "x-codeium-csrf-token: ${ANTIGRAVITY_CSRF_TOKEN}" \
+          -d '{"serverName":"codex-worker_audit"}' \
+          "http://${LS_ADDR}/exa.language_server_pb.LanguageServerService/RefreshMcpServers" >/dev/null 2>&1; then
+          REFRESHED_MCP=1
+          echo "Refreshed running Antigravity MCP server: codex-worker_audit"
+        fi
+      fi
+    fi
+    if [[ "$REFRESHED_MCP" -eq 0 ]]; then
+      echo "Note: if Antigravity is already running, refresh 'codex-worker_audit' in MCP Servers settings to pick up server updates."
+    fi
+  fi
 fi
 
 if ! command -v codex >/dev/null 2>&1; then
   echo "Note: 'codex' CLI was not found on PATH. Install and sign in to OpenAI Codex CLI before using codex-worker."
 fi
 if [[ ! -f "${HOME}/.codex-worker/config.toml" ]]; then
-  echo "Optional config: copy ${TARGET}/config.example.toml to ~/.codex-worker/config.toml to customize per-scene models/effort."
+  if [[ "$INSTALL_MODE" == "plugin" ]]; then
+    EXAMPLE_CFG="${TARGET}/skills/codex-worker/config.example.toml"
+  else
+    EXAMPLE_CFG="${TARGET}/config.example.toml"
+  fi
+  echo "Optional config: copy ${EXAMPLE_CFG} to ~/.codex-worker/config.toml to customize per-scene models/effort."
 fi

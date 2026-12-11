@@ -24,7 +24,7 @@ AUDIT_DIR="$TMP_ROOT/audit-home"
 mkdir -p -- "$RUN_TMP" "$FAKE_BIN" "$REPO_A/subdir" "$REPO_B"
 
 # Isolate caller detection from the host agent running this test (e.g. Claude Code or Antigravity).
-unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_PROJECT_ID 2>/dev/null || true
+unset CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_ENTRYPOINT CLAUDE_CONFIG_DIR ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_PROJECT_ID ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_CSRF_TOKEN 2>/dev/null || true
 
 # Isolate git commands from any caller GIT_DIR/GIT_WORK_TREE/signing/hook environment.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT 2>/dev/null || true
@@ -254,7 +254,7 @@ OUT_2="$(
 RUN_ID_2="$(grep -m1 '^run_id:' <<<"$OUT_2" | sed 's/^run_id:[[:space:]]*//')"
 assert_contains "$OUT_2" "status: ok (exit 0)" "resumed run 2 succeeds"
 
-# 3. Manual caller run in REPO_B with Frontier L3 scene
+# 3. Other caller run in REPO_B with Frontier L3 scene
 SESS_2="22222222-2222-3333-4444-555555555555"
 OUT_3="$(
   PATH="$FAKE_BIN:$PATH" \
@@ -275,7 +275,7 @@ OUT_3="$(
     --prompt "Final release gate audit"
 )"
 RUN_ID_3="$(grep -m1 '^run_id:' <<<"$OUT_3" | sed 's/^run_id:[[:space:]]*//')"
-assert_contains "$OUT_3" "status: ok (exit 0)" "manual L3 run 3 succeeds"
+assert_contains "$OUT_3" "status: ok (exit 0)" "other caller L3 run 3 succeeds"
 
 # 4. Failed run keeps raw.log under raw_log=on-error
 SESS_3="33333333-2222-3333-4444-555555555555"
@@ -365,9 +365,16 @@ assert_contains "$CONV_OUT" "Showing 2 of 2 matching run(s)" "--conversation mat
 SESS_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --session "$SESS_1" --recent 20)"
 assert_contains "$SESS_OUT" "Showing 2 of 2 matching run(s)" "--session matches exec + resume runs"
 
-MAN_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --caller manual --recent 20)"
-assert_contains "$MAN_OUT" "$RUN_ID_3" "--caller manual finds manual run"
-assert_contains "$MAN_OUT" "Showing 1 of 1 matching run(s)" "--caller manual excludes antigravity runs"
+OTHER_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --caller other --recent 20)"
+assert_contains "$OTHER_OUT" "$RUN_ID_3" "--caller other finds other run"
+assert_contains "$OTHER_OUT" "Showing 1 of 1 matching run(s)" "--caller other excludes antigravity runs"
+
+set +e
+ERR_CALLER_MANUAL="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --caller manual --recent 5 2>&1)"
+RC_CALLER_MANUAL=$?
+set -e
+assert_eq "$RC_CALLER_MANUAL" "2" "--caller manual is rejected with exit 2"
+assert_contains "$ERR_CALLER_MANUAL" "expected antigravity|claude-code|other" "--caller manual error lists other"
 
 INT_FILTER_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --status interrupted --recent 20)"
 assert_contains "$INT_FILTER_OUT" "$RUN_ID_5" "--status interrupted matches interrupted run"
@@ -385,7 +392,7 @@ STATS_OUT="$(bash "$AUDITOR" --dir "$AUDIT_DIR" --stats)"
 assert_contains "$STATS_OUT" "Matching runs   : 5 (ok: 3, failed: 1, interrupted: 1; success rate: 60.0%)" "--stats counts statuses accurately"
 assert_contains "$STATS_OUT" "Unique sessions : 4 (resumed runs: 1)" "--stats counts unique sessions and resumes"
 assert_contains "$STATS_OUT" "Frontier L3 runs: 1" "--stats highlights Frontier L3 count"
-assert_contains "$STATS_OUT" "Callers         : antigravity=4, claude-code=0, manual=1" "--stats counts callers accurately"
+assert_contains "$STATS_OUT" "Callers         : antigravity=4, claude-code=0, other=1" "--stats counts callers accurately"
 assert_contains "$STATS_OUT" "Conversations   : 3 unique host conversation(s)" "--stats counts unique Antigravity conversations"
 assert_contains "$STATS_OUT" "Tokens (deduped): 49,000 (raw sum: 69,000)" "--stats deduplicates resumed session tokens"
 
@@ -464,16 +471,16 @@ CC_OUT_3="$(
   PATH="$FAKE_BIN:$PATH" \
   CODEX_WORKER_AUDIT_DIR="$CC_AUDIT" \
   MOCK_CODEX_SESSION="99999999-2222-3333-4444-555555555555" \
-  bash "$WRAPPER" --mode exec --scene review.l1 --sandbox read-only --cwd "$REPO_A" --prompt "Manual pass"
+  bash "$WRAPPER" --mode exec --scene review.l1 --sandbox read-only --cwd "$REPO_A" --prompt "Other pass"
 )"
 CC_RUN_3="$(grep -m1 '^run_id:' <<<"$CC_OUT_3" | sed 's/^run_id:[[:space:]]*//')"
 CC_LINE_3="$(grep -F "\"run_id\":\"$CC_RUN_3\"" "$CC_AUDIT/audit.jsonl")"
-assert_contains "$CC_LINE_3" '"caller":"manual"' "no host env records caller=manual"
-assert_contains "$CC_LINE_3" '"claude_session_id":""' "manual run records empty claude_session_id"
+assert_contains "$CC_LINE_3" '"caller":"other"' "no host env records caller=other"
+assert_contains "$CC_LINE_3" '"claude_session_id":""' "other run records empty claude_session_id"
 
 CC_CALLER_OUT="$(bash "$AUDITOR" --dir "$CC_AUDIT" --caller claude-code --recent 20)"
 assert_contains "$CC_CALLER_OUT" "Showing 2 of 2 matching run(s)" "--caller claude-code filters Claude Code runs"
-assert_not_contains "$CC_CALLER_OUT" "$CC_RUN_3" "--caller claude-code excludes manual runs"
+assert_not_contains "$CC_CALLER_OUT" "$CC_RUN_3" "--caller claude-code excludes other runs"
 assert_contains "$CC_CALLER_OUT" "eeeeeeee" "--recent CONV column prefers the Claude Code session when nested"
 
 CC_CONV_OUT="$(bash "$AUDITOR" --dir "$CC_AUDIT" --conversation "$CC_SESS_1" --recent 20)"
@@ -481,10 +488,10 @@ assert_contains "$CC_CONV_OUT" "Showing 1 of 1 matching run(s)" "--conversation 
 assert_contains "$CC_CONV_OUT" "$CC_RUN_1" "--conversation returns the matching Claude Code run"
 
 CC_STATS_OUT="$(bash "$AUDITOR" --dir "$CC_AUDIT" --stats)"
-assert_contains "$CC_STATS_OUT" "Callers         : antigravity=0, claude-code=2, manual=1" "--stats counts Claude Code callers"
+assert_contains "$CC_STATS_OUT" "Callers         : antigravity=0, claude-code=2, other=1" "--stats counts Claude Code callers"
 assert_contains "$CC_STATS_OUT" "Conversations   : 2 unique host conversation(s)" "--stats counts Claude Code sessions as host conversations"
 CC_STATS_JSON="$(bash "$AUDITOR" --dir "$CC_AUDIT" --stats --json)"
-assert_contains "$CC_STATS_JSON" '"antigravity_runs":0,"claude_code_runs":2,"manual_runs":1' "--stats --json reports claude_code_runs"
+assert_contains "$CC_STATS_JSON" '"antigravity_runs":0,"claude_code_runs":2,"other_runs":1' "--stats --json reports claude_code_runs and other_runs"
 
 CC_SHOW_OUT="$(bash "$AUDITOR" --dir "$CC_AUDIT" --show "$CC_RUN_1")"
 assert_contains "$CC_SHOW_OUT" "caller         : claude-code" "--show prints claude-code caller"
@@ -497,7 +504,7 @@ ERR_CALLER="$(bash "$AUDITOR" --dir "$CC_AUDIT" --caller bogus --recent 5 2>&1)"
 RC_CALLER=$?
 set -e
 assert_eq "$RC_CALLER" "2" "--caller rejects unknown values"
-assert_contains "$ERR_CALLER" "expected antigravity|claude-code|manual" "--caller error lists claude-code"
+assert_contains "$ERR_CALLER" "expected antigravity|claude-code|other" "--caller error lists antigravity|claude-code|other"
 
 # 9. --prune --dry-run and real --prune (preserves audit.jsonl and recent snapshots)
 OLD_RUN_DIR="$AUDIT_DIR/runs/2020-01/20200101T000000Z_old00001"
@@ -659,7 +666,7 @@ assert_contains "$OUT_OFF_UNACC" "status: ok (exit 0)" "audit=off skips resolvin
 # 11j. Long repo/model names truncate within column width including ellipsis
 LONG_AUDIT="$TMP_ROOT/audit-colwidth"
 mkdir -p -- "$LONG_AUDIT"
-printf '{"schema_version":1,"run_id":"20261202T140000Z_wide0001","started_at":"2026-12-02T14:00:00Z","finished_at":"2026-12-02T14:00:01Z","duration_ms":100,"caller":"manual","antigravity_conversation_id":"","antigravity_trajectory_id":"","antigravity_project_id":"","mode":"exec","scene":"review.l2","requested_model":"","effective_model":"very-long-model-name-v2","requested_effort":"high","effective_effort":"high","sandbox":"read-only","worktree":false,"review_flag":"","repo_root":"/tmp/antigravity-codex-workflow","cwd":"/tmp/antigravity-codex-workflow","effective_cwd":"/tmp/antigravity-codex-workflow","git_branch":"main","git_head":"abc1234","session_id":"66666666-2222-3333-4444-555555555555","resumed_session_id":"","status":"ok","exit_code":0,"tokens_used":100,"prompt_chars":2,"output_chars":2,"prompt_preview":"hi","run_dir":"","prompt_file":"","out_file":"","log_file":""}\n' >"$LONG_AUDIT/audit.jsonl"
+printf '{"schema_version":1,"run_id":"20261202T140000Z_wide0001","started_at":"2026-12-02T14:00:00Z","finished_at":"2026-12-02T14:00:01Z","duration_ms":100,"caller":"other","antigravity_conversation_id":"","antigravity_trajectory_id":"","antigravity_project_id":"","mode":"exec","scene":"review.l2","requested_model":"","effective_model":"very-long-model-name-v2","requested_effort":"high","effective_effort":"high","sandbox":"read-only","worktree":false,"review_flag":"","repo_root":"/tmp/antigravity-codex-workflow","cwd":"/tmp/antigravity-codex-workflow","effective_cwd":"/tmp/antigravity-codex-workflow","git_branch":"main","git_head":"abc1234","session_id":"66666666-2222-3333-4444-555555555555","resumed_session_id":"","status":"ok","exit_code":0,"tokens_used":100,"prompt_chars":2,"output_chars":2,"prompt_preview":"hi","run_dir":"","prompt_file":"","out_file":"","log_file":""}\n' >"$LONG_AUDIT/audit.jsonl"
 WIDE_OUT="$(bash "$AUDITOR" --dir "$LONG_AUDIT" --recent 5)"
 assert_contains "$WIDE_OUT" "antigravity-c... review.l2 very-long-m..." "long repo/model values fit column width including ellipsis"
 
@@ -673,7 +680,7 @@ set -e
 assert_eq "$RC_BAD_PORT" "2" "--serve rejects --port above 65535"
 assert_eq "$RC_SERVE_CONFLICT" "2" "--serve conflicts with --stats"
 
-# Missing/stubbed runtimes exit 1 with offline viewer guidance (no crash).
+# Missing/stubbed runtimes exit 1 with CLI fallback guidance (no crash).
 NO_RT_BIN="$TMP_ROOT/no-rt-bin"
 mkdir -p -- "$NO_RT_BIN"
 for rt in python3 python node; do
@@ -687,7 +694,8 @@ set -e
 assert_eq "$RC_NO_RT" "1" "--serve exits 1 when python3/python/node are unusable stubs"
 assert_contains "$NO_RT_OUT" "requires python3" "--serve missing-runtime error names python3 and node"
 assert_contains "$NO_RT_OUT" "or node" "--serve missing-runtime error mentions node fallback"
-assert_contains "$NO_RT_OUT" "offline fallback:" "--serve missing-runtime error includes offline viewer fallback"
+assert_contains "$NO_RT_OUT" "--recent" "--serve missing-runtime error suggests --recent"
+assert_contains "$NO_RT_OUT" "--stats" "--serve missing-runtime error suggests --stats"
 
 TEST_PYTHON=""
 TEST_IS_DARWIN=0
@@ -837,9 +845,14 @@ JS
   FAKE_CODEX_HOME="$TMP_ROOT/fake-codex-home"
   TODAY_PATH="$(date -u '+%Y/%m/%d')"
   mkdir -p -- "$FAKE_CODEX_HOME/sessions/$TODAY_PATH" "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01"
+  printf 'model = "gpt-codex-default"\nmodel_reasoning_effort = "medium"\n\n[tui]\nmodel = "ignored"\n' >"$FAKE_CODEX_HOME/config.toml"
+  cat >"$FAKE_CODEX_HOME/models_cache.json" <<'MCJSON'
+{"fetched_at":"2026-12-07T15:51:03Z","models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","description":"Fast","default_reasoning_level":"low","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"ultra"}]},{"slug":"hidden-model","visibility":"hide","supported_reasoning_levels":[]}]}
+MCJSON
   ln -s "$SECRET_FILE" "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01/prompt.txt"
   printf '{"schema_version":1,"run_id":"20261202T150000Z_escape01","started_at":"2026-12-02T15:00:00Z","status":"ok","prompt_preview":"escape","prompt_file":"%s","out_file":"","log_file":""}\n' "$SECRET_FILE" >>"$AUDIT_DIR/audit.jsonl"
   printf '{"schema_version":1,"run_id":"20261202T150000Z_symlnk01","started_at":"2026-12-02T15:00:00Z","status":"ok","prompt_preview":"symlink","prompt_file":"%s","out_file":"","log_file":""}\n' "$AUDIT_DIR/runs/2026-12/20261202T150000Z_symlnk01/prompt.txt" >>"$AUDIT_DIR/audit.jsonl"
+  printf '{"schema_version":1,"run_id":"20261202T150001Z_cctitl01","started_at":"2026-12-02T15:00:01Z","status":"ok","caller":"claude-code","claude_session_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","claude_session_title":"Serve Ledger Claude Title","prompt_preview":"cc","prompt_file":"","out_file":"","log_file":""}\n' >>"$AUDIT_DIR/audit.jsonl"
 
   # Synthetic rollout fixture for RUN_ID_1 ($SESS_1) + symlinked rollout escape fixture.
   SESS_SYM_UUID="99999999-2222-3333-4444-555555555555"
@@ -861,19 +874,340 @@ JS
 {"timestamp":"2026-12-02T14:00:08Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","duration_ms":7000}}
 RJSONL
 
+  run_config_http_suite() {
+    local port="$1"
+    local cfg_file="$2"
+    local disabled_port="$3"
+    local label="$4"
+    local fixtures_dir="$ROOT_DIR/tests/fixtures/config-edit"
+    local runner_out=""
+    local runner_rc=0
+    set +e
+    if [[ -n "$TEST_PYTHON" ]]; then
+      runner_out="$("$TEST_PYTHON" - "$port" "$cfg_file" "$disabled_port" "$fixtures_dir" <<'PY' 2>&1
+import json, os, re, socket, sys
+
+port = int(sys.argv[1])
+cfg_file = sys.argv[2]
+disabled_port = int(sys.argv[3])
+fixtures_dir = sys.argv[4]
+
+def raw_req(p, method, path, headers=None, body=b""):
+    hdrs = ["%s %s HTTP/1.1" % (method, path), "Host: 127.0.0.1:%d" % p]
+    for k, v in (headers or []):
+        hdrs.append("%s: %s" % (k, v))
+    hdrs.append("Connection: close")
+    payload = ("\r\n".join(hdrs) + "\r\n\r\n").encode("ascii") + body
+    s = socket.create_connection(("127.0.0.1", p), timeout=10)
+    try:
+        s.sendall(payload)
+        chunks = []
+        while True:
+            buf = s.recv(65536)
+            if not buf:
+                break
+            chunks.append(buf)
+    finally:
+        s.close()
+    raw = b"".join(chunks)
+    sep = raw.find(b"\r\n\r\n")
+    head = raw[:sep].decode("ascii", "replace") if sep >= 0 else raw.decode("ascii", "replace")
+    bdata = raw[sep + 4:] if sep >= 0 else b""
+    lines = head.split("\r\n")
+    status = int(lines[0].split(" ")[1]) if lines and len(lines[0].split(" ")) >= 2 else 0
+    hmap = {}
+    for ln in lines[1:]:
+        k, _, v = ln.partition(":")
+        hmap[k.strip().lower()] = v.strip()
+    return status, hmap, bdata
+
+fails = []
+checks = 0
+def check(cond, msg):
+    global checks
+    checks += 1
+    if not cond:
+        fails.append(msg)
+
+# 1. /api/meta exposes config_supported and 64-hex write_token
+st, _, b = raw_req(port, "GET", "/api/meta")
+meta = json.loads(b.decode("utf-8"))
+check(st == 200 and meta.get("config_supported") is True, "/api/meta config_supported=true")
+tok = meta.get("write_token", "")
+check(isinstance(tok, str) and bool(re.fullmatch(r"[0-9a-f]{64}", tok)), "/api/meta write_token is 64-hex")
+
+# 2. GET /api/config exposes codex_defaults and filtered models_cache
+st, _, b = raw_req(port, "GET", "/api/config")
+snap = json.loads(b.decode("utf-8"))
+check(st == 200, "GET /api/config returns 200")
+check(snap.get("codex_defaults", {}).get("model") == "gpt-codex-default", "codex_defaults.model")
+check(snap.get("codex_defaults", {}).get("effort") == "medium", "codex_defaults.effort")
+check(snap.get("codex_defaults", {}).get("found") is True, "codex_defaults.found")
+slugs = [m.get("slug") for m in snap.get("models", [])]
+check(slugs == ["gpt-6.2-sol"], "models filters visibility==list, got %r" % (slugs,))
+
+# 3. Run all shared fixtures in tests/fixtures/config-edit/
+origin = "http://127.0.0.1:%d" % port
+for name in sorted(os.listdir(fixtures_dir)):
+    cdir = os.path.join(fixtures_dir, name)
+    if not os.path.isdir(cdir):
+        continue
+    in_path = os.path.join(cdir, "input.toml")
+    ch_path = os.path.join(cdir, "changes.json")
+    exp_path = os.path.join(cdir, "expected.toml")
+    err_path = os.path.join(cdir, "expected-error.txt")
+    has_input = os.path.isfile(in_path)
+    if has_input:
+        with open(in_path, "rb") as f:
+            in_bytes = f.read()
+        with open(cfg_file, "wb") as f:
+            f.write(in_bytes)
+    else:
+        if os.path.lexists(cfg_file):
+            os.remove(cfg_file)
+    st, _, b = raw_req(port, "GET", "/api/config")
+    g = json.loads(b.decode("utf-8"))
+    check(st == 200, "fixture %s GET /api/config 200" % name)
+    if not has_input:
+        check(g.get("exists") is False and g.get("etag") == "missing", "fixture %s missing etag" % name)
+    with open(ch_path, "r", encoding="utf-8") as f:
+        changes = json.load(f)
+    body = json.dumps({"base_etag": g["etag"], "changes": changes}).encode("utf-8")
+    hdrs = [
+        ("Origin", origin),
+        ("X-CW-Write-Token", tok),
+        ("Content-Type", "application/json; charset=utf-8"),
+        ("Content-Length", str(len(body))),
+    ]
+    st, _, b = raw_req(port, "POST", "/api/config", hdrs, body)
+    resp = json.loads(b.decode("utf-8"))
+    if os.path.isfile(err_path):
+        with open(err_path, "r", encoding="utf-8") as f:
+            exp_err = f.read().strip()
+        check(st == 400 and resp.get("code") == "INVALID_ARGUMENT", "fixture %s expected 400 INVALID_ARGUMENT, got %s %r" % (name, st, resp))
+        check(exp_err in str(resp.get("error", "")), "fixture %s error %r missing %r" % (name, resp.get("error"), exp_err))
+    else:
+        check(st == 200, "fixture %s expected 200, got %s %r" % (name, st, resp))
+        with open(cfg_file, "rb") as f:
+            actual = f.read()
+        with open(exp_path, "rb") as f:
+            expected = f.read()
+        if has_input:
+            check(actual == expected, "fixture %s byte mismatch" % name)
+        else:
+            check(actual.replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n"), "fixture %s seeded mismatch" % name)
+
+# 4. HTTP guard & conflict cases
+with open(cfg_file, "wb") as f:
+    f.write(b'[default]\nmodel = "base"\n')
+st, _, b = raw_req(port, "GET", "/api/config")
+good_etag = json.loads(b.decode("utf-8"))["etag"]
+valid_body = json.dumps({"base_etag": good_etag, "changes": [{"section": "default", "key": "model", "value": "gpt-next"}]}).encode("utf-8")
+
+# 4a. Etag conflict
+conflict_body = json.dumps({"base_etag": "0" * 64, "changes": [{"section": "default", "key": "model", "value": "gpt-next"}]}).encode("utf-8")
+st, _, b = raw_req(port, "POST", "/api/config", [("Origin", origin), ("X-CW-Write-Token", tok), ("Content-Type", "application/json"), ("Content-Length", str(len(conflict_body)))], conflict_body)
+check(st == 409 and json.loads(b).get("code") == "CONFLICT", "etag conflict -> 409 CONFLICT, got %s" % st)
+
+# 4b. Wrong token
+st, _, b = raw_req(port, "POST", "/api/config", [("Origin", origin), ("X-CW-Write-Token", "0" * 64), ("Content-Type", "application/json"), ("Content-Length", str(len(valid_body)))], valid_body)
+check(st == 403 and json.loads(b).get("code") == "FORBIDDEN", "wrong token -> 403 FORBIDDEN, got %s" % st)
+
+# 4c. Wrong or missing Origin
+st, _, b = raw_req(port, "POST", "/api/config", [("Origin", "http://evil.example"), ("X-CW-Write-Token", tok), ("Content-Type", "application/json"), ("Content-Length", str(len(valid_body)))], valid_body)
+check(st == 403 and json.loads(b).get("code") == "FORBIDDEN", "wrong origin -> 403 FORBIDDEN, got %s" % st)
+st, _, b = raw_req(port, "POST", "/api/config", [("X-CW-Write-Token", tok), ("Content-Type", "application/json"), ("Content-Length", str(len(valid_body)))], valid_body)
+check(st == 403 and json.loads(b).get("code") == "FORBIDDEN", "missing origin -> 403 FORBIDDEN, got %s" % st)
+
+# 4d. Wrong Content-Type
+st, _, b = raw_req(port, "POST", "/api/config", [("Origin", origin), ("X-CW-Write-Token", tok), ("Content-Type", "text/plain"), ("Content-Length", str(len(valid_body)))], valid_body)
+check(st == 415 and json.loads(b).get("code") == "INVALID_ARGUMENT", "wrong content-type -> 415, got %s" % st)
+
+# 4e. Oversize body (> 16 KiB)
+big_body = b"{" + b" " * 17000 + b"}"
+st, _, b = raw_req(port, "POST", "/api/config", [("Origin", origin), ("X-CW-Write-Token", tok), ("Content-Type", "application/json"), ("Content-Length", str(len(big_body)))], b"")
+check(st == 413 and json.loads(b).get("code") == "INVALID_ARGUMENT", "oversize body -> 413, got %s" % st)
+
+# 4f. Missing Content-Length / chunked
+st, _, b = raw_req(port, "POST", "/api/config", [("Origin", origin), ("X-CW-Write-Token", tok), ("Content-Type", "application/json"), ("Transfer-Encoding", "chunked")], b"0\r\n\r\n")
+check(st == 411 and json.loads(b).get("code") == "INVALID_ARGUMENT", "chunked body -> 411, got %s" % st)
+
+# 4g. OPTIONS returns 405 with per-route Allow
+st, hmap, _ = raw_req(port, "OPTIONS", "/api/config", [("Origin", origin)])
+check(st == 405 and "POST" in hmap.get("allow", ""), "OPTIONS /api/config -> 405 Allow POST, got %s %r" % (st, hmap.get("allow")))
+st, hmap, _ = raw_req(port, "OPTIONS", "/api/meta", [("Origin", origin)])
+check(st == 405 and "POST" not in hmap.get("allow", ""), "OPTIONS /api/meta -> 405 Allow GET, HEAD, got %s %r" % (st, hmap.get("allow")))
+
+# 4h. Disabled config (CODEX_WORKER_CONFIG="")
+st, _, b = raw_req(disabled_port, "GET", "/api/meta")
+dtok = json.loads(b.decode("utf-8")).get("write_token", "")
+st, _, b = raw_req(disabled_port, "GET", "/api/config")
+dsnap = json.loads(b.decode("utf-8"))
+check(st == 200 and dsnap.get("disabled") is True and dsnap.get("writable") is False, "disabled GET /api/config")
+dbody = json.dumps({"base_etag": "missing", "changes": [{"section": "default", "key": "model", "value": "gpt-x"}]}).encode("utf-8")
+st, _, b = raw_req(disabled_port, "POST", "/api/config", [("Origin", "http://127.0.0.1:%d" % disabled_port), ("X-CW-Write-Token", dtok), ("Content-Type", "application/json"), ("Content-Length", str(len(dbody)))], dbody)
+check(st == 403 and json.loads(b).get("code") == "DISABLED", "disabled POST /api/config -> 403 DISABLED, got %s" % st)
+
+if fails:
+    sys.stderr.write("\n".join(fails) + "\n")
+    sys.exit(1)
+print("OK %d" % checks)
+PY
+)"
+      runner_rc=$?
+    else
+      runner_out="$(node - "$port" "$cfg_file" "$disabled_port" "$fixtures_dir" <<'JS' 2>&1
+const fs = require('fs');
+const net = require('net');
+const path = require('path');
+
+const port = Number(process.argv[2]);
+const cfgFile = process.argv[3];
+const disabledPort = Number(process.argv[4]);
+const fixturesDir = process.argv[5];
+
+function rawReq(p, method, reqPath, headers = [], body = Buffer.alloc(0)) {
+  return new Promise((resolve, reject) => {
+    const hdrs = [`${method} ${reqPath} HTTP/1.1`, `Host: 127.0.0.1:${p}`];
+    for (const [k, v] of headers) hdrs.push(`${k}: ${v}`);
+    hdrs.push('Connection: close');
+    const payload = Buffer.concat([Buffer.from(hdrs.join('\r\n') + '\r\n\r\n', 'ascii'), body]);
+    const sock = net.createConnection({ host: '127.0.0.1', port: p });
+    sock.setTimeout(10000, () => { sock.destroy(); reject(new Error('timeout')); });
+    const chunks = [];
+    sock.on('connect', () => sock.write(payload));
+    sock.on('data', (c) => chunks.push(c));
+    sock.on('error', reject);
+    sock.on('end', () => {
+      const raw = Buffer.concat(chunks);
+      const sep = raw.indexOf('\r\n\r\n');
+      const head = (sep >= 0 ? raw.subarray(0, sep) : raw).toString('ascii');
+      const bdata = sep >= 0 ? raw.subarray(sep + 4) : Buffer.alloc(0);
+      const lines = head.split('\r\n');
+      const status = Number((lines[0] || '').split(' ')[1] || '0');
+      const hmap = {};
+      for (const ln of lines.slice(1)) {
+        const idx = ln.indexOf(':');
+        if (idx >= 0) hmap[ln.slice(0, idx).trim().toLowerCase()] = ln.slice(idx + 1).trim();
+      }
+      resolve({ status, headers: hmap, body: bdata });
+    });
+  });
+}
+
+(async () => {
+  const fails = [];
+  let checks = 0;
+  const check = (cond, msg) => { checks += 1; if (!cond) fails.push(msg); };
+
+  let r = await rawReq(port, 'GET', '/api/meta');
+  const meta = JSON.parse(r.body.toString('utf8'));
+  check(r.status === 200 && meta.config_supported === true, '/api/meta config_supported=true');
+  const tok = meta.write_token || '';
+  check(typeof tok === 'string' && /^[0-9a-f]{64}$/.test(tok), '/api/meta write_token 64-hex');
+
+  r = await rawReq(port, 'GET', '/api/config');
+  const snap = JSON.parse(r.body.toString('utf8'));
+  check(r.status === 200, 'GET /api/config 200');
+  check(snap.codex_defaults && snap.codex_defaults.model === 'gpt-codex-default', 'codex_defaults.model');
+  check(snap.codex_defaults && snap.codex_defaults.effort === 'medium', 'codex_defaults.effort');
+  check(Array.isArray(snap.models) && snap.models.length === 1 && snap.models[0].slug === 'gpt-6.2-sol', 'models filtered');
+
+  const origin = `http://127.0.0.1:${port}`;
+  for (const name of fs.readdirSync(fixturesDir).sort()) {
+    const cdir = path.join(fixturesDir, name);
+    if (!fs.statSync(cdir).isDirectory()) continue;
+    const inPath = path.join(cdir, 'input.toml');
+    const chPath = path.join(cdir, 'changes.json');
+    const expPath = path.join(cdir, 'expected.toml');
+    const errPath = path.join(cdir, 'expected-error.txt');
+    const hasInput = fs.existsSync(inPath);
+    if (hasInput) fs.writeFileSync(cfgFile, fs.readFileSync(inPath));
+    else if (fs.existsSync(cfgFile)) fs.unlinkSync(cfgFile);
+    r = await rawReq(port, 'GET', '/api/config');
+    const g = JSON.parse(r.body.toString('utf8'));
+    check(r.status === 200, `fixture ${name} GET 200`);
+    if (!hasInput) check(g.exists === false && g.etag === 'missing', `fixture ${name} missing etag`);
+    const changes = JSON.parse(fs.readFileSync(chPath, 'utf8'));
+    const body = Buffer.from(JSON.stringify({ base_etag: g.etag, changes }), 'utf8');
+    r = await rawReq(port, 'POST', '/api/config', [
+      ['Origin', origin], ['X-CW-Write-Token', tok],
+      ['Content-Type', 'application/json; charset=utf-8'], ['Content-Length', String(body.length)],
+    ], body);
+    const resp = JSON.parse(r.body.toString('utf8'));
+    if (fs.existsSync(errPath)) {
+      const expErr = fs.readFileSync(errPath, 'utf8').trim();
+      check(r.status === 400 && resp.code === 'INVALID_ARGUMENT', `fixture ${name} expected 400`);
+      check(String(resp.error || '').includes(expErr), `fixture ${name} err mismatch`);
+    } else {
+      check(r.status === 200, `fixture ${name} expected 200, got ${r.status}`);
+      const actual = fs.readFileSync(cfgFile);
+      const expected = fs.readFileSync(expPath);
+      if (hasInput) check(actual.equals(expected), `fixture ${name} byte mismatch`);
+      else check(actual.toString('utf8').replace(/\r\n/g, '\n') === expected.toString('utf8').replace(/\r\n/g, '\n'), `fixture ${name} seeded mismatch`);
+    }
+  }
+
+  fs.writeFileSync(cfgFile, '[default]\nmodel = "base"\n', 'utf8');
+  r = await rawReq(port, 'GET', '/api/config');
+  const goodEtag = JSON.parse(r.body.toString('utf8')).etag;
+  const validBody = Buffer.from(JSON.stringify({ base_etag: goodEtag, changes: [{ section: 'default', key: 'model', value: 'gpt-next' }] }), 'utf8');
+  const conflictBody = Buffer.from(JSON.stringify({ base_etag: '0'.repeat(64), changes: [{ section: 'default', key: 'model', value: 'gpt-next' }] }), 'utf8');
+
+  r = await rawReq(port, 'POST', '/api/config', [['Origin', origin], ['X-CW-Write-Token', tok], ['Content-Type', 'application/json'], ['Content-Length', String(conflictBody.length)]], conflictBody);
+  check(r.status === 409 && JSON.parse(r.body.toString('utf8')).code === 'CONFLICT', 'etag conflict');
+  r = await rawReq(port, 'POST', '/api/config', [['Origin', origin], ['X-CW-Write-Token', '0'.repeat(64)], ['Content-Type', 'application/json'], ['Content-Length', String(validBody.length)]], validBody);
+  check(r.status === 403 && JSON.parse(r.body.toString('utf8')).code === 'FORBIDDEN', 'wrong token');
+  r = await rawReq(port, 'POST', '/api/config', [['Origin', 'http://evil.example'], ['X-CW-Write-Token', tok], ['Content-Type', 'application/json'], ['Content-Length', String(validBody.length)]], validBody);
+  check(r.status === 403 && JSON.parse(r.body.toString('utf8')).code === 'FORBIDDEN', 'wrong origin');
+  r = await rawReq(port, 'POST', '/api/config', [['X-CW-Write-Token', tok], ['Content-Type', 'application/json'], ['Content-Length', String(validBody.length)]], validBody);
+  check(r.status === 403 && JSON.parse(r.body.toString('utf8')).code === 'FORBIDDEN', 'missing origin');
+  r = await rawReq(port, 'POST', '/api/config', [['Origin', origin], ['X-CW-Write-Token', tok], ['Content-Type', 'text/plain'], ['Content-Length', String(validBody.length)]], validBody);
+  check(r.status === 415 && JSON.parse(r.body.toString('utf8')).code === 'INVALID_ARGUMENT', 'wrong content-type');
+  r = await rawReq(port, 'POST', '/api/config', [['Origin', origin], ['X-CW-Write-Token', tok], ['Content-Type', 'application/json'], ['Content-Length', '17002']], Buffer.alloc(0));
+  check(r.status === 413 && JSON.parse(r.body.toString('utf8')).code === 'INVALID_ARGUMENT', 'oversize body');
+  r = await rawReq(port, 'POST', '/api/config', [['Origin', origin], ['X-CW-Write-Token', tok], ['Content-Type', 'application/json'], ['Transfer-Encoding', 'chunked']], Buffer.from('0\r\n\r\n'));
+  check(r.status === 411 && JSON.parse(r.body.toString('utf8')).code === 'INVALID_ARGUMENT', 'chunked body');
+  r = await rawReq(port, 'OPTIONS', '/api/config', [['Origin', origin]]);
+  check(r.status === 405 && String(r.headers.allow || '').includes('POST'), 'OPTIONS /api/config');
+  r = await rawReq(port, 'OPTIONS', '/api/meta', [['Origin', origin]]);
+  check(r.status === 405 && !String(r.headers.allow || '').includes('POST'), 'OPTIONS /api/meta');
+
+  r = await rawReq(disabledPort, 'GET', '/api/meta');
+  const dtok = JSON.parse(r.body.toString('utf8')).write_token || '';
+  r = await rawReq(disabledPort, 'GET', '/api/config');
+  const dsnap = JSON.parse(r.body.toString('utf8'));
+  check(r.status === 200 && dsnap.disabled === true && dsnap.writable === false, 'disabled GET /api/config');
+  const dbody = Buffer.from(JSON.stringify({ base_etag: 'missing', changes: [{ section: 'default', key: 'model', value: 'gpt-x' }] }), 'utf8');
+  r = await rawReq(disabledPort, 'POST', '/api/config', [['Origin', `http://127.0.0.1:${disabledPort}`], ['X-CW-Write-Token', dtok], ['Content-Type', 'application/json'], ['Content-Length', String(dbody.length)]], dbody);
+  check(r.status === 403 && JSON.parse(r.body.toString('utf8')).code === 'DISABLED', 'disabled POST /api/config');
+
+  if (fails.length) { process.stderr.write(fails.join('\n') + '\n'); process.exit(1); }
+  console.log(`OK ${checks}`);
+})().catch((e) => { console.error(e); process.exit(1); });
+JS
+)"
+      runner_rc=$?
+    fi
+    set -e
+    assert_eq "$runner_rc" "0" "--serve ($label) /api/config fixtures and write guards pass (${runner_out})"
+  }
+
   run_serve_suite() {
     local label="$1"
     local runtime_name="$2"
     local path_prefix="$3"
     local entry_script="$4"
-    local port log_file pid ready=0
+    local port log_file pid ready=0 cfg_file
 
     port="$(pick_free_port)"
     log_file="$TMP_ROOT/serve-${label}.log"
+    cfg_file="$TMP_ROOT/serve-config-${label}.toml"
+    rm -f -- "$cfg_file"
     if [[ -n "$path_prefix" ]]; then
-      CODEX_HOME="$FAKE_CODEX_HOME" PATH="$path_prefix:$PATH" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --port "$port" >"$log_file" 2>&1 &
+      CODEX_WORKER_CONFIG="$cfg_file" CODEX_HOME="$FAKE_CODEX_HOME" PATH="$path_prefix:$PATH" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --port "$port" >"$log_file" 2>&1 &
     else
-      CODEX_HOME="$FAKE_CODEX_HOME" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --port "$port" >"$log_file" 2>&1 &
+      CODEX_WORKER_CONFIG="$cfg_file" CODEX_HOME="$FAKE_CODEX_HOME" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --port "$port" >"$log_file" 2>&1 &
     fi
     pid=$!
     track_serve_pid "$pid"
@@ -893,12 +1227,14 @@ RJSONL
       assert_eq "$(head -n 1 <<<"$root_res")" "200" "--serve ($label) GET / returns 200"
       assert_contains "$root_res" "Codex Worker Audit" "--serve ($label) GET / returns the dashboard page"
       assert_contains "$root_res" "default-src 'none'" "--serve ($label) dashboard sends a restrictive CSP"
-      assert_contains "$root_res" "retryBtn" "--serve ($label) dashboard keeps retry button on http load error"
+      assert_contains "$root_res" '<div id="root"></div>' "--serve ($label) dashboard serves the unified React UI bundle"
 
       meta_res="$(http_req "$port" api/meta | tr -d ' ')"
       assert_contains "$meta_res" '"exists":true' "--serve ($label) /api/meta reports ledger exists"
       assert_contains "$meta_res" '"sessions_enabled":true' "--serve ($label) /api/meta reports sessions_enabled by default"
       assert_contains "$meta_res" '"active_supported":true' "--serve ($label) /api/meta reports active_supported"
+      assert_contains "$meta_res" '"config_supported":true' "--serve ($label) /api/meta reports config_supported"
+      assert_contains "$meta_res" '"write_token":"' "--serve ($label) /api/meta exposes write_token"
       assert_contains "$meta_res" '"server":"audit_codex.sh"' "--serve ($label) /api/meta identifies the server"
       assert_contains "$meta_res" '/skills/codex-worker/scripts/audit_codex.sh"' "--serve ($label) /api/meta reports its own script_path"
       assert_contains "$meta_res" "\"runtime\":\"$runtime_name\"" "--serve ($label) /api/meta reports expected runtime"
@@ -907,6 +1243,7 @@ RJSONL
       assert_contains "$ledger_res" "application/x-ndjson" "--serve ($label) /api/ledger is NDJSON"
       assert_contains "$ledger_res" "$RUN_ID_1" "--serve ($label) /api/ledger includes run 1"
       assert_contains "$ledger_res" "$RUN_ID_4" "--serve ($label) /api/ledger includes run 4"
+      assert_contains "$ledger_res" '"claude_session_title":"Serve Ledger Claude Title"' "--serve ($label) /api/ledger passes claude_session_title through"
 
       run1_res="$(http_req "$port" "api/run?id=$RUN_ID_1")"
       assert_eq "$(head -n 1 <<<"$run1_res")" "200" "--serve ($label) /api/run returns 200 for a known run"
@@ -1055,9 +1392,9 @@ RJSONL
       local ns_port ns_pid ns_ready=0 ns_meta ns_trc
       ns_port="$(pick_free_port)"
       if [[ -n "$path_prefix" ]]; then
-        CODEX_HOME="$FAKE_CODEX_HOME" PATH="$path_prefix:$PATH" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --no-sessions --port "$ns_port" >"$TMP_ROOT/serve-nosess-${label}.log" 2>&1 &
+        CODEX_WORKER_CONFIG="" CODEX_HOME="$FAKE_CODEX_HOME" PATH="$path_prefix:$PATH" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --no-sessions --port "$ns_port" >"$TMP_ROOT/serve-nosess-${label}.log" 2>&1 &
       else
-        CODEX_HOME="$FAKE_CODEX_HOME" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --no-sessions --port "$ns_port" >"$TMP_ROOT/serve-nosess-${label}.log" 2>&1 &
+        CODEX_WORKER_CONFIG="" CODEX_HOME="$FAKE_CODEX_HOME" bash "$entry_script" --dir "$AUDIT_DIR" --serve --no-open --no-sessions --port "$ns_port" >"$TMP_ROOT/serve-nosess-${label}.log" 2>&1 &
       fi
       ns_pid=$!
       track_serve_pid "$ns_pid"
@@ -1073,6 +1410,7 @@ RJSONL
         assert_contains "$ns_trc" '"enabled":false' "--serve --no-sessions ($label) /api/trace reports enabled=false"
         assert_contains "$ns_trc" '"reason":"disabled"' "--serve --no-sessions ($label) /api/trace reports reason=disabled"
         assert_not_contains "$ns_trc" "TRACE_CMD_OK" "--serve --no-sessions ($label) never reads rollout files"
+        run_config_http_suite "$port" "$cfg_file" "$ns_port" "$label"
       fi
       stop_serve_pid "$ns_pid"
     fi
@@ -1229,6 +1567,360 @@ RJSONL
     fi
     stop_serve_pid "$REUSE_PID"
   fi
+
+  # 15. Antigravity conversation title lookup (loopback ConversationService) and --label persistence.
+  TITLE_AUDIT="$TMP_ROOT/audit-title-label"
+  LS_PORT="$(pick_free_port)"
+  LS_LOG="$TMP_ROOT/mock-ls-calls.log"
+  : >"$LS_LOG"
+  if [[ -n "$TEST_NODE" ]]; then
+    "$TEST_NODE" -e '
+      const fs = require("fs");
+      const http = require("http");
+      const port = Number(process.argv[1]);
+      const logFile = process.argv[2];
+      const counts = new Map();
+      const server = http.createServer((req, res) => {
+        if (req.method !== "POST" || req.url !== "/product.v1.ConversationService/GetConversation") {
+          res.writeHead(404); res.end("{}"); return;
+        }
+        const token = req.headers["x-antigravity-csrf-token"] || "";
+        const proto = req.headers["connect-protocol-version"] || "";
+        let body = "";
+        req.on("data", (c) => { body += c; });
+        req.on("end", () => {
+          let cid = "";
+          try { cid = JSON.parse(body).conversationId || ""; } catch {}
+          const n = (counts.get(cid) || 0) + 1;
+          counts.set(cid, n);
+          fs.appendFileSync(logFile, `${cid}|${token}|${proto}|${n}\n`);
+          if (token !== "test-csrf-secret") {
+            res.writeHead(403, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ code: "permission_denied" }));
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          if (cid === "conv-immediate-1111") {
+            res.end(JSON.stringify({
+              id: cid,
+              annotations: { title: "Billing API Refactor" },
+              state: { summary: "Fallback prompt summary" }
+            }));
+          } else if (cid === "conv-upgrade-2222") {
+            if (n === 1) {
+              res.end(JSON.stringify({
+                id: cid,
+                annotations: { title: "" },
+                state: { summary: "First turn raw prompt summary" }
+              }));
+            } else {
+              res.end(JSON.stringify({
+                id: cid,
+                annotations: { title: "Final Upgraded Title" },
+                state: { summary: "First turn raw prompt summary" }
+              }));
+            }
+          } else {
+            res.writeHead(404, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ code: "not_found" }));
+          }
+        });
+      });
+      server.listen(port, "127.0.0.1", () => console.log("READY"));
+    ' "$LS_PORT" "$LS_LOG" >"$TMP_ROOT/mock-ls.out" 2>&1 &
+  else
+    "$TEST_PYTHON" -I -u -c '
+import http.server, json, sys
+port = int(sys.argv[1])
+log_file = sys.argv[2]
+counts = {}
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_POST(self):
+        if self.path != "/product.v1.ConversationService/GetConversation":
+            self.send_response(404); self.end_headers(); return
+        nbytes = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(nbytes).decode("utf-8", "replace")
+        token = self.headers.get("x-antigravity-csrf-token", "")
+        proto = self.headers.get("Connect-Protocol-Version", "")
+        try: cid = json.loads(body).get("conversationId", "")
+        except Exception: cid = ""
+        n = counts.get(cid, 0) + 1
+        counts[cid] = n
+        with open(log_file, "a", encoding="utf-8") as f:
+            f.write(f"{cid}|{token}|{proto}|{n}\n")
+        if token != "test-csrf-secret":
+            self.send_response(403); self.end_headers(); return
+        if cid == "conv-immediate-1111":
+            payload = {"id": cid, "annotations": {"title": "Billing API Refactor"}, "state": {"summary": "Fallback prompt summary"}}
+        elif cid == "conv-upgrade-2222":
+            title = "" if n == 1 else "Final Upgraded Title"
+            payload = {"id": cid, "annotations": {"title": title}, "state": {"summary": "First turn raw prompt summary"}}
+        else:
+            self.send_response(404); self.end_headers(); return
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+srv = http.server.HTTPServer(("127.0.0.1", port), H)
+print("READY", flush=True)
+srv.serve_forever()
+' "$LS_PORT" "$LS_LOG" >"$TMP_ROOT/mock-ls.out" 2>&1 &
+  fi
+  LS_PID=$!
+  track_serve_pid "$LS_PID"
+  LS_READY=0
+  for _ in $(seq 1 50); do
+    if grep -q "READY" "$TMP_ROOT/mock-ls.out" 2>/dev/null; then
+      LS_READY=1
+      break
+    fi
+    sleep 0.1
+  done
+  assert_eq "$LS_READY" "1" "mock ConversationService starts on loopback"
+
+  if [[ "$LS_READY" -eq 1 ]]; then
+    # 15a. Official annotations.title fetched at start (no redundant second call on finish) + CJK --label
+    TITLE_OUT_1="$(
+      PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+      CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$TITLE_AUDIT" \
+      ANTIGRAVITY_AGENT="1" ANTIGRAVITY_CONVERSATION_ID="conv-immediate-1111" \
+      ANTIGRAVITY_LS_ADDRESS="127.0.0.1:$LS_PORT" ANTIGRAVITY_CSRF_TOKEN="test-csrf-secret" \
+      bash "$WRAPPER" --scene backend --label $'Backend:\n  账单服务重构' --cwd "$REPO_A" --prompt "Refactor billing"
+    )"
+    TITLE_RUN_1="$(grep -m1 '^run_id:' <<<"$TITLE_OUT_1" | sed 's/^run_id:[[:space:]]*//')"
+    assert_contains "$TITLE_OUT_1" "label: Backend: 账单服务重构" "wrapper report prints sanitized UTF-8 label"
+    TITLE_LINE_1="$(grep -F "\"run_id\":\"$TITLE_RUN_1\"" "$TITLE_AUDIT/audit.jsonl")"
+    assert_contains "$TITLE_LINE_1" '"antigravity_conversation_title":"Billing API Refactor"' "audit.jsonl stores official annotations.title"
+    assert_contains "$TITLE_LINE_1" '"label":"Backend: 账单服务重构"' "audit.jsonl stores sanitized --label"
+    IMM_CALLS="$(grep -c '^conv-immediate-1111|test-csrf-secret|1|' "$LS_LOG" || true)"
+    assert_eq "$IMM_CALLS" "1" "ConversationService is only queried once when start already got official title"
+
+    # 15b. First-turn upgrade: start sees fallback state.summary in active/*.json, finish upgrades to annotations.title
+    UPGRADE_GATE="$TMP_ROOT/upgrade.gate"
+    UPGRADE_OUT_FILE="$TMP_ROOT/upgrade.out"
+    (
+      PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+      CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$TITLE_AUDIT" \
+      ANTIGRAVITY_AGENT="1" ANTIGRAVITY_CONVERSATION_ID="conv-upgrade-2222" \
+      ANTIGRAVITY_LS_ADDRESS="127.0.0.1:$LS_PORT" ANTIGRAVITY_CSRF_TOKEN="test-csrf-secret" \
+      MOCK_CODEX_GATE_FILE="$UPGRADE_GATE" \
+      bash "$WRAPPER" --scene plan --label "Plan: title upgrade check" --cwd "$REPO_A" --prompt "First turn prompt" \
+        >"$UPGRADE_OUT_FILE" 2>&1
+    ) &
+    UPGRADE_WRAP_PID=$!
+    ACTIVE_SEEN=""
+    for _ in $(seq 1 80); do
+      for f in "$TITLE_AUDIT/active"/*.json; do
+        [[ -f "$f" ]] || continue
+        ACTIVE_SEEN="$(cat "$f" 2>/dev/null || true)"
+        [[ -n "$ACTIVE_SEEN" ]] && break
+      done
+      [[ -n "$ACTIVE_SEEN" ]] && break
+      sleep 0.05
+    done
+    : >"$UPGRADE_GATE"
+    wait "$UPGRADE_WRAP_PID"
+    UPGRADE_OUT="$(cat "$UPGRADE_OUT_FILE")"
+    UPGRADE_RUN_ID="$(grep -m1 '^run_id:' <<<"$UPGRADE_OUT" | sed 's/^run_id:[[:space:]]*//')"
+    assert_contains "$ACTIVE_SEEN" '"antigravity_conversation_title":"First turn raw prompt summary"' "active record captures fallback state.summary at start"
+    assert_contains "$ACTIVE_SEEN" '"label":"Plan: title upgrade check"' "active record captures --label at start"
+    UPGRADE_LINE="$(grep -F "\"run_id\":\"$UPGRADE_RUN_ID\"" "$TITLE_AUDIT/audit.jsonl")"
+    assert_contains "$UPGRADE_LINE" '"antigravity_conversation_title":"Final Upgraded Title"' "final audit.jsonl upgrades fallback summary to official annotations.title"
+    UPG_CALLS="$(grep -c '^conv-upgrade-2222|test-csrf-secret|1|' "$LS_LOG" || true)"
+    assert_eq "$UPG_CALLS" "2" "ConversationService retries once on exit when start only saw fallback summary"
+
+    # 15c. audit_codex --show and --grep surface agy_title and label
+    SHOW_UPG="$(bash "$AUDITOR" --dir "$TITLE_AUDIT" --show "$UPGRADE_RUN_ID")"
+    assert_contains "$SHOW_UPG" "agy_title      : Final Upgraded Title" "--show prints Antigravity conversation title"
+    assert_contains "$SHOW_UPG" "label          : Plan: title upgrade check" "--show prints task label"
+    GREP_BY_TITLE="$(bash "$AUDITOR" --dir "$TITLE_AUDIT" --recent 10 --grep "Final Upgraded Title" --json)"
+    assert_contains "$GREP_BY_TITLE" "\"run_id\":\"$UPGRADE_RUN_ID\"" "--grep matches antigravity_conversation_title"
+    GREP_BY_LABEL="$(bash "$AUDITOR" --dir "$TITLE_AUDIT" --recent 10 --grep "账单服务重构" --json)"
+    assert_contains "$GREP_BY_LABEL" "\"run_id\":\"$TITLE_RUN_1\"" "--grep matches --label"
+
+    # 15d. Security loopback guard rejects non-loopback ANTIGRAVITY_LS_ADDRESS fail-open; Claude Code skips AGY lookup
+    NONLOOP_OUT="$(
+      PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+      CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$TITLE_AUDIT" \
+      ANTIGRAVITY_AGENT="1" ANTIGRAVITY_CONVERSATION_ID="conv-remote-3333" \
+      ANTIGRAVITY_LS_ADDRESS="example.com:80" ANTIGRAVITY_CSRF_TOKEN="never-leak-token" \
+      bash "$WRAPPER" --scene backend --cwd "$REPO_A" --prompt "Loopback guard"
+    )"
+    NONLOOP_RUN_ID="$(grep -m1 '^run_id:' <<<"$NONLOOP_OUT" | sed 's/^run_id:[[:space:]]*//')"
+    NONLOOP_LINE="$(grep -F "\"run_id\":\"$NONLOOP_RUN_ID\"" "$TITLE_AUDIT/audit.jsonl")"
+    assert_contains "$NONLOOP_LINE" '"antigravity_conversation_title":""' "non-loopback ANTIGRAVITY_LS_ADDRESS is rejected fail-open"
+
+    CC_LABEL_OUT="$(
+      PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+      CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$TITLE_AUDIT" \
+      CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="cc-label-sess-1" \
+      bash "$WRAPPER" --scene review.l1 --label "Review: auth guard" --cwd "$REPO_A" --prompt "Claude Code label"
+    )"
+    CC_LABEL_RUN_ID="$(grep -m1 '^run_id:' <<<"$CC_LABEL_OUT" | sed 's/^run_id:[[:space:]]*//')"
+    CC_LABEL_LINE="$(grep -F "\"run_id\":\"$CC_LABEL_RUN_ID\"" "$TITLE_AUDIT/audit.jsonl")"
+    assert_contains "$CC_LABEL_LINE" '"caller":"claude-code"' "Claude Code run keeps claude-code caller"
+    assert_contains "$CC_LABEL_LINE" '"label":"Review: auth guard"' "Claude Code run records --label"
+    assert_contains "$CC_LABEL_LINE" '"antigravity_conversation_title":""' "Claude Code run leaves antigravity_conversation_title empty"
+  fi
+  stop_serve_pid "$LS_PID"
+
+  # 16. Claude Code session title capture (ai-title, custom-title precedence, mid-run append, sanitization, symlink guard, --show, --grep, --recent --json)
+  CC_TITLE_AUDIT="$TMP_ROOT/audit-cc-title"
+  CC_CFG="$TMP_ROOT/claude-cfg"
+  CC_PROJ_A="$CC_CFG/projects/project-alpha"
+  CC_PROJ_B="$CC_CFG/projects/project-beta"
+  mkdir -p -- "$CC_PROJ_A" "$CC_PROJ_B"
+
+  # 16a. Transcript with only ai-title: captured in both active record and final ledger
+  CC_SID_AI="11111111-1111-4111-8111-111111111111"
+  printf '{"type":"user","message":"hello"}\n{"type":"ai-title","aiTitle":"Auto Generated Claude Title","sessionId":"%s"}\n' "$CC_SID_AI" \
+    >"$CC_PROJ_A/${CC_SID_AI}.jsonl"
+  CC_AI_GATE="$TMP_ROOT/cc-ai.gate"
+  CC_AI_OUT_FILE="$TMP_ROOT/cc-ai.out"
+  (
+    PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+    CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+    CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_AI" CLAUDE_CONFIG_DIR="$CC_CFG" \
+    MOCK_CODEX_GATE_FILE="$CC_AI_GATE" \
+    bash "$WRAPPER" --scene plan --cwd "$REPO_A" --prompt "Claude AI title" \
+      >"$CC_AI_OUT_FILE" 2>&1
+  ) &
+  CC_AI_PID=$!
+  CC_ACTIVE_AI=""
+  for _ in $(seq 1 80); do
+    for f in "$CC_TITLE_AUDIT/active"/*.json; do
+      [[ -f "$f" ]] || continue
+      CC_ACTIVE_AI="$(cat "$f" 2>/dev/null || true)"
+      [[ -n "$CC_ACTIVE_AI" ]] && break
+    done
+    [[ -n "$CC_ACTIVE_AI" ]] && break
+    sleep 0.05
+  done
+  : >"$CC_AI_GATE"
+  wait "$CC_AI_PID"
+  CC_AI_OUT="$(cat "$CC_AI_OUT_FILE")"
+  CC_AI_RUN="$(grep -m1 '^run_id:' <<<"$CC_AI_OUT" | sed 's/^run_id:[[:space:]]*//')"
+  assert_contains "$CC_ACTIVE_AI" '"claude_session_title":"Auto Generated Claude Title"' "active record captures Claude ai-title at start"
+  CC_AI_LINE="$(grep -F "\"run_id\":\"$CC_AI_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+  assert_contains "$CC_AI_LINE" '"claude_session_title":"Auto Generated Claude Title"' "ledger record captures Claude ai-title"
+
+  # 16b. custom-title wins over ai-title; mismatched sessionId is ignored; malformed lines are skipped
+  CC_SID_CUST="22222222-2222-4222-8222-222222222222"
+  cat >"$CC_PROJ_A/${CC_SID_CUST}.jsonl" <<EOF
+{not valid json at all
+{"type":"ai-title","aiTitle":"Initial AI Title","sessionId":"$CC_SID_CUST"}
+{"type":"custom-title","customTitle":"Renamed User Title","sessionId":"$CC_SID_CUST"}
+{"type":"custom-title","customTitle":"Other Session Title","sessionId":"99999999-9999-4999-8999-999999999999"}
+{"type":"ai-title","aiTitle":"Later AI Title","sessionId":"$CC_SID_CUST"}
+EOF
+  CC_CUST_OUT="$(
+    PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+    CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+    CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_CUST" CLAUDE_CONFIG_DIR="$CC_CFG" \
+    bash "$WRAPPER" --scene backend --cwd "$REPO_A" --prompt "Claude custom title"
+  )"
+  CC_CUST_RUN="$(grep -m1 '^run_id:' <<<"$CC_CUST_OUT" | sed 's/^run_id:[[:space:]]*//')"
+  CC_CUST_LINE="$(grep -F "\"run_id\":\"$CC_CUST_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+  assert_contains "$CC_CUST_LINE" '"claude_session_title":"Renamed User Title"' "custom-title wins over ai-title and ignores mismatched sessionId"
+
+  # 16c. Title appended between start and finish is captured on ledger write
+  CC_SID_LATE="33333333-3333-4333-8333-333333333333"
+  printf '{"type":"user","message":"first turn"}\n' >"$CC_PROJ_A/${CC_SID_LATE}.jsonl"
+  CC_LATE_GATE="$TMP_ROOT/cc-late.gate"
+  CC_LATE_OUT_FILE="$TMP_ROOT/cc-late.out"
+  (
+    PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+    CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+    CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_LATE" CLAUDE_CONFIG_DIR="$CC_CFG" \
+    MOCK_CODEX_GATE_FILE="$CC_LATE_GATE" \
+    bash "$WRAPPER" --scene review.l1 --cwd "$REPO_A" --prompt "Claude late title" \
+      >"$CC_LATE_OUT_FILE" 2>&1
+  ) &
+  CC_LATE_PID=$!
+  CC_ACTIVE_LATE=""
+  for _ in $(seq 1 80); do
+    for f in "$CC_TITLE_AUDIT/active"/*.json; do
+      [[ -f "$f" ]] || continue
+      CC_ACTIVE_LATE="$(cat "$f" 2>/dev/null || true)"
+      [[ -n "$CC_ACTIVE_LATE" ]] && break
+    done
+    [[ -n "$CC_ACTIVE_LATE" ]] && break
+    sleep 0.05
+  done
+  printf '{"type":"ai-title","aiTitle":"Late Generated Title","sessionId":"%s"}\n' "$CC_SID_LATE" \
+    >>"$CC_PROJ_A/${CC_SID_LATE}.jsonl"
+  : >"$CC_LATE_GATE"
+  wait "$CC_LATE_PID"
+  CC_LATE_OUT="$(cat "$CC_LATE_OUT_FILE")"
+  CC_LATE_RUN="$(grep -m1 '^run_id:' <<<"$CC_LATE_OUT" | sed 's/^run_id:[[:space:]]*//')"
+  assert_contains "$CC_ACTIVE_LATE" '"claude_session_title":""' "active record has empty title before transcript title is written"
+  CC_LATE_LINE="$(grep -F "\"run_id\":\"$CC_LATE_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+  assert_contains "$CC_LATE_LINE" '"claude_session_title":"Late Generated Title"' "final ledger picks up title appended during run"
+
+  # 16d. Non-UUID id, missing file, control chars / >120 chars sanitization, and symlink escape guard
+  CC_SID_BAD="not-a-uuid"
+  printf '{"type":"ai-title","aiTitle":"Should Not Read","sessionId":"not-a-uuid"}\n' >"$CC_PROJ_A/${CC_SID_BAD}.jsonl"
+  CC_BAD_OUT="$(
+    PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+    CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+    CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_BAD" CLAUDE_CONFIG_DIR="$CC_CFG" \
+    bash "$WRAPPER" --scene review.l1 --cwd "$REPO_A" --prompt "Non-UUID session"
+  )"
+  CC_BAD_RUN="$(grep -m1 '^run_id:' <<<"$CC_BAD_OUT" | sed 's/^run_id:[[:space:]]*//')"
+  CC_BAD_LINE="$(grep -F "\"run_id\":\"$CC_BAD_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+  assert_contains "$CC_BAD_LINE" '"claude_session_title":""' "non-UUID CLAUDE_CODE_SESSION_ID skips lookup"
+
+  CC_SID_MISS="44444444-4444-4444-8444-444444444444"
+  CC_MISS_OUT="$(
+    PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+    CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+    CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_MISS" CLAUDE_CONFIG_DIR="$CC_CFG" \
+    bash "$WRAPPER" --scene review.l1 --cwd "$REPO_A" --prompt "Missing transcript"
+  )"
+  CC_MISS_RUN="$(grep -m1 '^run_id:' <<<"$CC_MISS_OUT" | sed 's/^run_id:[[:space:]]*//')"
+  CC_MISS_LINE="$(grep -F "\"run_id\":\"$CC_MISS_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+  assert_contains "$CC_MISS_LINE" '"claude_session_title":""' "missing transcript fails open with empty title"
+
+  CC_SID_LONG="55555555-5555-4555-8555-555555555555"
+  LONG_RAW="Line1\n\tLine2 $(printf 'x%.0s' $(seq 1 140))"
+  printf '{"type":"custom-title","customTitle":"%s","sessionId":"%s"}\n' "$LONG_RAW" "$CC_SID_LONG" \
+    >"$CC_PROJ_A/${CC_SID_LONG}.jsonl"
+  CC_LONG_OUT="$(
+    PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+    CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+    CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_LONG" CLAUDE_CONFIG_DIR="$CC_CFG" \
+    bash "$WRAPPER" --scene review.l1 --cwd "$REPO_A" --prompt "Long control title"
+  )"
+  CC_LONG_RUN="$(grep -m1 '^run_id:' <<<"$CC_LONG_OUT" | sed 's/^run_id:[[:space:]]*//')"
+  CC_LONG_LINE="$(grep -F "\"run_id\":\"$CC_LONG_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+  assert_contains "$CC_LONG_LINE" '"claude_session_title":"Line1 Line2 ' "control chars in claude_session_title are collapsed to single line"
+  assert_contains "$CC_LONG_LINE" '..."' "overlong claude_session_title is truncated to 120 chars with ellipsis"
+
+  CC_SID_SYM="66666666-6666-4666-8666-666666666666"
+  CC_OUTSIDE="$TMP_ROOT/outside-transcript.jsonl"
+  printf '{"type":"ai-title","aiTitle":"Escaped Symlink Title","sessionId":"%s"}\n' "$CC_SID_SYM" >"$CC_OUTSIDE"
+  ln -s "$CC_OUTSIDE" "$CC_PROJ_B/${CC_SID_SYM}.jsonl"
+  if [[ -L "$CC_PROJ_B/${CC_SID_SYM}.jsonl" ]]; then
+    CC_SYM_OUT="$(
+      PATH="$FAKE_BIN:$PATH" TMPDIR="$RUN_TMP" \
+      CODEX_WORKER_CONFIG="" CODEX_WORKER_AUDIT="full" CODEX_WORKER_AUDIT_DIR="$CC_TITLE_AUDIT" \
+      CLAUDECODE="1" CLAUDE_CODE_SESSION_ID="$CC_SID_SYM" CLAUDE_CONFIG_DIR="$CC_CFG" \
+      bash "$WRAPPER" --scene review.l1 --cwd "$REPO_A" --prompt "Symlink outside projects"
+    )"
+    CC_SYM_RUN="$(grep -m1 '^run_id:' <<<"$CC_SYM_OUT" | sed 's/^run_id:[[:space:]]*//')"
+    CC_SYM_LINE="$(grep -F "\"run_id\":\"$CC_SYM_RUN\"" "$CC_TITLE_AUDIT/audit.jsonl")"
+    assert_contains "$CC_SYM_LINE" '"claude_session_title":""' "symlink pointing outside projects/ is skipped"
+  fi
+
+  # 16e. --show prints cc_title, --grep matches it, --recent --json passes it through
+  SHOW_CC_CUST="$(bash "$AUDITOR" --dir "$CC_TITLE_AUDIT" --show "$CC_CUST_RUN")"
+  assert_contains "$SHOW_CC_CUST" "cc_title       : Renamed User Title" "--show prints cc_title"
+  GREP_CC_TITLE="$(bash "$AUDITOR" --dir "$CC_TITLE_AUDIT" --recent 10 --grep "renamed user title" --json)"
+  assert_contains "$GREP_CC_TITLE" "\"run_id\":\"$CC_CUST_RUN\"" "--grep matches claude_session_title case-insensitively"
+  assert_contains "$GREP_CC_TITLE" '"claude_session_title":"Renamed User Title"' "--recent --json preserves claude_session_title"
 else
   echo "SKIP: --serve tests (neither python3 nor node available)"
 fi

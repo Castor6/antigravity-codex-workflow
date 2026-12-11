@@ -1,0 +1,12 @@
+[
+  {
+    "section": "default",
+    "key": "model",
+    "value": "gpt-seeded"
+  },
+  {
+    "section": "audit",
+    "key": "retention_days",
+    "value": "14"
+  }
+]

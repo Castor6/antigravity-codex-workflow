@@ -1,0 +1,12 @@
+[
+  {
+    "section": "default",
+    "key": "model",
+    "value": "gpt-7"
+  },
+  {
+    "section": "review.l1",
+    "key": "effort",
+    "value": "xhigh"
+  }
+]

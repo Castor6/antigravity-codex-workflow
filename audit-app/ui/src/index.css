@@ -1,0 +1,196 @@
+@import "tailwindcss";
+
+/*
+ * Semantic theme tokens backed by MCP Apps host CSS variables (applied by
+ * applyHostStyleVariables). Always keep fallbacks because hosts may omit tokens,
+ * and standalone `--serve` mode relies on these defaults.
+ */
+:root {
+  color-scheme: light dark;
+  --cw-bg-primary: var(--color-background-primary, #ffffff);
+  --cw-bg-secondary: var(--color-background-secondary, #f5f6f8);
+  --cw-bg-tertiary: var(--color-background-tertiary, #eceef2);
+  --cw-text-primary: var(--color-text-primary, #1b1f24);
+  --cw-text-secondary: var(--color-text-secondary, #59636e);
+  --cw-text-tertiary: var(--color-text-tertiary, #818b98);
+  --cw-border-primary: var(--color-border-primary, #d8dee4);
+  --cw-border-secondary: var(--color-border-secondary, #e6ebf1);
+  --cw-accent: var(--color-text-info, #3b5bdb);
+  --cw-accent-bg: var(--color-background-info, rgba(59, 91, 219, 0.1));
+  --cw-success: var(--color-text-success, #1a7f37);
+  --cw-success-bg: var(--color-background-success, rgba(26, 127, 55, 0.12));
+  --cw-warning: var(--color-text-warning, #9a6700);
+  --cw-warning-bg: var(--color-background-warning, rgba(154, 103, 0, 0.12));
+  --cw-danger: var(--color-text-danger, #cf222e);
+  --cw-danger-bg: var(--color-background-danger, rgba(207, 34, 46, 0.12));
+  --cw-violet: #8250df;
+  --cw-violet-bg: rgba(130, 80, 223, 0.12);
+  --cw-font-sans: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif);
+  --cw-font-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --cw-bg-primary: var(--color-background-primary, #0d1117);
+  --cw-bg-secondary: var(--color-background-secondary, #161b22);
+  --cw-bg-tertiary: var(--color-background-tertiary, #1f2630);
+  --cw-text-primary: var(--color-text-primary, #e6edf3);
+  --cw-text-secondary: var(--color-text-secondary, #9198a1);
+  --cw-text-tertiary: var(--color-text-tertiary, #6e7681);
+  --cw-border-primary: var(--color-border-primary, #30363d);
+  --cw-border-secondary: var(--color-border-secondary, #21262d);
+  --cw-accent: var(--color-text-info, #7c93ff);
+  --cw-accent-bg: var(--color-background-info, rgba(124, 147, 255, 0.16));
+  --cw-success: var(--color-text-success, #3fb950);
+  --cw-success-bg: var(--color-background-success, rgba(63, 185, 80, 0.16));
+  --cw-warning: var(--color-text-warning, #d29922);
+  --cw-warning-bg: var(--color-background-warning, rgba(210, 153, 34, 0.16));
+  --cw-danger: var(--color-text-danger, #f85149);
+  --cw-danger-bg: var(--color-background-danger, rgba(248, 81, 73, 0.16));
+  --cw-violet: #b392f0;
+  --cw-violet-bg: rgba(179, 146, 240, 0.16);
+}
+
+@theme inline {
+  --color-surface: var(--cw-bg-primary);
+  --color-surface-muted: var(--cw-bg-secondary);
+  --color-surface-subtle: var(--cw-bg-tertiary);
+  --color-ink: var(--cw-text-primary);
+  --color-ink-muted: var(--cw-text-secondary);
+  --color-ink-subtle: var(--cw-text-tertiary);
+  --color-line: var(--cw-border-primary);
+  --color-line-subtle: var(--cw-border-secondary);
+  --color-accent: var(--cw-accent);
+  --color-accent-soft: var(--cw-accent-bg);
+  --color-ok: var(--cw-success);
+  --color-ok-soft: var(--cw-success-bg);
+  --color-warn: var(--cw-warning);
+  --color-warn-soft: var(--cw-warning-bg);
+  --color-err: var(--cw-danger);
+  --color-err-soft: var(--cw-danger-bg);
+  --color-violet: var(--cw-violet);
+  --color-violet-soft: var(--cw-violet-bg);
+  --font-sans: var(--cw-font-sans);
+  --font-mono: var(--cw-font-mono);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--cw-bg-primary);
+  color: var(--cw-text-primary);
+  font-family: var(--cw-font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Base polish                                                             */
+/* ---------------------------------------------------------------------- */
+
+body {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--cw-border-primary) transparent;
+}
+
+::selection {
+  background: var(--cw-accent-bg);
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+/* In the base layer so utilities such as `outline-none` (text inputs) can opt out. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--cw-accent);
+    outline-offset: 1px;
+  }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* While a panel is being resized: no text selection, and the resize cursor everywhere. */
+.cw-resizing,
+.cw-resizing * {
+  user-select: none !important;
+  cursor: col-resize !important;
+}
+
+@keyframes cw-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--cw-accent) 55%, transparent); }
+  70% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--cw-accent) 0%, transparent); }
+  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--cw-accent) 0%, transparent); }
+}
+
+.cw-pulse {
+  animation: cw-pulse 1.8s ease-out infinite;
+}
+
+@keyframes cw-spin {
+  to { transform: rotate(360deg); }
+}
+
+.cw-spin {
+  animation: cw-spin 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cw-pulse,
+  .cw-spin {
+    animation: none;
+  }
+}
+
+/* Markdown content rendered from run output / trace answers. */
+.cw-md {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.cw-md > :first-child { margin-top: 0; }
+.cw-md > :last-child { margin-bottom: 0; }
+.cw-md p, .cw-md ul, .cw-md ol, .cw-md pre, .cw-md blockquote, .cw-md .md-table-wrap { margin: 0.55em 0; }
+.cw-md h1, .cw-md h2, .cw-md h3, .cw-md h4, .cw-md h5, .cw-md h6 { margin: 0.9em 0 0.4em; font-weight: 600; line-height: 1.3; }
+.cw-md h1 { font-size: 1.25em; }
+.cw-md h2 { font-size: 1.15em; }
+.cw-md h3 { font-size: 1.05em; }
+.cw-md h4, .cw-md h5, .cw-md h6 { font-size: 1em; }
+.cw-md ul, .cw-md ol { padding-left: 1.4em; }
+.cw-md ul { list-style: disc; }
+.cw-md ol { list-style: decimal; }
+.cw-md li + li { margin-top: 0.15em; }
+.cw-md code {
+  font-family: var(--cw-font-mono);
+  font-size: 0.92em;
+  background: var(--cw-bg-tertiary);
+  border-radius: 4px;
+  padding: 0.05em 0.35em;
+}
+.cw-md pre {
+  background: var(--cw-bg-secondary);
+  border: 1px solid var(--cw-border-secondary);
+  border-radius: 6px;
+  padding: 0.6em 0.75em;
+  overflow-x: auto;
+}
+.cw-md pre code { background: none; padding: 0; font-size: 12px; }
+.cw-md blockquote { border-left: 3px solid var(--cw-border-primary); padding-left: 0.75em; color: var(--cw-text-secondary); }
+.cw-md hr { border: 0; border-top: 1px solid var(--cw-border-secondary); margin: 1em 0; }
+.cw-md a { color: var(--cw-accent); text-decoration: underline; text-underline-offset: 2px; }
+.cw-md .md-table-wrap { overflow-x: auto; }
+.cw-md table { border-collapse: collapse; font-size: 12px; }
+.cw-md th, .cw-md td { border: 1px solid var(--cw-border-secondary); padding: 0.3em 0.6em; text-align: left; }
+.cw-md th { background: var(--cw-bg-secondary); font-weight: 600; }

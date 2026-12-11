@@ -1,0 +1,7 @@
+# Top-level banner comment
+[default]
+  model = "gpt-7"  # keep inline comment
+effort = 'high' # keep effort comment
+
+[backend]
+model = "openai/gpt-6.2:latest" # hash inside quotes stays intact

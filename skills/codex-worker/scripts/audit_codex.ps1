@@ -64,15 +64,15 @@ Filters (combine with --recent or --stats):
   --scene <name>            Filter by scene (plan|backend|review.l1|review.l2|review.l3|imagegen)
   --mode <name>             Filter by mode (exec|resume|review)
   --status <name>           Filter by status (ok|failed|interrupted)
-  --caller <name>           Filter by caller (antigravity|claude-code|manual)
+  --caller <name>           Filter by caller (antigravity|claude-code|other)
   --conversation <id>       Filter by host conversation/session ID
                             (Antigravity conversation or Claude Code session)
   --session <uuid>          Filter by Codex session_id or resumed_session_id
   --days <N>                Filter to the last N days (with --recent/--stats),
                             or snapshot retention window in days (with --prune)
   --limit <N>               Override max rows displayed in --recent
-  --grep <text>             Case-insensitive substring match in prompt_preview,
-                            prompt.txt, and output.md
+  --grep <text>             Case-insensitive substring match in label, conversation title,
+                            prompt_preview, prompt.txt, and output.md
   --json                    Output raw JSONL (with --recent) or JSON summary (with --stats/--show)
 
 General:
@@ -494,8 +494,8 @@ if ($script:ModeFilter -and $script:ModeFilter -notin @('exec', 'resume', 'revie
 if ($script:StatusFilter -and $script:StatusFilter -notin @('ok', 'failed', 'interrupted')) {
   Fail-Arg "error: unsupported --status '$($script:StatusFilter)' (expected ok|failed|interrupted)"
 }
-if ($script:CallerFilter -and $script:CallerFilter -notin @('antigravity', 'claude-code', 'manual')) {
-  Fail-Arg "error: unsupported --caller '$($script:CallerFilter)' (expected antigravity|claude-code|manual)"
+if ($script:CallerFilter -and $script:CallerFilter -notin @('antigravity', 'claude-code', 'other')) {
+  Fail-Arg "error: unsupported --caller '$($script:CallerFilter)' (expected antigravity|claude-code|other)"
 }
 
 $userHome = [Environment]::GetFolderPath('UserProfile')
@@ -503,7 +503,7 @@ if (-not $userHome) { $userHome = $HOME }
 
 $configFile = ''
 if (Test-Path Env:CODEX_WORKER_CONFIG) {
-  $configFile = [string]$env:CODEX_WORKER_CONFIG
+  $configFile = ([string]$env:CODEX_WORKER_CONFIG).Trim()
 } elseif ($userHome) {
   $configFile = Join-Path $userHome '.codex-worker\config.toml'
 }
@@ -548,6 +548,28 @@ if ($script:Action -eq 'serve') {
   $script:TraceLineSkipMaxBytes = 33554432
   $script:TraceTextMaxChars = 16384
   $script:TraceMaxEvents = 1500
+  $script:ConfigMaxBytes = 262144
+  $script:ModelsCacheMaxBytes = 4194304
+  $script:ConfigBodyMaxBytes = 16384
+  $script:MissingEtag = 'missing'
+  $script:MaxConfigChanges = 32
+  $script:WorkerConfigScenes = @('default', 'plan', 'backend', 'review.l1', 'review.l2', 'review.l3', 'imagegen')
+  $script:BuiltinSceneEffort = [ordered]@{
+    plan        = 'xhigh'
+    backend     = 'high'
+    'review.l1' = 'high'
+    'review.l2' = 'xhigh'
+    'review.l3' = 'max'
+    imagegen    = 'medium'
+  }
+  $script:AllowedEfforts = @('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+  $script:AuditModes = @('off', 'index', 'full')
+  $script:AuditRawLogModes = @('always', 'on-error', 'never')
+  $script:ConfigTemplatePath = Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'config.example.toml'
+  $rngBytes = New-Object byte[] 32
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($rngBytes) } finally { $rng.Dispose() }
+  $script:WriteToken = ([BitConverter]::ToString($rngBytes)).Replace('-', '').ToLowerInvariant()
   $script:ActiveDir = Join-Path $auditDir 'active'
   $script:SessionsDir = ''
   if (-not $script:NoSessions) {
@@ -735,7 +757,9 @@ if ($script:Action -eq 'serve') {
     param([int]$Code)
     switch ($Code) {
       200 { 'OK' } 204 { 'No Content' } 400 { 'Bad Request' } 403 { 'Forbidden' } 404 { 'Not Found' }
-      405 { 'Method Not Allowed' } 431 { 'Request Header Fields Too Large' } default { 'Internal Server Error' }
+      405 { 'Method Not Allowed' } 409 { 'Conflict' } 411 { 'Length Required' }
+      413 { 'Payload Too Large' } 415 { 'Unsupported Media Type' }
+      431 { 'Request Header Fields Too Large' } default { 'Internal Server Error' }
     }
   }
 
@@ -1335,8 +1359,489 @@ if ($script:Action -eq 'serve') {
     }
   }
 
+  function Test-ConstantTimeEquals {
+    param([string]$Left, [string]$Right)
+    $lb = $utf8NoBom.GetBytes($Left)
+    $rb = $utf8NoBom.GetBytes($Right)
+    $diff = $lb.Length -bxor $rb.Length
+    $maxLen = [Math]::Max($lb.Length, $rb.Length)
+    for ($i = 0; $i -lt $maxLen; $i++) {
+      $a = if ($i -lt $lb.Length) { $lb[$i] } else { [byte]0 }
+      $b = if ($i -lt $rb.Length) { $rb[$i] } else { [byte]0 }
+      $diff = $diff -bor ($a -bxor $b)
+    }
+    return ($diff -eq 0)
+  }
+
+  function Get-Sha256Hex {
+    param([byte[]]$Data)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+      $hash = $sha.ComputeHash($Data)
+      return ([BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+    } finally {
+      $sha.Dispose()
+    }
+  }
+
+  function Resolve-ServeWorkerConfigPath {
+    if (Test-Path Env:CODEX_WORKER_CONFIG) {
+      # Trim so whitespace-only values also disable config on Windows, where Win32 drops empty env vars.
+      $raw = ([string]$env:CODEX_WORKER_CONFIG).Trim()
+      if (-not $raw) {
+        return [ordered]@{ Path = ''; Disabled = $true }
+      }
+      $exp = Expand-UserHomePath $raw $userHome
+      return [ordered]@{ Path = [System.IO.Path]::GetFullPath($exp); Disabled = $false }
+    }
+    $defPath = if ($userHome) { Join-Path $userHome '.codex-worker\config.toml' } else { '' }
+    return [ordered]@{ Path = $defPath; Disabled = $false }
+  }
+
+  function Resolve-ServeCodexHome {
+    $raw = Get-EnvString 'CODEX_HOME'
+    if ($raw) {
+      return [System.IO.Path]::GetFullPath((Expand-UserHomePath $raw $userHome))
+    }
+    if ($userHome) {
+      return [System.IO.Path]::GetFullPath((Join-Path $userHome '.codex'))
+    }
+    return ''
+  }
+
+  function Read-SmallRegularFile {
+    param([string]$FilePath, [long]$MaxBytes)
+    if (-not $FilePath) { return $null }
+    try {
+      if (Test-IsReparsePoint $FilePath) { return $null }
+      if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $null }
+      $fi = Get-Item -LiteralPath $FilePath -Force -ErrorAction Stop
+      if ($fi.PSIsContainer -or $fi.Length -gt $MaxBytes) { return $null }
+      return ,([System.IO.File]::ReadAllBytes($FilePath))
+    } catch {
+      return $null
+    }
+  }
+
+  function Remove-LeadingBom {
+    param([string]$Text)
+    if ($Text.Length -gt 0 -and $Text[0] -eq [char]0xFEFF) { return $Text.Substring(1) }
+    return $Text
+  }
+
+  function Split-ConfigText {
+    param([string]$Text)
+    $bom = ($Text.Length -gt 0 -and $Text[0] -eq [char]0xFEFF)
+    $body = if ($bom) { $Text.Substring(1) } else { $Text }
+    $eol = if ($body.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $trailingNl = ($body.Length -eq 0) -or $body.EndsWith("`n")
+    $rawArr = [regex]::Split($body, "`r?`n")
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($ln in $rawArr) { $lines.Add($ln) }
+    if ($trailingNl -and $lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') {
+      $lines.RemoveAt($lines.Count - 1)
+    }
+    return [ordered]@{ Lines = $lines; Bom = $bom; Eol = $eol; TrailingNewline = $trailingNl }
+  }
+
+  function Join-ConfigText {
+    param([System.Collections.Generic.List[string]]$Lines, [bool]$Bom, [string]$Eol, [bool]$TrailingNewline)
+    $body = ($Lines.ToArray() -join $Eol)
+    if ($TrailingNewline -and $Lines.Count -gt 0) { $body += $Eol }
+    if ($Bom) { return ([string][char]0xFEFF) + $body }
+    return $body
+  }
+
+  function Read-ValueToken {
+    param([string]$Raw, [int]$Start)
+    $i = $Start
+    $len = $Raw.Length
+    while ($i -lt $len -and ($Raw[$i] -eq ' ' -or $Raw[$i] -eq "`t")) { $i++ }
+    if ($i -ge $len) { return [ordered]@{ Value = ''; End = $i } }
+    $q = $Raw[$i]
+    if ($q -eq '"' -or $q -eq "'") {
+      $sb = New-Object System.Text.StringBuilder
+      $esc = $false
+      for ($j = $i + 1; $j -lt $len; $j++) {
+        $c = $Raw[$j]
+        if ($q -eq '"' -and $esc) {
+          if ($c -eq 'n') { [void]$sb.Append("`n") }
+          elseif ($c -eq 't') { [void]$sb.Append("`t") }
+          else { [void]$sb.Append($c) }
+          $esc = $false
+        } elseif ($q -eq '"' -and $c -eq '\') {
+          $esc = $true
+        } elseif ($c -eq $q) {
+          return [ordered]@{ Value = $sb.ToString(); End = ($j + 1) }
+        } else {
+          [void]$sb.Append($c)
+        }
+      }
+      return [ordered]@{ Value = $sb.ToString(); End = $len }
+    }
+    $hash = $Raw.IndexOf('#', $i)
+    $end = if ($hash -ge 0) { $hash } else { $len }
+    while ($end -gt $i -and ($Raw[$end - 1] -eq ' ' -or $Raw[$end - 1] -eq "`t")) { $end-- }
+    return [ordered]@{ Value = $Raw.Substring($i, $end - $i).Trim(); End = $end }
+  }
+
+  function Get-AnalyzedConfigLines {
+    param([System.Collections.Generic.List[string]]$Lines)
+    $infos = New-Object System.Collections.Generic.List[object]
+    $values = @{}
+    $section = 'default'
+    foreach ($raw in $Lines) {
+      $line = $raw.Trim()
+      if (-not $line) {
+        $infos.Add([ordered]@{ Section = $section; Kind = 'blank'; Key = ''; ValueEnd = 0 })
+        continue
+      }
+      if ($line.StartsWith('#')) {
+        $infos.Add([ordered]@{ Section = $section; Kind = 'comment'; Key = ''; ValueEnd = 0 })
+        continue
+      }
+      if ($line.StartsWith('[')) {
+        $end = $line.IndexOf(']')
+        if ($end -gt 0) { $section = $line.Substring(1, $end - 1).Trim() }
+        $infos.Add([ordered]@{ Section = $section; Kind = 'header'; Key = ''; ValueEnd = 0 })
+        continue
+      }
+      $eqRaw = $raw.IndexOf('=')
+      $eqTrim = $line.IndexOf('=')
+      if ($eqTrim -gt 0 -and $eqRaw -ge 0) {
+        $key = $raw.Substring(0, $eqRaw).Trim()
+        $tok = Read-ValueToken $raw ($eqRaw + 1)
+        $infos.Add([ordered]@{ Section = $section; Kind = 'kv'; Key = $key; ValueEnd = $tok.End })
+        $values["$section`0$key"] = $tok.Value
+        continue
+      }
+      $infos.Add([ordered]@{ Section = $section; Kind = 'other'; Key = ''; ValueEnd = 0 })
+    }
+    return [ordered]@{ Infos = $infos; Values = $values }
+  }
+
+  function ConvertFrom-WorkerConfigText {
+    param([string]$Text)
+    $split = Split-ConfigText $Text
+    $an = Get-AnalyzedConfigLines $split.Lines
+    $vals = $an.Values
+    $scenes = [ordered]@{}
+    foreach ($sc in $script:WorkerConfigScenes) {
+      $mKey = "$sc`0model"
+      $eKey = "$sc`0effort"
+      $scenes[$sc] = [ordered]@{
+        model  = if ($vals.ContainsKey($mKey)) { [string]$vals[$mKey] } else { '' }
+        effort = if ($vals.ContainsKey($eKey)) { [string]$vals[$eKey] } else { '' }
+      }
+    }
+    $audit = [ordered]@{
+      mode           = if ($vals.ContainsKey("audit`0mode")) { [string]$vals["audit`0mode"] } else { '' }
+      raw_log        = if ($vals.ContainsKey("audit`0raw_log")) { [string]$vals["audit`0raw_log"] } else { '' }
+      retention_days = if ($vals.ContainsKey("audit`0retention_days")) { [string]$vals["audit`0retention_days"] } else { '' }
+      dir            = if ($vals.ContainsKey("audit`0dir")) { [string]$vals["audit`0dir"] } else { '' }
+    }
+    return [ordered]@{ Scenes = $scenes; Audit = $audit }
+  }
+
+  function Read-CodexTopLevel {
+    param([string]$Text)
+    $split = Split-ConfigText $Text
+    $model = ''
+    $effort = ''
+    foreach ($raw in $split.Lines) {
+      $line = $raw.Trim()
+      if (-not $line -or $line.StartsWith('#')) { continue }
+      if ($line.StartsWith('[')) { break }
+      $eq = $raw.IndexOf('=')
+      if ($eq -le 0) { continue }
+      $key = $raw.Substring(0, $eq).Trim()
+      if ($key -cne 'model' -and $key -cne 'model_reasoning_effort') { continue }
+      $tok = Read-ValueToken $raw ($eq + 1)
+      if ($key -ceq 'model') { $model = $tok.Value } else { $effort = $tok.Value }
+    }
+    return [ordered]@{ Model = $model; Effort = $effort }
+  }
+
+  function Test-ConfigChangeValid {
+    param($Change)
+    if ($null -eq $Change -or $Change -is [string] -or $Change -is [System.Array] -or $Change.GetType().IsPrimitive) {
+      return 'each change must be an object'
+    }
+    $sp = $Change.PSObject.Properties['section']
+    $kp = $Change.PSObject.Properties['key']
+    $vp = $Change.PSObject.Properties['value']
+    $section = if ($null -ne $sp) { $sp.Value } else { $null }
+    $key = if ($null -ne $kp) { $kp.Value } else { $null }
+    $value = if ($null -ne $vp) { $vp.Value } else { $null }
+    if ($section -isnot [string] -or $key -isnot [string] -or $value -isnot [string]) {
+      return "invalid value for $section.$key"
+    }
+    if ($section -ceq 'audit') {
+      if ($key -ceq 'mode') {
+        if ($value -ne '' -and ($script:AuditModes -cnotcontains $value)) {
+          return ("audit.mode must be one of " + ($script:AuditModes -join '|'))
+        }
+        return ''
+      }
+      if ($key -ceq 'raw_log') {
+        if ($value -ne '' -and ($script:AuditRawLogModes -cnotcontains $value)) {
+          return ("audit.raw_log must be one of " + ($script:AuditRawLogModes -join '|'))
+        }
+        return ''
+      }
+      if ($key -ceq 'retention_days') {
+        if ($value -ne '' -and ($value -cnotmatch '\A(0|[1-9][0-9]{0,5})\z')) {
+          return 'audit.retention_days must be an integer between 0 and 999999'
+        }
+        return ''
+      }
+      return "audit.$key cannot be edited here"
+    }
+    if ($script:WorkerConfigScenes -cnotcontains $section) {
+      return "unknown section '$section'"
+    }
+    if ($key -ceq 'model') {
+      if ($value -ne '' -and ($value -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}\z')) {
+        return "$section.model must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$"
+      }
+      return ''
+    }
+    if ($key -ceq 'effort') {
+      if ($value -ne '' -and ($script:AllowedEfforts -cnotcontains $value)) {
+        return ("$section.effort must be one of " + ($script:AllowedEfforts -join '|'))
+      }
+      return ''
+    }
+    return "$section.$key is not an editable key"
+  }
+
+  function Format-ConfigValue {
+    param([string]$Key, [string]$Value)
+    if ($Key -ceq 'retention_days') {
+      if ($Value -eq '') { return '0' }
+      return $Value
+    }
+    return '"' + $Value + '"'
+  }
+
+  function Apply-OneConfigChange {
+    param([System.Collections.Generic.List[string]]$Lines, [string]$Section, [string]$Key, [string]$Value)
+    $an = Get-AnalyzedConfigLines $Lines
+    $infos = $an.Infos
+    $newVal = Format-ConfigValue $Key $Value
+    $lastKv = -1
+    for ($i = 0; $i -lt $infos.Count; $i++) {
+      $info = $infos[$i]
+      if ($info.Kind -ceq 'kv' -and $info.Section -ceq $Section -and $info.Key -ceq $Key) { $lastKv = $i }
+    }
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($ln in $Lines) { $out.Add($ln) }
+    if ($lastKv -ge 0) {
+      $raw = $Lines[$lastKv]
+      $indent = if ($raw -match '^(\s*)') { $Matches[1] } else { '' }
+      $rest = $raw.Substring($infos[$lastKv].ValueEnd)
+      $out[$lastKv] = "${indent}${Key} = ${newVal}${rest}"
+      return ,$out
+    }
+    $lastHeader = -1
+    for ($i = 0; $i -lt $infos.Count; $i++) {
+      if ($infos[$i].Kind -ceq 'header' -and $infos[$i].Section -ceq $Section) { $lastHeader = $i }
+    }
+    $newLine = "${Key} = ${newVal}"
+    if ($lastHeader -ge 0) {
+      $insertAt = $lastHeader + 1
+      for ($i = $lastHeader + 1; $i -lt $infos.Count -and $infos[$i].Kind -cne 'header'; $i++) {
+        if ($infos[$i].Kind -ceq 'kv') { $insertAt = $i + 1 }
+      }
+      $out.Insert($insertAt, $newLine)
+      return ,$out
+    }
+    if ($out.Count -gt 0 -and $out[$out.Count - 1].Trim() -ne '') { $out.Add('') }
+    $out.Add("[$Section]")
+    $out.Add($newLine)
+    return ,$out
+  }
+
+  function Apply-ConfigChanges {
+    param([string]$Text, [object[]]$Changes)
+    if ($null -eq $Changes -or $Changes.Length -eq 0) {
+      return [ordered]@{ Ok = $false; Error = 'no changes to apply' }
+    }
+    if ($Changes.Length -gt $script:MaxConfigChanges) {
+      return [ordered]@{ Ok = $false; Error = "at most $($script:MaxConfigChanges) changes per save" }
+    }
+    foreach ($ch in $Changes) {
+      $err = Test-ConfigChangeValid $ch
+      if ($err) { return [ordered]@{ Ok = $false; Error = $err } }
+    }
+    $split = Split-ConfigText $Text
+    $lines = $split.Lines
+    foreach ($ch in $Changes) {
+      $lines = Apply-OneConfigChange $lines ([string]$ch.section) ([string]$ch.key) ([string]$ch.value)
+    }
+    return [ordered]@{ Ok = $true; Text = (Join-ConfigText $lines $split.Bom $split.Eol $true) }
+  }
+
+  function Read-ModelsCache {
+    param([byte[]]$Bytes)
+    $models = New-Object System.Collections.Generic.List[object]
+    $fetchedAt = $null
+    if ($null -eq $Bytes) { return [ordered]@{ Models = $models.ToArray(); FetchedAt = $null } }
+    $obj = $null
+    try { $obj = (Remove-LeadingBom ($utf8NoBom.GetString($Bytes))) | ConvertFrom-Json } catch { $obj = $null }
+    if ($null -eq $obj -or $obj -is [string] -or $obj -is [System.Array]) {
+      return [ordered]@{ Models = $models.ToArray(); FetchedAt = $null }
+    }
+    $faProp = $obj.PSObject.Properties['fetched_at']
+    if ($null -ne $faProp -and $faProp.Value -is [string]) { $fetchedAt = $faProp.Value }
+    $mProp = $obj.PSObject.Properties['models']
+    $list = @()
+    if ($null -ne $mProp -and $mProp.Value -is [System.Array]) { $list = $mProp.Value }
+    foreach ($item in $list) {
+      if ($null -eq $item -or $item -is [string] -or $item -is [System.Array]) { continue }
+      $slugP = $item.PSObject.Properties['slug']
+      $slug = if ($null -ne $slugP -and $slugP.Value -is [string]) { $slugP.Value } else { '' }
+      $visP = $item.PSObject.Properties['visibility']
+      if (-not $slug -or ($null -ne $visP -and $visP.Value -is [string] -and $visP.Value -cne 'list')) { continue }
+      $effList = New-Object System.Collections.Generic.List[string]
+      $srlP = $item.PSObject.Properties['supported_reasoning_levels']
+      if ($null -ne $srlP -and $srlP.Value -is [System.Array]) {
+        foreach ($lvl in $srlP.Value) {
+          $ev = $null
+          if ($lvl -is [string]) { $ev = $lvl }
+          elseif ($null -ne $lvl) {
+            $ep = $lvl.PSObject.Properties['effort']
+            if ($null -ne $ep -and $ep.Value -is [string]) { $ev = $ep.Value }
+          }
+          if ($ev -is [string] -and ($script:AllowedEfforts -ccontains $ev)) { $effList.Add($ev) }
+        }
+      }
+      $dnP = $item.PSObject.Properties['display_name']
+      $descP = $item.PSObject.Properties['description']
+      $deP = $item.PSObject.Properties['default_reasoning_level']
+      $models.Add([ordered]@{
+        slug           = $slug
+        display_name   = if ($null -ne $dnP -and $dnP.Value -is [string]) { $dnP.Value } else { $slug }
+        description    = if ($null -ne $descP -and $descP.Value -is [string]) { $descP.Value } else { '' }
+        default_effort = if ($null -ne $deP -and $deP.Value -is [string]) { $deP.Value } else { '' }
+        efforts        = $effList.ToArray()
+      })
+    }
+    return [ordered]@{ Models = $models.ToArray(); FetchedAt = $fetchedAt }
+  }
+
+  function Get-WorkerConfigSnapshot {
+    $loc = Resolve-ServeWorkerConfigPath
+    $buf = $null
+    if ($loc.Path) { $buf = Read-SmallRegularFile $loc.Path $script:ConfigMaxBytes }
+    $text = if ($null -ne $buf) { Remove-LeadingBom ($utf8NoBom.GetString($buf)) } else { '' }
+    $parsed = ConvertFrom-WorkerConfigText $text
+
+    $codexHome = Resolve-ServeCodexHome
+    $codexCfgPath = if ($codexHome) { Join-Path $codexHome 'config.toml' } else { '' }
+    $codexBuf = $null
+    if ($codexCfgPath) { $codexBuf = Read-SmallRegularFile $codexCfgPath $script:ConfigMaxBytes }
+    $codexTop = if ($null -ne $codexBuf) { Read-CodexTopLevel (Remove-LeadingBom ($utf8NoBom.GetString($codexBuf))) } else { [ordered]@{ Model = ''; Effort = '' } }
+
+    $modelsPath = if ($codexHome) { Join-Path $codexHome 'models_cache.json' } else { '' }
+    $modelsBuf = $null
+    if ($modelsPath) { $modelsBuf = Read-SmallRegularFile $modelsPath $script:ModelsCacheMaxBytes }
+    $catalog = Read-ModelsCache $modelsBuf
+
+    return [ordered]@{
+      path              = $loc.Path
+      exists            = ($null -ne $buf)
+      disabled          = [bool]$loc.Disabled
+      writable          = (-not [bool]$loc.Disabled) -and [bool]$loc.Path
+      etag              = if ($null -ne $buf) { Get-Sha256Hex $buf } else { $script:MissingEtag }
+      scenes            = $parsed.Scenes
+      audit             = $parsed.Audit
+      builtin_effort    = $script:BuiltinSceneEffort
+      codex_defaults    = [ordered]@{
+        model       = $codexTop.Model
+        effort      = $codexTop.Effort
+        config_path = $codexCfgPath
+        found       = ($null -ne $codexBuf)
+      }
+      models            = $catalog.Models
+      models_source     = if ($catalog.Models.Length -gt 0) { $modelsPath } else { '' }
+      models_fetched_at = $catalog.FetchedAt
+      allowed_efforts   = $script:AllowedEfforts
+    }
+  }
+
+  function Save-WorkerConfig {
+    param($ReqObj)
+    $loc = Resolve-ServeWorkerConfigPath
+    if ($loc.Disabled -or -not $loc.Path) {
+      return [ordered]@{ Ok = $false; Status = 403; Code = 'DISABLED'; Error = 'config file is disabled (CODEX_WORKER_CONFIG is set to an empty value)' }
+    }
+    if ($null -eq $ReqObj -or $ReqObj -is [string] -or $ReqObj -is [System.Array]) {
+      return [ordered]@{ Ok = $false; Status = 400; Code = 'INVALID_ARGUMENT'; Error = 'base_etag and changes are required' }
+    }
+    $etProp = $ReqObj.PSObject.Properties['base_etag']
+    $chProp = $ReqObj.PSObject.Properties['changes']
+    $baseEtag = $null
+    if ($null -ne $etProp) { $baseEtag = $etProp.Value }
+    $changes = $null
+    if ($null -ne $chProp) { $changes = $chProp.Value }
+    if ($baseEtag -isnot [string] -or $changes -isnot [System.Array]) {
+      return [ordered]@{ Ok = $false; Status = 400; Code = 'INVALID_ARGUMENT'; Error = 'base_etag and changes are required' }
+    }
+    $current = Read-SmallRegularFile $loc.Path $script:ConfigMaxBytes
+    if ($null -eq $current -and ((Test-Path -LiteralPath $loc.Path) -or (Test-IsReparsePoint $loc.Path))) {
+      return [ordered]@{ Ok = $false; Status = 500; Code = 'IO'; Error = "config path is not a regular file or is too large: $($loc.Path)" }
+    }
+    $currentEtag = if ($null -ne $current) { Get-Sha256Hex $current } else { $script:MissingEtag }
+    if ($currentEtag -cne $baseEtag) {
+      return [ordered]@{ Ok = $false; Status = 409; Code = 'CONFLICT'; Error = 'config.toml changed since it was loaded; reload and try again' }
+    }
+    $baseText = if ($null -ne $current) {
+      $utf8NoBom.GetString($current)
+    } else {
+      $tplBytes = Read-SmallRegularFile $script:ConfigTemplatePath $script:ConfigMaxBytes
+      if ($null -ne $tplBytes) { $utf8NoBom.GetString($tplBytes) } else { '' }
+    }
+    $applied = Apply-ConfigChanges $baseText $changes
+    if (-not $applied.Ok) {
+      return [ordered]@{ Ok = $false; Status = 400; Code = 'INVALID_ARGUMENT'; Error = $applied.Error }
+    }
+    $nextBytes = $utf8NoBom.GetBytes($applied.Text)
+    $parentDir = Split-Path -Path $loc.Path -Parent
+    $suffix = [System.Guid]::NewGuid().ToString('N').Substring(0, 12)
+    $tmpPath = Join-Path $parentDir ".config.toml.$PID.$suffix.tmp"
+    $fs = $null
+    try {
+      if ($parentDir -and -not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+        [void](New-Item -ItemType Directory -Path $parentDir -Force)
+      }
+      $fs = [System.IO.File]::Open($tmpPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+      $fs.Write($nextBytes, 0, $nextBytes.Length)
+      $fs.Flush($true)
+      $fs.Dispose()
+      $fs = $null
+      if (Test-Path -LiteralPath $loc.Path -PathType Leaf) {
+        try {
+          [System.IO.File]::Replace($tmpPath, $loc.Path, $null)
+        } catch {
+          Copy-Item -LiteralPath $tmpPath -Destination $loc.Path -Force
+          Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        }
+      } else {
+        Move-Item -LiteralPath $tmpPath -Destination $loc.Path -Force
+      }
+    } catch {
+      if ($null -ne $fs) { try { $fs.Dispose() } catch {} }
+      if (Test-Path -LiteralPath $tmpPath -PathType Leaf) {
+        try { Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue } catch {}
+      }
+      return [ordered]@{ Ok = $false; Status = 500; Code = 'IO'; Error = "failed to write $($loc.Path): $($_.Exception.Message)" }
+    }
+    return [ordered]@{ Ok = $true; Snapshot = (Get-WorkerConfigSnapshot) }
+  }
+
   function Send-HttpResponse {
-    param($Stream, [int]$Code, [string]$ContentType, [byte[]]$Body, [bool]$HeadOnly, [string]$Csp = '')
+    param($Stream, [int]$Code, [string]$ContentType, [byte[]]$Body, [bool]$HeadOnly, [string]$Csp = '', [string]$Allow = 'GET, HEAD')
     if ($null -eq $Body) { $Body = New-Object byte[] 0 }
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append("HTTP/1.1 $Code $(Get-ReasonPhrase $Code)`r`n")
@@ -1346,7 +1851,7 @@ if ($script:Action -eq 'serve') {
     [void]$sb.Append("X-Content-Type-Options: nosniff`r`n")
     [void]$sb.Append("X-Frame-Options: DENY`r`n")
     [void]$sb.Append("Referrer-Policy: no-referrer`r`n")
-    if ($Code -eq 405) { [void]$sb.Append("Allow: GET, HEAD`r`n") }
+    if ($Code -eq 405) { [void]$sb.Append("Allow: $Allow`r`n") }
     if ($Csp) { [void]$sb.Append("Content-Security-Policy: $Csp`r`n") }
     [void]$sb.Append("Connection: close`r`n`r`n")
     $hdr = [System.Text.Encoding]::ASCII.GetBytes($sb.ToString())
@@ -1356,9 +1861,9 @@ if ($script:Action -eq 'serve') {
   }
 
   function Send-JsonResponse {
-    param($Stream, [int]$Code, $Obj, [bool]$HeadOnly)
+    param($Stream, [int]$Code, $Obj, [bool]$HeadOnly, [string]$Allow = 'GET, HEAD')
     $json = $Obj | ConvertTo-Json -Depth 6 -Compress
-    Send-HttpResponse $Stream $Code 'application/json; charset=utf-8' ($utf8NoBom.GetBytes($json)) $HeadOnly
+    Send-HttpResponse $Stream $Code 'application/json; charset=utf-8' ($utf8NoBom.GetBytes($json)) $HeadOnly '' $Allow
   }
 
   function Get-QueryParam {
@@ -1397,7 +1902,8 @@ if ($script:Action -eq 'serve') {
         return
       }
     }
-    $head = [System.Text.Encoding]::ASCII.GetString($ms.ToArray(), 0, $headerEnd)
+    $allBytes = $ms.ToArray()
+    $head = [System.Text.Encoding]::ASCII.GetString($allBytes, 0, $headerEnd)
     $lines = $head -split "`r`n"
     $parts = $lines[0].Split(' ')
     if ($parts.Count -lt 3) {
@@ -1407,29 +1913,107 @@ if ($script:Action -eq 'serve') {
     $method = $parts[0]
     $target = $parts[1]
     $headOnly = ($method -ceq 'HEAD')
-    $hostCount = 0
-    $hostHdr = ''
+    $hdrMap = @{}
     for ($h = 1; $h -lt $lines.Count; $h++) {
       $c = $lines[$h].IndexOf(':')
-      if ($c -gt 0 -and $lines[$h].Substring(0, $c).Trim().Equals('Host', [System.StringComparison]::OrdinalIgnoreCase)) {
-        $hostCount++
-        $hostHdr = $lines[$h].Substring($c + 1).Trim()
+      if ($c -gt 0) {
+        $hk = $lines[$h].Substring(0, $c).Trim().ToLowerInvariant()
+        $hv = $lines[$h].Substring($c + 1).Trim()
+        if (-not $hdrMap.ContainsKey($hk)) {
+          $hdrMap[$hk] = New-Object System.Collections.Generic.List[string]
+        }
+        $hdrMap[$hk].Add($hv)
       }
     }
     # DNS-rebinding guard: require a single loopback Host header for this exact port.
     $okHosts = @("127.0.0.1:$script:BoundPort", "localhost:$script:BoundPort")
     if ($script:BoundPort -eq 80) { $okHosts += @('127.0.0.1', 'localhost') }
-    if ($hostCount -ne 1 -or ($okHosts -notcontains $hostHdr.ToLowerInvariant())) {
+    $hostList = $null
+    if ($hdrMap.ContainsKey('host')) { $hostList = $hdrMap['host'] }
+    if ($null -eq $hostList -or $hostList.Count -ne 1 -or ($okHosts -notcontains $hostList[0].ToLowerInvariant())) {
       Send-JsonResponse $stream 403 ([ordered]@{ error = 'forbidden host' }) $headOnly
-      return
-    }
-    if (-not ($method -ceq 'GET' -or $headOnly)) {
-      Send-JsonResponse $stream 405 ([ordered]@{ error = 'method not allowed' }) $false
       return
     }
     $qIdx = $target.IndexOf('?')
     $path = if ($qIdx -ge 0) { $target.Substring(0, $qIdx) } else { $target }
     $query = if ($qIdx -ge 0) { $target.Substring($qIdx + 1) } else { '' }
+
+    if ($method -ceq 'POST' -and $path -ceq '/api/config') {
+      $okOrigins = @("http://127.0.0.1:$script:BoundPort", "http://localhost:$script:BoundPort")
+      if ($script:BoundPort -eq 80) { $okOrigins += @('http://127.0.0.1', 'http://localhost') }
+      $originList = $null
+      if ($hdrMap.ContainsKey('origin')) { $originList = $hdrMap['origin'] }
+      if ($null -eq $originList -or $originList.Count -ne 1 -or ($okOrigins -notcontains $originList[0].ToLowerInvariant())) {
+        Send-JsonResponse $stream 403 ([ordered]@{ error = 'forbidden origin'; code = 'FORBIDDEN' }) $false
+        return
+      }
+      $tokList = $null
+      if ($hdrMap.ContainsKey('x-cw-write-token')) { $tokList = $hdrMap['x-cw-write-token'] }
+      if ($null -eq $tokList -or $tokList.Count -ne 1 -or -not (Test-ConstantTimeEquals $tokList[0] $script:WriteToken)) {
+        Send-JsonResponse $stream 403 ([ordered]@{ error = 'invalid write token'; code = 'FORBIDDEN' }) $false
+        return
+      }
+      $ctList = $null
+      if ($hdrMap.ContainsKey('content-type')) { $ctList = $hdrMap['content-type'] }
+      $media = if ($null -ne $ctList -and $ctList.Count -eq 1) { ($ctList[0].Split([char[]]@(';'), 2)[0]).Trim().ToLowerInvariant() } else { '' }
+      if ($media -cne 'application/json') {
+        Send-JsonResponse $stream 415 ([ordered]@{ error = 'content-type must be application/json'; code = 'INVALID_ARGUMENT' }) $false
+        return
+      }
+      if ($hdrMap.ContainsKey('transfer-encoding')) {
+        Send-JsonResponse $stream 411 ([ordered]@{ error = 'content-length required'; code = 'INVALID_ARGUMENT' }) $false
+        return
+      }
+      $clList = $null
+      if ($hdrMap.ContainsKey('content-length')) { $clList = $hdrMap['content-length'] }
+      if ($null -eq $clList -or $clList.Count -ne 1 -or ($clList[0] -cnotmatch '\A[0-9]+\z')) {
+        Send-JsonResponse $stream 411 ([ordered]@{ error = 'content-length required'; code = 'INVALID_ARGUMENT' }) $false
+        return
+      }
+      $clen = [long]0
+      if (-not [long]::TryParse($clList[0], [ref]$clen) -or $clen -gt $script:ConfigBodyMaxBytes) {
+        Send-JsonResponse $stream 413 ([ordered]@{ error = 'request body too large'; code = 'INVALID_ARGUMENT' }) $false
+        return
+      }
+      $bodyLen = [int]$clen
+      $bodyBuf = New-Object byte[] $bodyLen
+      $bodyStart = $headerEnd + 4
+      $already = [Math]::Max(0, $allBytes.Length - $bodyStart)
+      $have = [Math]::Min($already, $bodyLen)
+      if ($have -gt 0) {
+        [System.Buffer]::BlockCopy($allBytes, $bodyStart, $bodyBuf, 0, $have)
+      }
+      while ($have -lt $bodyLen) {
+        $rn = 0
+        try { $rn = $stream.Read($bodyBuf, $have, $bodyLen - $have) } catch { $rn = -1 }
+        if ($rn -le 0) {
+          Send-JsonResponse $stream 400 ([ordered]@{ error = 'incomplete request body'; code = 'INVALID_ARGUMENT' }) $false
+          return
+        }
+        $have += $rn
+      }
+      $bodyObj = $null
+      try {
+        $bodyText = $utf8NoBom.GetString($bodyBuf, 0, $bodyLen)
+        $bodyObj = $bodyText | ConvertFrom-Json
+      } catch {
+        Send-JsonResponse $stream 400 ([ordered]@{ error = 'invalid JSON body'; code = 'INVALID_ARGUMENT' }) $false
+        return
+      }
+      $saveRes = Save-WorkerConfig $bodyObj
+      if ($saveRes.Ok) {
+        Send-JsonResponse $stream 200 $saveRes.Snapshot $false
+      } else {
+        Send-JsonResponse $stream ([int]$saveRes.Status) ([ordered]@{ error = $saveRes.Error; code = $saveRes.Code }) $false
+      }
+      return
+    }
+
+    if (-not ($method -ceq 'GET' -or $headOnly)) {
+      $allowHdr = if ($path -ceq '/api/config') { 'GET, HEAD, POST' } else { 'GET, HEAD' }
+      Send-JsonResponse $stream 405 ([ordered]@{ error = 'method not allowed' }) $false $allowHdr
+      return
+    }
 
     switch -CaseSensitive ($path) {
       { $_ -eq '/' -or $_ -eq '/index.html' } {
@@ -1448,11 +2032,17 @@ if ($script:Action -eq 'serve') {
           ledger_bytes     = $size
           sessions_enabled = [bool]$script:SessionsEnabled
           active_supported = $true
+          config_supported = $true
+          write_token      = $script:WriteToken
           server           = 'audit_codex.ps1'
           script_path      = (Join-Path $PSScriptRoot 'audit_codex.ps1')
           runtime          = 'powershell'
           api_version      = 1
         }) $headOnly
+        return
+      }
+      '/api/config' {
+        Send-JsonResponse $stream 200 (Get-WorkerConfigSnapshot) $headOnly
         return
       }
       '/api/ledger' {
@@ -1831,7 +2421,7 @@ if (-not (Test-Path -LiteralPath $auditFile -PathType Leaf)) {
       l3_runs              = 0
       antigravity_runs     = 0
       claude_code_runs     = 0
-      manual_runs          = 0
+      other_runs           = 0
       unique_conversations = 0
       total_duration_ms    = 0
       avg_duration_ms      = 0
@@ -1898,12 +2488,15 @@ if ($script:Action -eq 'show') {
   $dm = Get-PropString $r 'duration_ms'
   $cl = Get-PropString $r 'caller'
   $cv = Get-PropString $r 'antigravity_conversation_id'
+  $cvt = Get-PropString $r 'antigravity_conversation_title'
   $tj = Get-PropString $r 'antigravity_trajectory_id'
   $pj = Get-PropString $r 'antigravity_project_id'
   $ccs = Get-PropString $r 'claude_session_id'
+  $cct = Get-PropString $r 'claude_session_title'
   $cce = Get-PropString $r 'claude_entrypoint'
   $md = Get-PropString $r 'mode'
   $sc = Get-PropString $r 'scene'
+  $lbl = Get-PropString $r 'label'
   $em = Get-PropString $r 'effective_model'
   $rm = Get-PropString $r 'requested_model'
   $ee = Get-PropString $r 'effective_effort'
@@ -1929,15 +2522,18 @@ if ($script:Action -eq 'show') {
   [Console]::Out.WriteLine("time           : $sa -> $fa ($(if ($dm) { $dm } else { '0' })ms)")
   [Console]::Out.WriteLine("caller         : $cl")
   if ($cv) { [Console]::Out.WriteLine("antigravity    : conversation://$cv") }
+  if ($cvt) { [Console]::Out.WriteLine("agy_title      : $cvt") }
   if ($tj) { [Console]::Out.WriteLine("trajectory_id  : $tj") }
   if ($pj) { [Console]::Out.WriteLine("project_id     : $pj") }
   if ($ccs) {
     # Claude Code resolves --resume against the project directory it was started in.
     if ($rr) { [Console]::Out.WriteLine("claude-code    : cd `"$rr`" && claude --resume $ccs") }
     else { [Console]::Out.WriteLine("claude-code    : claude --resume $ccs") }
-    if ($cce) { [Console]::Out.WriteLine("cc_entrypoint  : $cce") }
   }
+  if ($cct) { [Console]::Out.WriteLine("cc_title       : $cct") }
+  if ($ccs -and $cce) { [Console]::Out.WriteLine("cc_entrypoint  : $cce") }
   [Console]::Out.WriteLine("mode / scene   : $md / $(if ($sc) { $sc } else { '-' })")
+  if ($lbl) { [Console]::Out.WriteLine("label          : $lbl") }
   [Console]::Out.WriteLine("model / effort : $(if ($em) { $em } else { '-' }) (req: $(if ($rm) { $rm } else { '-' })) / $(if ($ee) { $ee } else { '-' }) (req: $(if ($re) { $re } else { '-' }))")
   [Console]::Out.WriteLine("sandbox        : $(if ($sb) { $sb } else { '-' }) (worktree: $(if ($wt) { $wt.ToLowerInvariant() } else { 'false' }))")
   if ($rf) { [Console]::Out.WriteLine("review_flag    : $rf") }
@@ -1988,7 +2584,7 @@ $resumedRuns = 0
 $l3Runs = 0
 $agyRuns = 0
 $ccRuns = 0
-$manRuns = 0
+$otherRuns = 0
 $uniqSess = @{}
 $uniqConv = @{}
 $totDur = [long]0
@@ -2060,10 +2656,16 @@ foreach ($ln in $rawLines) {
   }
 
   if ($script:GrepFilter) {
+    $lblTxt = Get-PropString $r 'label'
+    $cvtTxt = Get-PropString $r 'antigravity_conversation_title'
+    $cctTxt = Get-PropString $r 'claude_session_title'
     $prevTxt = Get-PropString $r 'prompt_preview'
     $pFile = Get-PropString $r 'prompt_file'
     $oFile = Get-PropString $r 'out_file'
-    $hit = ($prevTxt.IndexOf($script:GrepFilter, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+    $hit = ($lblTxt.IndexOf($script:GrepFilter, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+           ($cvtTxt.IndexOf($script:GrepFilter, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+           ($cctTxt.IndexOf($script:GrepFilter, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+           ($prevTxt.IndexOf($script:GrepFilter, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or
            (Test-FileContainsCI $pFile $script:GrepFilter) -or
            (Test-FileContainsCI $oFile $script:GrepFilter)
     if (-not $hit) { continue }
@@ -2082,7 +2684,7 @@ foreach ($ln in $rawLines) {
     if ((Get-PropString $r 'mode') -eq 'resume') { $resumedRuns++ }
     if ((Get-PropString $r 'scene') -eq 'review.l3') { $l3Runs++ }
     $cl = Get-PropString $r 'caller'
-    if ($cl -eq 'antigravity') { $agyRuns++ } elseif ($cl -eq 'claude-code') { $ccRuns++ } else { $manRuns++ }
+    if ($cl -eq 'antigravity') { $agyRuns++ } elseif ($cl -eq 'claude-code') { $ccRuns++ } else { $otherRuns++ }
     $cv = Get-HostConversationId $r
     if ($cv) { $uniqConv[$cv] = $true }
 
@@ -2183,7 +2785,7 @@ if ($script:JsonOut) {
     l3_runs              = $l3Runs
     antigravity_runs     = $agyRuns
     claude_code_runs     = $ccRuns
-    manual_runs          = $manRuns
+    other_runs           = $otherRuns
     unique_conversations = $uniqConv.psbase.Count
     total_duration_ms    = $totDur
     avg_duration_ms      = $avgDur
@@ -2218,7 +2820,7 @@ function Write-GroupTable {
   $matched.Count, $okRuns, $failRuns, $intRuns, $succPct.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture)))
 [Console]::Out.WriteLine("Unique sessions : $($uniqSess.psbase.Count) (resumed runs: $resumedRuns)")
 [Console]::Out.WriteLine("Frontier L3 runs: $l3Runs")
-[Console]::Out.WriteLine("Callers         : antigravity=$agyRuns, claude-code=$ccRuns, manual=$manRuns")
+[Console]::Out.WriteLine("Callers         : antigravity=$agyRuns, claude-code=$ccRuns, other=$otherRuns")
 [Console]::Out.WriteLine("Conversations   : $($uniqConv.psbase.Count) unique host conversation(s)")
 [Console]::Out.WriteLine("Total duration  : $(Format-Duration $totDur) (avg: $(Format-Duration $avgDur))")
 [Console]::Out.WriteLine("Tokens (deduped): $(Format-Commas $dedupTok) (raw sum: $(Format-Commas $rawTok))")

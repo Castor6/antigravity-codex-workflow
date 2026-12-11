@@ -1,0 +1,6 @@
+[backend]
+model = "codex#fast"
+# trailing comment before next section
+
+[audit]
+mode = "index"

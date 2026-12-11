@@ -126,7 +126,7 @@ function Invoke-Wrapper {
   $psi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_RAW_LOG')
   $psi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_RETENTION_DAYS')
   # Isolate caller detection from the host agent running this test (e.g. Claude Code or Antigravity).
-  foreach ($k in @('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID')) {
+  foreach ($k in @('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CONFIG_DIR', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CSRF_TOKEN')) {
     $psi.EnvironmentVariables.Remove($k)
   }
 
@@ -645,6 +645,56 @@ exit /b 0
   $rawForwarded = [System.IO.File]::ReadAllBytes($stdinBomPrompt)
   $expectedForwarded = $utf8NoBom.GetBytes('BOM prefixed prompt')
   Assert-Eq ([BitConverter]::ToString($rawForwarded)) ([BitConverter]::ToString($expectedForwarded)) 'leading UTF-8 BOM stripped cleanly without re-adding BOM'
+
+  # 10e. --label is sanitized to a single line, printed in wrapper report, and not forwarded to codex
+  $argsLabel = Join-Path $TmpRoot 'args_label.txt'
+  $resLabel = Invoke-Wrapper -EnvOverrides @{
+    PATH = $testPath
+    MOCK_CODEX_ARGS_FILE = $argsLabel
+  } -WrapperArgs @('--scene', 'backend', '--label', "  Backend:`n  billing`tservice  ", '--cwd', $WorkRepo, '--prompt', 'Label test')
+  Assert-Eq "$($resLabel.ExitCode)" '0' '--label invocation exits 0'
+  Assert-Contains $resLabel.Stdout 'label: Backend: billing service' 'wrapper prints sanitized single-line label'
+  Assert-NotContains ([System.IO.File]::ReadAllText($argsLabel, $utf8NoBom)) '--label' 'wrapper does not forward --label to codex CLI'
+  $resEmptyLabel = Invoke-Wrapper -EnvOverrides @{ PATH = $testPath } -WrapperArgs @('--label', '', '--cwd', $WorkRepo, '--prompt', 'hi')
+  Assert-Eq "$($resEmptyLabel.ExitCode)" '2' 'rejects empty --label with exit 2'
+  Assert-Contains $resEmptyLabel.Combined 'missing value for --label' 'prints missing value error for --label'
+
+  # 10f. Host fallback records caller=other and Claude Code session title is read fail-open from CLAUDE_CONFIG_DIR
+  $hostAuditDir = Join-Path $TmpRoot 'audit-host-meta'
+  $argsOther = Join-Path $TmpRoot 'args_other.txt'
+  $resOther = Invoke-Wrapper -EnvOverrides @{
+    PATH                   = $testPath
+    MOCK_CODEX_ARGS_FILE   = $argsOther
+    CODEX_WORKER_AUDIT     = 'full'
+    CODEX_WORKER_AUDIT_DIR = $hostAuditDir
+  } -WrapperArgs @('--scene', 'plan', '--cwd', $WorkRepo, '--prompt', 'No host env run')
+  Assert-Eq "$($resOther.ExitCode)" '0' 'no-host-env audit run exits 0'
+  $otherLedger = [System.IO.File]::ReadAllText((Join-Path $hostAuditDir 'audit.jsonl'), $utf8NoBom)
+  Assert-Contains $otherLedger '"caller":"other"' 'run with no host env records caller=other'
+  Assert-Contains $otherLedger '"claude_session_title":""' 'non-Claude run records empty claude_session_title'
+
+  $ccCfgDir = Join-Path $TmpRoot 'fake-claude'
+  $ccUuid1 = '11111111-aaaa-bbbb-cccc-111111111111'
+  $ccProjDir = Join-Path $ccCfgDir 'projects\proj-one'
+  [void](New-Item -ItemType Directory -Path $ccProjDir -Force)
+  [System.IO.File]::WriteAllText(
+    (Join-Path $ccProjDir "$ccUuid1.jsonl"),
+    ("{`"type`":`"ai-title`",`"aiTitle`":`"Wrapper AI Title`",`"sessionId`":`"$ccUuid1`"}`n"),
+    $utf8NoBom
+  )
+  $argsCcTitle = Join-Path $TmpRoot 'args_cc_title.txt'
+  $resCcTitle = Invoke-Wrapper -EnvOverrides @{
+    PATH                   = $testPath
+    MOCK_CODEX_ARGS_FILE   = $argsCcTitle
+    CODEX_WORKER_AUDIT     = 'full'
+    CODEX_WORKER_AUDIT_DIR = $hostAuditDir
+    CLAUDECODE             = '1'
+    CLAUDE_CODE_SESSION_ID = $ccUuid1
+    CLAUDE_CONFIG_DIR      = $ccCfgDir
+  } -WrapperArgs @('--scene', 'review.l1', '--cwd', $WorkRepo, '--prompt', 'Claude title run')
+  Assert-Eq "$($resCcTitle.ExitCode)" '0' 'Claude title run exits 0'
+  $ccTitleLedger = [System.IO.File]::ReadAllText((Join-Path $hostAuditDir 'audit.jsonl'), $utf8NoBom)
+  Assert-Contains $ccTitleLedger '"claude_session_title":"Wrapper AI Title"' 'run_codex.ps1 records claude_session_title from CLAUDE_CONFIG_DIR'
 
   # 11. Agent Skills spec guard: SKILL.md frontmatter description must be <= 1024 characters
   $skillLines = [System.IO.File]::ReadAllLines($SkillFile, $utf8NoBom)

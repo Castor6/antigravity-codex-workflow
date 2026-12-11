@@ -73,13 +73,27 @@ assert_path_missing() {
 run_installer() {
   HOME="$FAKE_HOME" TMPDIR="$TMP_ROOT" \
     ACW_REPO="" ACW_REF="" ACW_TARGET="" ACW_SOURCE="" ACW_ARCHIVE="" \
-    ACW_LINK="" ACW_SKIP_TESTS="" ACW_FORCE="" ACW_UNINSTALL="" \
+    ACW_PLUGIN="" ACW_SKILL_ONLY="" ACW_LINK="" ACW_SKIP_TESTS="" ACW_FORCE="" ACW_UNINSTALL="" \
+    ANTIGRAVITY_CSRF_TOKEN="" ANTIGRAVITY_LS_ADDRESS="" \
     "${BASH:-bash}" "$INSTALLER" "$@"
 }
 
-# Build a GitHub-style tarball containing the real skill plus a fast self-test probe.
+# Build a GitHub-style tarball containing the Antigravity plugin files, skill, and a fast self-test probe.
 ARCHIVE_STAGE="$TMP_ROOT/archive-stage/codex-worker-main"
-mkdir -p -- "$ARCHIVE_STAGE/skills" "$ARCHIVE_STAGE/tests"
+mkdir -p -- \
+  "$ARCHIVE_STAGE/.antigravity-plugin" \
+  "$ARCHIVE_STAGE/.claude-plugin" \
+  "$ARCHIVE_STAGE/assets" \
+  "$ARCHIVE_STAGE/scripts" \
+  "$ARCHIVE_STAGE/skills" \
+  "$ARCHIVE_STAGE/tests"
+cp -- "$ROOT_DIR/.antigravity-plugin/plugin.json" "$ARCHIVE_STAGE/.antigravity-plugin/plugin.json"
+cp -- "$ROOT_DIR/.claude-plugin/plugin.json" "$ARCHIVE_STAGE/.claude-plugin/plugin.json"
+cp -- "$ROOT_DIR/mcp_config.json" "$ARCHIVE_STAGE/mcp_config.json"
+cp -- "$ROOT_DIR/README.md" "$ARCHIVE_STAGE/README.md"
+cp -- "$ROOT_DIR/assets/logo.svg" "$ARCHIVE_STAGE/assets/logo.svg"
+cp -- "$ROOT_DIR/scripts/mcp-server.mjs" "$ARCHIVE_STAGE/scripts/mcp-server.mjs"
+cp -- "$ROOT_DIR/scripts/audit-app.html" "$ARCHIVE_STAGE/scripts/audit-app.html"
 cp -R -- "$ROOT_DIR/skills/codex-worker" "$ARCHIVE_STAGE/skills/codex-worker"
 cat >"$ARCHIVE_STAGE/tests/run_codex.test.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -113,29 +127,39 @@ chmod +x "$FAIL_SRC/tests/run_codex.test.sh"
 out="$(run_installer --help 2>&1)"
 assert_contains "$out" "Usage: install.sh [OPTIONS]" "help prints usage"
 
-# 2. Fresh archive install to default target (with offline self-test enabled)
-DEFAULT_TARGET="$FAKE_HOME/.gemini/config/skills/codex-worker"
+# 2. Fresh archive install defaults to the Antigravity plugin target (with offline self-test enabled)
+DEFAULT_TARGET="$FAKE_HOME/.gemini/config/plugins/codex-worker"
 out="$(run_installer --archive "$ARCHIVE_V1" 2>&1)"
 assert_contains "$out" "Running offline self-test..." "fresh install runs offline self-test"
 assert_contains "$out" "ARCHIVE_SELF_TEST_OK" "archive self-test executed and passed"
-assert_contains "$out" "Installed: $DEFAULT_TARGET" "fresh install targets ~/.gemini/config/skills/codex-worker"
-assert_path_exists "$DEFAULT_TARGET/SKILL.md" "SKILL.md installed"
-assert_path_exists "$DEFAULT_TARGET/scripts/run_codex.sh" "run_codex.sh installed"
-assert_path_exists "$DEFAULT_TARGET/scripts/audit_codex.sh" "audit_codex.sh installed"
-assert_eq "$([[ -x "$DEFAULT_TARGET/scripts/audit_codex.sh" ]] && echo yes || echo no)" "yes" "audit_codex.sh is executable"
+assert_contains "$out" "Installed: $DEFAULT_TARGET" "fresh install targets ~/.gemini/config/plugins/codex-worker"
+assert_path_exists "$DEFAULT_TARGET/.antigravity-plugin/plugin.json" "Antigravity plugin.json installed"
+assert_path_exists "$DEFAULT_TARGET/mcp_config.json" "mcp_config.json installed"
+assert_path_exists "$DEFAULT_TARGET/README.md" "README.md installed"
+assert_path_exists "$DEFAULT_TARGET/assets/logo.svg" "logo.svg installed"
+assert_path_exists "$DEFAULT_TARGET/scripts/mcp-server.mjs" "mcp-server.mjs installed"
+assert_path_exists "$DEFAULT_TARGET/scripts/audit-app.html" "audit-app.html installed"
+assert_path_exists "$DEFAULT_TARGET/skills/codex-worker/SKILL.md" "plugin SKILL.md installed"
+assert_path_exists "$DEFAULT_TARGET/skills/codex-worker/scripts/run_codex.sh" "plugin run_codex.sh installed"
+assert_path_exists "$DEFAULT_TARGET/skills/codex-worker/scripts/audit_codex.sh" "plugin audit_codex.sh installed"
+assert_eq "$([[ -x "$DEFAULT_TARGET/skills/codex-worker/scripts/audit_codex.sh" ]] && echo yes || echo no)" "yes" "plugin audit_codex.sh is executable"
 assert_path_exists "$DEFAULT_TARGET/.codex-worker-install.json" "install metadata written"
+assert_contains "$(cat "$DEFAULT_TARGET/.codex-worker-install.json")" '"mode": "plugin"' "plugin marker records plugin mode"
+assert_path_missing "$DEFAULT_TARGET/.claude-plugin" "plugin install excludes .claude-plugin"
+assert_path_missing "$DEFAULT_TARGET/tests" "plugin install excludes tests"
 assert_path_missing "$FAKE_HOME/.agents" "never creates ~/.agents"
 
-# 3. Managed update without --force replaces files cleanly and leaves no staging/backup leftovers
+# 3. Managed plugin update without --force replaces files cleanly and leaves no staging/backup leftovers
 out="$(run_installer --archive "$ARCHIVE_V2" --skip-tests 2>&1)"
 assert_contains "$out" "Updated: $DEFAULT_TARGET" "second install reports update"
-assert_path_exists "$DEFAULT_TARGET/VERSION.txt" "updated file present"
-leftovers="$(find "$FAKE_HOME/.gemini/config/skills" -maxdepth 1 -name '.codex-worker.*' | wc -l | tr -d ' ')"
+assert_contains "$out" "codex-worker_audit" "plugin update prints MCP refresh note"
+assert_path_exists "$DEFAULT_TARGET/skills/codex-worker/VERSION.txt" "updated file present"
+leftovers="$(find "$FAKE_HOME/.gemini/config/plugins" -maxdepth 1 -name '.codex-worker.*' | wc -l | tr -d ' ')"
 assert_eq "$leftovers" "0" "no leftover staging or backup directories"
 
-# 4. Uninstall managed directory preserves ~/.codex-worker/config.toml
+# 4. Uninstall managed plugin preserves ~/.codex-worker/config.toml
 out="$(run_installer --uninstall 2>&1)"
-assert_contains "$out" "Uninstalled: $DEFAULT_TARGET" "uninstall removes managed dir"
+assert_contains "$out" "Uninstalled: $DEFAULT_TARGET" "uninstall removes managed plugin dir"
 assert_path_missing "$DEFAULT_TARGET" "target directory removed"
 assert_path_exists "$FAKE_HOME/.codex-worker/config.toml" "user config.toml preserved on uninstall"
 assert_path_exists "$FAKE_HOME/.codex-worker/audit.jsonl" "user audit.jsonl preserved on uninstall"
@@ -143,6 +167,24 @@ assert_path_exists "$FAKE_HOME/.codex-worker/audit.jsonl" "user audit.jsonl pres
 # 5. Uninstall when already absent is a clean no-op
 out="$(run_installer --uninstall 2>&1)"
 assert_contains "$out" "Nothing to uninstall" "idempotent uninstall succeeds"
+
+# 5b. --skill-only installs standalone skill to ~/.gemini/config/skills/codex-worker
+SKILL_DEFAULT_TARGET="$FAKE_HOME/.gemini/config/skills/codex-worker"
+out="$(run_installer --skill-only --archive "$ARCHIVE_V1" --skip-tests 2>&1)"
+assert_contains "$out" "Installed: $SKILL_DEFAULT_TARGET" "--skill-only targets ~/.gemini/config/skills/codex-worker"
+assert_path_exists "$SKILL_DEFAULT_TARGET/SKILL.md" "standalone SKILL.md installed"
+assert_path_missing "$SKILL_DEFAULT_TARGET/mcp_config.json" "standalone skill excludes mcp_config.json"
+assert_contains "$(cat "$SKILL_DEFAULT_TARGET/.codex-worker-install.json")" '"mode": "skill"' "skill marker records skill mode"
+out="$(run_installer --skill-only --uninstall 2>&1)"
+assert_contains "$out" "Uninstalled: $SKILL_DEFAULT_TARGET" "--skill-only --uninstall removes standalone skill"
+assert_path_missing "$SKILL_DEFAULT_TARGET" "standalone skill dir removed"
+
+# 5c. --plugin with custom --target installs plugin layout there
+CUSTOM_PLUGIN_TARGET="$TMP_ROOT/custom-plugin/codex-worker"
+out="$(run_installer --plugin --target "$CUSTOM_PLUGIN_TARGET" --archive "$ARCHIVE_V1" --skip-tests 2>&1)"
+assert_contains "$out" "Installed: $CUSTOM_PLUGIN_TARGET" "--plugin --target installs plugin into custom dir"
+assert_path_exists "$CUSTOM_PLUGIN_TARGET/.antigravity-plugin/plugin.json" "custom plugin target has plugin.json"
+assert_path_exists "$CUSTOM_PLUGIN_TARGET/skills/codex-worker/SKILL.md" "custom plugin target has SKILL.md"
 
 # 6. Refuses to overwrite or uninstall an unmanaged directory without --force
 UNMANAGED_TARGET="$TMP_ROOT/custom-target/codex-worker"
@@ -175,14 +217,19 @@ assert_path_missing "$FAIL_TARGET" "target untouched when self-test fails"
 
 # 8. --link mode from local source (no marker in source repo; uninstall removes link only)
 LOCAL_SRC="$TMP_ROOT/local-repo"
-mkdir -p -- "$LOCAL_SRC/skills"
+mkdir -p -- "$LOCAL_SRC/.antigravity-plugin" "$LOCAL_SRC/scripts" "$LOCAL_SRC/skills"
+cp -- "$ROOT_DIR/.antigravity-plugin/plugin.json" "$LOCAL_SRC/.antigravity-plugin/plugin.json"
+cp -- "$ROOT_DIR/mcp_config.json" "$LOCAL_SRC/mcp_config.json"
+cp -- "$ROOT_DIR/scripts/mcp-server.mjs" "$LOCAL_SRC/scripts/mcp-server.mjs"
+cp -- "$ROOT_DIR/scripts/audit-app.html" "$LOCAL_SRC/scripts/audit-app.html"
 cp -R -- "$ROOT_DIR/skills/codex-worker" "$LOCAL_SRC/skills/codex-worker"
 LINK_TARGET="$TMP_ROOT/link-target/codex-worker"
+PLUGIN_LINK_TARGET="$TMP_ROOT/plugin-link-target/codex-worker"
 
 if ln -s "$LOCAL_SRC/skills/codex-worker" "$TMP_ROOT/probe-link" 2>/dev/null && [[ -L "$TMP_ROOT/probe-link" ]]; then
   rm -f -- "$TMP_ROOT/probe-link"
   out="$(run_installer --source "$LOCAL_SRC" --target "$LINK_TARGET" --link --skip-tests 2>&1)"
-  assert_contains "$out" "Installed (symlink): $LINK_TARGET" "link mode creates symlink"
+  assert_contains "$out" "Installed (symlink): $LINK_TARGET" "skill link mode creates symlink"
   assert_path_missing "$LOCAL_SRC/skills/codex-worker/.codex-worker-install.json" "link mode does not dirty source repo"
 
   out="$(run_installer --source "$LOCAL_SRC" --target "$LINK_TARGET" --link --skip-tests 2>&1)"
@@ -192,15 +239,25 @@ if ln -s "$LOCAL_SRC/skills/codex-worker" "$TMP_ROOT/probe-link" 2>/dev/null && 
   assert_contains "$out" "Uninstalled symlink: $LINK_TARGET" "uninstall removes symlink"
   assert_path_missing "$LINK_TARGET" "symlink removed"
   assert_path_exists "$LOCAL_SRC/skills/codex-worker/SKILL.md" "uninstalling symlink keeps source repo intact"
+
+  out="$(run_installer --plugin --source "$LOCAL_SRC" --target "$PLUGIN_LINK_TARGET" --link --skip-tests 2>&1)"
+  assert_contains "$out" "Installed (symlink): $PLUGIN_LINK_TARGET" "plugin link mode creates symlink"
+  out="$(run_installer --uninstall --plugin --target "$PLUGIN_LINK_TARGET" 2>&1)"
+  assert_contains "$out" "Uninstalled symlink: $PLUGIN_LINK_TARGET" "uninstall removes plugin symlink"
+  assert_path_exists "$LOCAL_SRC/.antigravity-plugin/plugin.json" "uninstalling plugin symlink keeps source repo intact"
 fi
 
 # 9. Pipe execution (`cat install.sh | bash -s -- ...`) works identically to `curl | bash`
 PIPE_TARGET="$TMP_ROOT/pipe-target/codex-worker"
-out="$(HOME="$FAKE_HOME" TMPDIR="$TMP_ROOT" "${BASH:-bash}" -s -- --archive "$ARCHIVE_V1" --target "$PIPE_TARGET" --skip-tests <"$INSTALLER" 2>&1)"
+out="$(HOME="$FAKE_HOME" TMPDIR="$TMP_ROOT" ANTIGRAVITY_CSRF_TOKEN="" ANTIGRAVITY_LS_ADDRESS="" "${BASH:-bash}" -s -- --archive "$ARCHIVE_V1" --target "$PIPE_TARGET" --skip-tests <"$INSTALLER" 2>&1)"
 assert_contains "$out" "Installed: $PIPE_TARGET" "piped execution installs cleanly"
 assert_path_exists "$PIPE_TARGET/SKILL.md" "piped execution installed SKILL.md"
 
 # 10. Invalid flags and unsafe targets rejected with exit code 2
+status=0
+out="$(run_installer --plugin --skill-only --archive "$ARCHIVE_V1" --skip-tests 2>&1)" || status=$?
+assert_eq "$status" "2" "--plugin and --skill-only rejected"
+
 status=0
 out="$(run_installer --archive "$ARCHIVE_V1" --link --skip-tests 2>&1)" || status=$?
 assert_eq "$status" "2" "--link with --archive rejected"
@@ -208,6 +265,10 @@ assert_eq "$status" "2" "--link with --archive rejected"
 status=0
 out="$(run_installer --target "$FAKE_HOME" --archive "$ARCHIVE_V1" --skip-tests 2>&1)" || status=$?
 assert_eq "$status" "2" "unsafe target HOME rejected"
+
+status=0
+out="$(run_installer --target "$FAKE_HOME/.gemini/config/plugins" --archive "$ARCHIVE_V1" --skip-tests 2>&1)" || status=$?
+assert_eq "$status" "2" "unsafe target plugins root rejected"
 
 status=0
 out="$(run_installer --target "$FAKE_HOME/.gemini/config/skills" --archive "$ARCHIVE_V1" --skip-tests 2>&1)" || status=$?
@@ -220,6 +281,10 @@ assert_eq "$status" "2" "unsafe target Claude Code skills root rejected"
 status=0
 out="$(run_installer --target "$LOCAL_SRC/skills/codex-worker" --source "$LOCAL_SRC" --skip-tests 2>&1)" || status=$?
 assert_eq "$status" "2" "target equal to source skill dir rejected"
+
+status=0
+out="$(run_installer --plugin --target "$LOCAL_SRC" --source "$LOCAL_SRC" --skip-tests 2>&1)" || status=$?
+assert_eq "$status" "2" "target equal to source repo dir rejected"
 
 status=0
 out="$(run_installer --repo "bad repo!" --ref "main" --skip-tests 2>&1)" || status=$?

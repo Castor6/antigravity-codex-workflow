@@ -1,0 +1,6 @@
+﻿[default]
+model = "a"
+effort = "low"
+
+[audit]
+mode = "full"

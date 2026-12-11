@@ -22,7 +22,7 @@ Pair your **coordinator agent** (e.g., Gemini in Antigravity, Claude in Claude C
 
 > **Composable & non-intrusive by design**: This skill runs on the **coordinator agent** side only (`run_codex.sh` mechanically blocks nested re-entry via `CODEX_WORKER_ACTIVE=1`). It respects the user's existing local rules, budgets, and workflows, and never hijacks refactoring, UX polish, or preflight skills. If another active workflow already schedules an equivalent independent planning or review pass, reuse that pass instead of running a duplicate Codex turn.
 
-> **OS-based wrapper selection (`<wrapper>`)**: Select the native wrapper matching the active OS relative to this skill's installed directory (typically `~/.gemini/config/skills/codex-worker`, `~/.claude/skills/codex-worker`, or `~/.agents/skills/codex-worker` for global installs, `.agents/skills/codex-worker` for project-local installs, or the plugin directory Claude Code reports as this skill's base directory):
+> **OS-based wrapper selection (`<wrapper>`)**: Select the native wrapper matching the active OS relative to this skill's installed directory (typically `~/.gemini/config/plugins/codex-worker/skills/codex-worker` for Antigravity plugin installs, `~/.gemini/config/skills/codex-worker`, `~/.claude/skills/codex-worker`, or `~/.agents/skills/codex-worker` for standalone global installs, `.agents/skills/codex-worker` for project-local installs, or the plugin directory Claude Code reports as this skill's base directory):
 > - **macOS / Linux (Bash)**: `<skill_dir>/scripts/run_codex.sh`
 > - **Windows (PowerShell 5.1 / 7+)**: `powershell -NoProfile -ExecutionPolicy Bypass -File <skill_dir>\scripts\run_codex.ps1` (or `pwsh -NoProfile -File ...`)
 > Both wrappers share identical CLI flags, exit codes, guardrails, output format, and `~/.codex-worker/config.toml` lookup.
@@ -74,13 +74,14 @@ Standard calls pass `--scene <name>` and omit `--model`/`--effort` so user confi
 
 ## Quick Wrapper Usage
 
-Replace `<wrapper>` with `<skill_dir>/scripts/run_codex.sh` (macOS/Linux) or `powershell -NoProfile -ExecutionPolicy Bypass -File <skill_dir>\scripts\run_codex.ps1` (Windows). Standard calls pass `--scene` so `~/.codex-worker/config.toml` and built-in scene defaults apply automatically:
+Replace `<wrapper>` with `<skill_dir>/scripts/run_codex.sh` (macOS/Linux) or `powershell -NoProfile -ExecutionPolicy Bypass -File <skill_dir>\scripts\run_codex.ps1` (Windows). Standard calls pass `--scene` so `~/.codex-worker/config.toml` and built-in scene defaults apply automatically, and may pass an optional short `--label "<task summary>"` (3–8 words, e.g. `"Backend: billing service"`) so audit lists and monitor panels stay scannable:
 
 ```bash
 # 0. Blind independent planning (read-only; built-in xhigh, add --effort max for irreversible core migrations/auth/sync)
 <wrapper> \
   --mode exec \
   --scene plan \
+  --label "Plan: subscription billing architecture" \
   --sandbox read-only \
   --cwd /path/to/repo \
   --prompt "..."
@@ -88,6 +89,7 @@ Replace `<wrapper>` with `<skill_dir>/scripts/run_codex.sh` (macOS/Linux) or `po
 # 1. Standard backend / pure-logic task (built-in high; add --effort xhigh for hard concurrency/architecture)
 <wrapper> \
   --scene backend \
+  --label "Backend: billing service" \
   --cwd /path/to/repo \
   --sandbox workspace-write \
   --prompt "..."
@@ -132,11 +134,12 @@ Everything above applies to any coordinator agent; host-specific mechanics live 
 
 - **Claude Code**
   - Codex calls routinely outlast the Bash tool's 2-minute default timeout (10-minute max). Run `plan`, `backend`, `imagegen`, and `review.l2` / `review.l3` calls with the Bash tool's `run_in_background: true`, keep working meanwhile (e.g., draft your own blind plan), and read the wrapper's stdout when the completion notification arrives instead of polling. A short `review.l1` may run in the foreground with `timeout: 600000`.
-  - The wrapper records `caller: "claude-code"` plus `CLAUDE_CODE_SESSION_ID` as `claude_session_id`. In audit reports, link a run back as `claude --resume <claude_session_id>` (run from the recorded `repo_root`); the transcript is `~/.claude/projects/<project-slug>/<claude_session_id>.jsonl`.
+  - The wrapper records `caller: "claude-code"`, `CLAUDE_CODE_SESSION_ID` as `claude_session_id`, and (fail-open from the tail of `${CLAUDE_CONFIG_DIR:-~/.claude}/projects/*/<claude_session_id>.jsonl`, preferring `custom-title` over `ai-title`) `claude_session_title`. In audit reports, link a run back as `claude --resume <claude_session_id>` (run from the recorded `repo_root`).
   - When installed as a plugin, `<skill_dir>` is the base directory Claude Code reports when it loads this skill; never hard-code a versioned plugin cache path for the user.
 - **Antigravity**
-  - The wrapper records `caller: "antigravity"` plus `ANTIGRAVITY_CONVERSATION_ID`. Link runs back with `[<label>](conversation://<antigravity_conversation_id>)`.
-- **Other agents**: runs are recorded as `caller: "manual"`; the workflow is otherwise identical.
+  - The wrapper records `caller: "antigravity"`, `ANTIGRAVITY_CONVERSATION_ID` as `antigravity_conversation_id`, and (fail-open via loopback `ConversationService/GetConversation` when `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are present) `antigravity_conversation_title`. Link runs back with `[<title_or_label>](conversation://<antigravity_conversation_id>)`.
+  - When the Antigravity plugin is installed and exposes the `open_audit_viewer` MCP tool, call it directly (with optional `run_id`, `repo`, `days`, `caller`, or `conversation_id` filters) whenever the user asks to open or browse the visual audit dashboard, instead of asking them to run `<audit> --serve` in a terminal.
+- **Other agents**: runs are recorded as `caller: "other"`; the workflow is otherwise identical.
 
 ## Audit & Review (`audit_codex.sh` / `audit_codex.ps1`)
 
@@ -155,4 +158,6 @@ When the user asks to audit, review, or inspect past Codex invocations:
    - Link each run back to the originating host conversation using the form in **Host Notes** (Antigravity `conversation://` link or Claude Code `claude --resume` command) so the user can jump straight back to it.
    - Reference `session_id` when drilling into Codex's own session rollout under `~/.codex/sessions/` for granular token breakdowns (`cached_input_tokens` / `reasoning_output_tokens`) or per-command tool traces.
 4. **Snapshot pruning is opt-in** (default `retention_days = 0`, never auto-deleted): users can prune old `runs/` directories anytime via `<audit> --prune --days 30` (add `--dry-run` to preview; `audit.jsonl` is always preserved).
-5. **Visual dashboard for humans**: when the user wants to browse or visualize audit history (or monitor an in-progress `run_codex` call and its intermediate Trace timeline) themselves, tell them to run `<audit> --serve` in their own terminal (or open `<skill_dir>/scripts/audit_viewer.html` directly and drop in `audit.jsonl` for offline viewing). It is a foreground, read-only local web UI on `http://127.0.0.1:47815/` that shows active `run_codex` runs from `active/` and slimmed per-session rollout traces from `$CODEX_HOME/sessions` (pass `--no-sessions` to restrict reads strictly to the audit dir), reusing an already-running instance with matching audit dir and session setting (`--port <N>`, `--no-open`; the Bash version uses `python3` 3.8+ and falls back to `node` without triggering macOS Xcode CLT stub prompts). Do not start it yourself unless the user explicitly asks (and remind them to stop it with `Ctrl+C` when done), and never use it to pull audit data into your own context; use the CLI filters above for that.
+5. **Visual dashboard for humans**: when the user wants to browse or visualize audit history (or monitor an in-progress `run_codex` call and its intermediate Trace timeline) themselves:
+   - In **Antigravity with the plugin installed** (when the `open_audit_viewer` MCP tool is available), call `open_audit_viewer` directly to open the interactive side-panel or full-page viewer inside Antigravity.
+   - Otherwise (Claude Code, other clients, or standalone skill installs), tell them to run `<audit> --serve` in their own terminal. It is a foreground local web UI on `http://127.0.0.1:47815/` that shows active `run_codex` runs from `active/`, slimmed per-session rollout traces from `$CODEX_HOME/sessions` (pass `--no-sessions` to restrict reads strictly to the audit dir), and visual `config.toml` editing, reusing an already-running instance with matching audit dir and session setting (`--port <N>`, `--no-open`; the Bash version uses `python3` 3.8+ and falls back to `node` without triggering macOS Xcode CLT stub prompts). Do not start `--serve` yourself unless the user explicitly asks (and remind them to stop it with `Ctrl+C` when done), and never use the dashboard to pull audit data into your own context; use the CLI filters above for that.

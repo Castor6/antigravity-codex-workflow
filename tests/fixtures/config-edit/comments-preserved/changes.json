@@ -1,0 +1,12 @@
+[
+  {
+    "section": "default",
+    "key": "model",
+    "value": "gpt-7"
+  },
+  {
+    "section": "backend",
+    "key": "model",
+    "value": "openai/gpt-6.2:latest"
+  }
+]

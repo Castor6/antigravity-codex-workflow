@@ -119,7 +119,7 @@ function Invoke-Script {
 
   $psi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
   $psi.EnvironmentVariables['CODEX_WORKER_ACTIVE'] = '0'
-  foreach ($k in @('CODEX_WORKER_MODEL', 'CODEX_WORKER_EFFORT', 'CODEX_WORKER_AUDIT', 'CODEX_WORKER_AUDIT_RAW_LOG', 'CODEX_WORKER_AUDIT_RETENTION_DAYS', 'CODEX_WORKER_AUDIT_DIR', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT')) {
+  foreach ($k in @('CODEX_WORKER_MODEL', 'CODEX_WORKER_EFFORT', 'CODEX_WORKER_AUDIT', 'CODEX_WORKER_AUDIT_RAW_LOG', 'CODEX_WORKER_AUDIT_RETENTION_DAYS', 'CODEX_WORKER_AUDIT_DIR', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CSRF_TOKEN', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CONFIG_DIR')) {
     $psi.EnvironmentVariables.Remove($k)
   }
 
@@ -334,7 +334,7 @@ exit 0
   $runId2 = Extract-Header $r2.Stdout 'run_id'
   Assert-Eq "$($r2.ExitCode)" '0' 'resumed run 2 exits 0'
 
-  # 3. Manual caller L3 run in RepoB
+  # 3. Other caller L3 run in RepoB
   $sess2 = '22222222-2222-3333-4444-555555555555'
   $r3 = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
     PATH                       = $testPath
@@ -349,7 +349,7 @@ exit 0
     MOCK_CODEX_OUTPUT          = 'L3 RELEASE GATE PASSED'
   } -ScriptArgs @('--mode', 'exec', '--scene', 'review.l3', '--sandbox', 'read-only', '--cwd', $RepoB, '--prompt', 'Final release gate audit')
   $runId3 = Extract-Header $r3.Stdout 'run_id'
-  Assert-Eq "$($r3.ExitCode)" '0' 'manual L3 run 3 exits 0'
+  Assert-Eq "$($r3.ExitCode)" '0' 'other caller L3 run 3 exits 0'
 
   # 4. Failed run preserves raw.log under raw_log=on-error
   $sess3 = '33333333-2222-3333-4444-555555555555'
@@ -404,9 +404,13 @@ exit 0
   $sessRes = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--session', $sess1, '--recent', '20')
   Assert-Contains $sessRes.Stdout 'Showing 2 of 2 matching run(s)' '--session matches exec + resume runs'
 
-  $manRes = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--caller', 'manual', '--recent', '20')
-  Assert-Contains $manRes.Stdout $runId3 '--caller manual matches manual run'
-  Assert-Contains $manRes.Stdout 'Showing 1 of 1 matching run(s)' '--caller manual excludes antigravity runs'
+  $otherRes = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--caller', 'other', '--recent', '20')
+  Assert-Contains $otherRes.Stdout $runId3 '--caller other matches other run'
+  Assert-Contains $otherRes.Stdout 'Showing 1 of 1 matching run(s)' '--caller other excludes antigravity runs'
+
+  $manBad = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--caller', 'manual', '--recent', '5')
+  Assert-Eq "$($manBad.ExitCode)" '2' '--caller manual is rejected with exit 2'
+  Assert-Contains $manBad.Combined 'expected antigravity|claude-code|other' '--caller manual error lists other'
 
   $grepP = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--grep', 'deep_prompt_token_alpha', '--recent', '20')
   Assert-Contains $grepP.Stdout $runId1 '--grep matches prompt.txt case-insensitively'
@@ -419,7 +423,7 @@ exit 0
   Assert-Contains $stats.Stdout 'Matching runs   : 4 (ok: 3, failed: 1, interrupted: 0; success rate: 75.0%)' '--stats reports status counts'
   Assert-Contains $stats.Stdout 'Unique sessions : 3 (resumed runs: 1)' '--stats reports unique sessions and resumes'
   Assert-Contains $stats.Stdout 'Frontier L3 runs: 1' '--stats reports Frontier L3 runs'
-  Assert-Contains $stats.Stdout 'Callers         : antigravity=3, claude-code=0, manual=1' '--stats reports callers'
+  Assert-Contains $stats.Stdout 'Callers         : antigravity=3, claude-code=0, other=1' '--stats reports callers'
   Assert-Contains $stats.Stdout 'Tokens (deduped): 49,000 (raw sum: 69,000)' '--stats deduplicates resumed session tokens'
 
   $statsJsonRes = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $AuditDir, '--stats', '--json')
@@ -482,7 +486,7 @@ exit 0
 
   $ccEnv3 = $ccBaseEnv.Clone()
   $ccEnv3['MOCK_CODEX_SESSION'] = '99999999-2222-3333-4444-555555555555'
-  $cc3 = Invoke-Script -ScriptPath $Wrapper -EnvOverrides $ccEnv3 -ScriptArgs @('--mode', 'exec', '--scene', 'review.l1', '--sandbox', 'read-only', '--cwd', $RepoA, '--prompt', 'Manual pass')
+  $cc3 = Invoke-Script -ScriptPath $Wrapper -EnvOverrides $ccEnv3 -ScriptArgs @('--mode', 'exec', '--scene', 'review.l1', '--sandbox', 'read-only', '--cwd', $RepoA, '--prompt', 'Other pass')
   $ccRun3 = Extract-Header $cc3.Stdout 'run_id'
 
   $ccRecs = @{}
@@ -494,11 +498,11 @@ exit 0
   Assert-Eq "$($ccRecs[$ccRun1].claude_entrypoint)" 'cli' 'Claude Code entrypoint is recorded'
   Assert-Eq "$($ccRecs[$ccRun2].caller)" 'claude-code' 'Claude Code wins over inherited Antigravity env'
   Assert-Eq "$($ccRecs[$ccRun2].antigravity_conversation_id)" 'ffffffff-1111-2222-3333-444444444444' 'inherited Antigravity id is still recorded'
-  Assert-Eq "$($ccRecs[$ccRun3].caller)" 'manual' 'no host env records caller=manual'
+  Assert-Eq "$($ccRecs[$ccRun3].caller)" 'other' 'no host env records caller=other'
 
   $ccCaller = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccAudit, '--caller', 'claude-code', '--recent', '20')
   Assert-Contains $ccCaller.Stdout 'Showing 2 of 2 matching run(s)' '--caller claude-code filters Claude Code runs'
-  Assert-NotContains $ccCaller.Stdout $ccRun3 '--caller claude-code excludes manual runs'
+  Assert-NotContains $ccCaller.Stdout $ccRun3 '--caller claude-code excludes other runs'
   Assert-Contains $ccCaller.Stdout 'eeeeeeee' '--recent CONV column prefers the Claude Code session when nested'
 
   $ccConv = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccAudit, '--conversation', $ccSess1, '--recent', '20')
@@ -506,11 +510,11 @@ exit 0
   Assert-Contains $ccConv.Stdout $ccRun1 '--conversation returns the matching Claude Code run'
 
   $ccStats = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccAudit, '--stats')
-  Assert-Contains $ccStats.Stdout 'Callers         : antigravity=0, claude-code=2, manual=1' '--stats counts Claude Code callers'
+  Assert-Contains $ccStats.Stdout 'Callers         : antigravity=0, claude-code=2, other=1' '--stats counts Claude Code callers'
   Assert-Contains $ccStats.Stdout 'Conversations   : 2 unique host conversation(s)' '--stats counts Claude Code sessions as host conversations'
   $ccStatsObj = (Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccAudit, '--stats', '--json')).Stdout | ConvertFrom-Json
   Assert-Eq "$($ccStatsObj.claude_code_runs)" '2' '--stats --json reports claude_code_runs'
-  Assert-Eq "$($ccStatsObj.manual_runs)" '1' '--stats --json reports manual_runs alongside claude_code_runs'
+  Assert-Eq "$($ccStatsObj.other_runs)" '1' '--stats --json reports other_runs alongside claude_code_runs'
 
   $ccShow = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccAudit, '--show', $ccRun1)
   Assert-Contains $ccShow.Stdout 'caller         : claude-code' '--show prints claude-code caller'
@@ -521,7 +525,7 @@ exit 0
 
   $ccBad = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccAudit, '--caller', 'bogus', '--recent', '5')
   Assert-Eq "$($ccBad.ExitCode)" '2' '--caller rejects unknown values'
-  Assert-Contains $ccBad.Combined 'expected antigravity|claude-code|manual' '--caller error lists claude-code'
+  Assert-Contains $ccBad.Combined 'expected antigravity|claude-code|other' '--caller error lists antigravity|claude-code|other'
 
   # 8. --prune --dry-run and real --prune
   $oldRunDir = Join-Path $AuditDir 'runs\2020-01\20200101T000000Z_old00001'
@@ -626,7 +630,7 @@ exit 0
   $badAudit = Join-Path $TmpRoot 'audit-bad'
   [void](New-Item -ItemType Directory -Path $badAudit -Force)
   $firstValid = ([System.IO.File]::ReadAllLines((Join-Path $AuditDir 'audit.jsonl'), $utf8NoBom))[0]
-  $keysRec = '{"schema_version":1,"run_id":"20261202T140000Z_keys0001","started_at":"2026-12-02T14:00:00Z","finished_at":"2026-12-02T14:00:01Z","duration_ms":100,"caller":"manual","antigravity_conversation_id":"","antigravity_trajectory_id":"","antigravity_project_id":"","mode":"exec","scene":"Keys","requested_model":"Keys","effective_model":"Keys","requested_effort":"high","effective_effort":"high","sandbox":"read-only","worktree":false,"review_flag":"","repo_root":"C:\\Keys","cwd":"C:\\Keys","effective_cwd":"C:\\Keys","git_branch":"","git_head":"","session_id":"55555555-2222-3333-4444-555555555555","resumed_session_id":"","status":"ok","exit_code":0,"tokens_used":100,"prompt_chars":2,"output_chars":2,"prompt_preview":"hi","run_dir":"","prompt_file":"","out_file":"","log_file":""}'
+  $keysRec = '{"schema_version":1,"run_id":"20261202T140000Z_keys0001","started_at":"2026-12-02T14:00:00Z","finished_at":"2026-12-02T14:00:01Z","duration_ms":100,"caller":"other","antigravity_conversation_id":"","antigravity_trajectory_id":"","antigravity_project_id":"","mode":"exec","scene":"Keys","requested_model":"Keys","effective_model":"Keys","requested_effort":"high","effective_effort":"high","sandbox":"read-only","worktree":false,"review_flag":"","repo_root":"C:\\Keys","cwd":"C:\\Keys","effective_cwd":"C:\\Keys","git_branch":"","git_head":"","session_id":"55555555-2222-3333-4444-555555555555","resumed_session_id":"","status":"ok","exit_code":0,"tokens_used":100,"prompt_chars":2,"output_chars":2,"prompt_preview":"hi","run_dir":"","prompt_file":"","out_file":"","log_file":""}'
   [System.IO.File]::WriteAllLines((Join-Path $badAudit 'audit.jsonl'), @($firstValid, $keysRec, 'null', '{"run_id":"partial', 'not-json'), $utf8NoBom)
   $badStats = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $badAudit, '--stats')
   Assert-Eq "$($badStats.ExitCode)" '0' '--stats handles null/malformed rows and Keys group names without crashing'
@@ -636,7 +640,7 @@ exit 0
 
   $wideAudit = Join-Path $TmpRoot 'audit-colwidth'
   [void](New-Item -ItemType Directory -Path $wideAudit -Force)
-  $wideRec = '{"schema_version":1,"run_id":"20261202T140000Z_wide0001","started_at":"2026-12-02T14:00:00Z","finished_at":"2026-12-02T14:00:01Z","duration_ms":100,"caller":"manual","antigravity_conversation_id":"","antigravity_trajectory_id":"","antigravity_project_id":"","mode":"exec","scene":"review.l2","requested_model":"","effective_model":"very-long-model-name-v2","requested_effort":"high","effective_effort":"high","sandbox":"read-only","worktree":false,"review_flag":"","repo_root":"C:\\antigravity-codex-workflow","cwd":"C:\\antigravity-codex-workflow","effective_cwd":"C:\\antigravity-codex-workflow","git_branch":"main","git_head":"abc1234","session_id":"66666666-2222-3333-4444-555555555555","resumed_session_id":"","status":"ok","exit_code":0,"tokens_used":100,"prompt_chars":2,"output_chars":2,"prompt_preview":"hi","run_dir":"","prompt_file":"","out_file":"","log_file":""}'
+  $wideRec = '{"schema_version":1,"run_id":"20261202T140000Z_wide0001","started_at":"2026-12-02T14:00:00Z","finished_at":"2026-12-02T14:00:01Z","duration_ms":100,"caller":"other","antigravity_conversation_id":"","antigravity_trajectory_id":"","antigravity_project_id":"","mode":"exec","scene":"review.l2","requested_model":"","effective_model":"very-long-model-name-v2","requested_effort":"high","effective_effort":"high","sandbox":"read-only","worktree":false,"review_flag":"","repo_root":"C:\\antigravity-codex-workflow","cwd":"C:\\antigravity-codex-workflow","effective_cwd":"C:\\antigravity-codex-workflow","git_branch":"main","git_head":"abc1234","session_id":"66666666-2222-3333-4444-555555555555","resumed_session_id":"","status":"ok","exit_code":0,"tokens_used":100,"prompt_chars":2,"output_chars":2,"prompt_preview":"hi","run_dir":"","prompt_file":"","out_file":"","log_file":""}'
   [System.IO.File]::WriteAllText((Join-Path $wideAudit 'audit.jsonl'), ($wideRec + "`n"), $utf8NoBom)
   $wideOut = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $wideAudit, '--recent', '5')
   Assert-Contains $wideOut.Stdout 'antigravity-c... review.l2 very-long-m...' 'long repo/model values fit column width including ellipsis'
@@ -649,13 +653,15 @@ exit 0
 
   $secretFile = Join-Path $TmpRoot 'outside-secret.txt'
   [System.IO.File]::WriteAllText($secretFile, "TOP_SECRET_MARKER`n", $utf8NoBom)
-  $escapeRec = '{"schema_version":1,"run_id":"20261202T150000Z_escape01","started_at":"2026-12-02T15:00:00Z","finished_at":"2026-12-02T15:00:01Z","duration_ms":100,"caller":"manual","mode":"exec","scene":"plan","status":"ok","exit_code":0,"tokens_used":1,"prompt_preview":"escape","run_dir":"","prompt_file":' + ($secretFile | ConvertTo-Json) + ',"out_file":"","log_file":""}'
+  $escapeRec = '{"schema_version":1,"run_id":"20261202T150000Z_escape01","started_at":"2026-12-02T15:00:00Z","finished_at":"2026-12-02T15:00:01Z","duration_ms":100,"caller":"other","mode":"exec","scene":"plan","status":"ok","exit_code":0,"tokens_used":1,"prompt_preview":"escape","run_dir":"","prompt_file":' + ($secretFile | ConvertTo-Json) + ',"out_file":"","log_file":""}'
   [System.IO.File]::AppendAllText((Join-Path $AuditDir 'audit.jsonl'), ($escapeRec + "`n"), $utf8NoBom)
 
   $p1Win = Join-Path $runDir1 'prompt.txt'
   $p1Posix = if ($p1Win -match '^([A-Za-z]):\\(.*)$') { '/' + $Matches[1].ToLowerInvariant() + '/' + $Matches[2].Replace('\', '/') } else { $p1Win }
-  $msysRec = '{"schema_version":1,"run_id":"20261202T150001Z_msys0001","started_at":"2026-12-02T15:00:01Z","finished_at":"2026-12-02T15:00:02Z","duration_ms":100,"caller":"manual","mode":"exec","scene":"plan","status":"ok","exit_code":0,"tokens_used":1,"prompt_preview":"msys","run_dir":"","prompt_file":' + ($p1Posix | ConvertTo-Json) + ',"out_file":"","log_file":""}'
+  $msysRec = '{"schema_version":1,"run_id":"20261202T150001Z_msys0001","started_at":"2026-12-02T15:00:01Z","finished_at":"2026-12-02T15:00:02Z","duration_ms":100,"caller":"other","mode":"exec","scene":"plan","status":"ok","exit_code":0,"tokens_used":1,"prompt_preview":"msys","run_dir":"","prompt_file":' + ($p1Posix | ConvertTo-Json) + ',"out_file":"","log_file":""}'
   [System.IO.File]::AppendAllText((Join-Path $AuditDir 'audit.jsonl'), ($msysRec + "`n"), $utf8NoBom)
+  $ccServeRec = '{"schema_version":1,"run_id":"20261202T150002Z_cctitl01","started_at":"2026-12-02T15:00:02Z","finished_at":"2026-12-02T15:00:03Z","duration_ms":100,"caller":"claude-code","claude_session_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","claude_session_title":"Serve Ledger Claude Title","mode":"exec","scene":"plan","status":"ok","exit_code":0,"tokens_used":1,"prompt_preview":"cc","run_dir":"","prompt_file":"","out_file":"","log_file":""}'
+  [System.IO.File]::AppendAllText((Join-Path $AuditDir 'audit.jsonl'), ($ccServeRec + "`n"), $utf8NoBom)
 
   $probe = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
   $probe.Start()
@@ -682,7 +688,10 @@ exit 0
     '{"timestamp":"2026-12-02T14:00:06Z","type":"token_usage_record","payload":{"thread_token_usage":{"input_tokens":1200,"cached_input_tokens":800,"output_tokens":300,"reasoning_output_tokens":150,"total_tokens":1500}}}'
   )
   [System.IO.File]::WriteAllText($rollout1, (($rolloutLines -join "`n") + "`n"), $utf8NoBom)
+  [System.IO.File]::WriteAllText((Join-Path $fakeCodexHome 'config.toml'), "model = `"gpt-codex-default`"`nmodel_reasoning_effort = `"medium`"`n`n[tui]`nmodel = `"ignored`"`n", $utf8NoBom)
+  [System.IO.File]::WriteAllText((Join-Path $fakeCodexHome 'models_cache.json'), '{"fetched_at":"2026-12-07T15:51:03Z","models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","description":"Fast","default_reasoning_level":"low","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"ultra"}]},{"slug":"hidden-model","visibility":"hide","supported_reasoning_levels":[]}]}', $utf8NoBom)
 
+  $serveCfgFile = Join-Path $TmpRoot 'serve-config.toml'
   $spsi = New-Object System.Diagnostics.ProcessStartInfo
   $spsi.FileName = $PsExe
   $spsi.WorkingDirectory = $TmpRoot
@@ -690,7 +699,7 @@ exit 0
   $spsi.CreateNoWindow = $true
   $spsi.RedirectStandardOutput = $true
   $spsi.RedirectStandardError = $true
-  $spsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+  $spsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = $serveCfgFile
   $spsi.EnvironmentVariables['CODEX_HOME'] = $fakeCodexHome
   $spsi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_DIR')
   $spsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Auditor, '--dir', $AuditDir, '--serve', '--no-open', '--port', "$servePort") | ForEach-Object { Quote-Arg $_ }) -join ' '
@@ -699,16 +708,32 @@ exit 0
   $serveErrTask = $serveProc.StandardError.ReadToEndAsync()
 
   function Invoke-RawHttp {
-    param([int]$Port, [string]$Path, [string]$Method = 'GET', [string]$HostHeader = '', [string]$ExtraHostHeader = '')
+    param(
+      [int]$Port,
+      [string]$Path,
+      [string]$Method = 'GET',
+      [string]$HostHeader = '',
+      [string]$ExtraHostHeader = '',
+      [string[]]$ExtraHeaders = @(),
+      [byte[]]$BodyBytes = $null
+    )
     if (-not $HostHeader) { $HostHeader = "127.0.0.1:$Port" }
     $client = New-Object System.Net.Sockets.TcpClient
     try {
       $client.Connect('127.0.0.1', $Port)
       $client.ReceiveTimeout = 10000
       $ns = $client.GetStream()
-      $extraLine = if ($ExtraHostHeader) { "Host: $ExtraHostHeader`r`n" } else { '' }
-      $reqBytes = [System.Text.Encoding]::ASCII.GetBytes("$Method $Path HTTP/1.1`r`nHost: $HostHeader`r`n${extraLine}Connection: close`r`n`r`n")
+      $sb = New-Object System.Text.StringBuilder
+      [void]$sb.Append("$Method $Path HTTP/1.1`r`n")
+      [void]$sb.Append("Host: $HostHeader`r`n")
+      if ($ExtraHostHeader) { [void]$sb.Append("Host: $ExtraHostHeader`r`n") }
+      foreach ($eh in $ExtraHeaders) { [void]$sb.Append("$eh`r`n") }
+      [void]$sb.Append("Connection: close`r`n`r`n")
+      $reqBytes = [System.Text.Encoding]::ASCII.GetBytes($sb.ToString())
       $ns.Write($reqBytes, 0, $reqBytes.Length)
+      if ($null -ne $BodyBytes -and $BodyBytes.Length -gt 0) {
+        $ns.Write($BodyBytes, 0, $BodyBytes.Length)
+      }
       $ms = New-Object System.IO.MemoryStream
       $ns.CopyTo($ms)
       $raw = $utf8NoBom.GetString($ms.ToArray())
@@ -738,7 +763,7 @@ exit 0
       $root = Invoke-RawHttp -Port $servePort -Path '/'
       Assert-Eq "$($root.Status)" '200' '--serve GET / returns 200'
       Assert-Contains $root.Body 'Codex Worker Audit' '--serve GET / returns the dashboard page'
-      Assert-Contains $root.Body 'retryBtn' '--serve dashboard keeps retry button on http load error'
+      Assert-Contains $root.Body '<div id="root"></div>' '--serve dashboard serves the unified React UI bundle'
       Assert-Contains $root.Head "Content-Security-Policy: default-src 'none'" '--serve dashboard sends a restrictive CSP'
 
       $meta = Invoke-RawHttp -Port $servePort -Path '/api/meta'
@@ -746,6 +771,9 @@ exit 0
       Assert-Eq "$($metaObj.exists)" 'True' '--serve /api/meta reports ledger exists'
       Assert-Eq "$($metaObj.sessions_enabled)" 'True' '--serve /api/meta reports sessions_enabled by default'
       Assert-Eq "$($metaObj.active_supported)" 'True' '--serve /api/meta reports active_supported'
+      Assert-Eq "$($metaObj.config_supported)" 'True' '--serve /api/meta reports config_supported'
+      Assert-Eq "$([string]$metaObj.write_token -cmatch '^[0-9a-f]{64}$')" 'True' '--serve /api/meta exposes 64-hex write_token'
+      $serveWriteToken = [string]$metaObj.write_token
       Assert-Eq "$($metaObj.server)" 'audit_codex.ps1' '--serve /api/meta identifies the server'
       Assert-Eq ([string]$metaObj.script_path).ToLowerInvariant() $Auditor.ToLowerInvariant() '--serve /api/meta reports its own script_path'
       Assert-Eq "$($metaObj.runtime)" 'powershell' '--serve /api/meta reports powershell runtime'
@@ -754,6 +782,7 @@ exit 0
       Assert-Contains $ledger.Head 'application/x-ndjson' '--serve /api/ledger is NDJSON'
       Assert-Contains $ledger.Body $runId1 '--serve /api/ledger includes run 1'
       Assert-Contains $ledger.Body $runId4 '--serve /api/ledger includes run 4'
+      Assert-Contains $ledger.Body '"claude_session_title":"Serve Ledger Claude Title"' '--serve /api/ledger passes claude_session_title through'
 
       $run1 = Invoke-RawHttp -Port $servePort -Path "/api/run?id=$runId1"
       Assert-Eq "$($run1.Status)" '200' '--serve /api/run returns 200 for a known run'
@@ -848,7 +877,8 @@ exit 0
       $nsPsi.CreateNoWindow = $true
       $nsPsi.RedirectStandardOutput = $true
       $nsPsi.RedirectStandardError = $true
-      $nsPsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+      # Use whitespace because Win32 ProcessStartInfo strips empty-string env vars.
+      $nsPsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ' '
       $nsPsi.EnvironmentVariables['CODEX_HOME'] = $fakeCodexHome
       $nsPsi.EnvironmentVariables.Remove('CODEX_WORKER_AUDIT_DIR')
       $nsPsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Auditor, '--dir', $AuditDir, '--serve', '--no-open', '--no-sessions', '--port', "$nsPort") | ForEach-Object { Quote-Arg $_ }) -join ' '
@@ -865,12 +895,122 @@ exit 0
           $nsTrc = (Invoke-RawHttp -Port $nsPort -Path "/api/trace?id=$runId1").Body | ConvertFrom-Json
           Assert-Eq "$($nsTrc.enabled)" 'False' '--serve --no-sessions /api/trace reports enabled=False'
           Assert-Eq "$($nsTrc.reason)" 'disabled' '--serve --no-sessions /api/trace reports reason=disabled'
+
+          # Disabled config checks (CODEX_WORKER_CONFIG="")
+          $disMeta = (Invoke-RawHttp -Port $nsPort -Path '/api/meta').Body | ConvertFrom-Json
+          $disCfg = (Invoke-RawHttp -Port $nsPort -Path '/api/config').Body | ConvertFrom-Json
+          Assert-Eq "$($disCfg.disabled)" 'True' '--serve disabled GET /api/config reports disabled=True'
+          Assert-Eq "$($disCfg.writable)" 'False' '--serve disabled GET /api/config reports writable=False'
+          $disBody = $utf8NoBom.GetBytes('{"base_etag":"missing","changes":[{"section":"default","key":"model","value":"gpt-x"}]}')
+          $disPost = Invoke-RawHttp -Port $nsPort -Path '/api/config' -Method 'POST' -ExtraHeaders @(
+            "Origin: http://127.0.0.1:$nsPort",
+            "X-CW-Write-Token: $($disMeta.write_token)",
+            'Content-Type: application/json',
+            "Content-Length: $($disBody.Length)"
+          ) -BodyBytes $disBody
+          Assert-Eq "$($disPost.Status)" '403' '--serve disabled POST /api/config returns 403'
+          Assert-Eq "$(($disPost.Body | ConvertFrom-Json).code)" 'DISABLED' '--serve disabled POST /api/config returns code=DISABLED'
         }
       } finally {
         if (-not $nsProc.HasExited) { $nsProc.Kill() }
         $nsProc.WaitForExit()
         $nsProc.Dispose()
       }
+
+      # 12b. /api/config shared fixtures + codex_defaults + models_cache + HTTP write guards
+      $cfgSnap0 = Invoke-RawHttp -Port $servePort -Path '/api/config'
+      Assert-Eq "$($cfgSnap0.Status)" '200' '--serve GET /api/config returns 200'
+      $cfgObj0 = $cfgSnap0.Body | ConvertFrom-Json
+      Assert-Eq "$($cfgObj0.codex_defaults.model)" 'gpt-codex-default' '--serve GET /api/config reads codex_defaults.model'
+      Assert-Eq "$($cfgObj0.codex_defaults.effort)" 'medium' '--serve GET /api/config reads codex_defaults.effort'
+      Assert-Eq "$($cfgObj0.codex_defaults.found)" 'True' '--serve GET /api/config marks codex_defaults.found=True'
+      Assert-Eq "$($cfgObj0.models.Count)" '1' '--serve GET /api/config filters models to visibility=list'
+      Assert-Eq "$($cfgObj0.models[0].slug)" 'gpt-6.2-sol' '--serve GET /api/config returns list-visible model slug'
+
+      $serveOrigin = "http://127.0.0.1:$servePort"
+      $fixturesDir = Join-Path $RootDir 'tests\fixtures\config-edit'
+      $caseDirs = @(Get-ChildItem -LiteralPath $fixturesDir -Directory | Sort-Object Name)
+      foreach ($cd in $caseDirs) {
+        $cname = $cd.Name
+        $inPath = Join-Path $cd.FullName 'input.toml'
+        $chPath = Join-Path $cd.FullName 'changes.json'
+        $expPath = Join-Path $cd.FullName 'expected.toml'
+        $errPath = Join-Path $cd.FullName 'expected-error.txt'
+        $hasInput = Test-Path -LiteralPath $inPath -PathType Leaf
+        if ($hasInput) {
+          [System.IO.File]::WriteAllBytes($serveCfgFile, [System.IO.File]::ReadAllBytes($inPath))
+        } elseif (Test-Path -LiteralPath $serveCfgFile -PathType Leaf) {
+          Remove-Item -LiteralPath $serveCfgFile -Force
+        }
+        $gRes = Invoke-RawHttp -Port $servePort -Path '/api/config'
+        $gObj = $gRes.Body | ConvertFrom-Json
+        if (-not $hasInput) {
+          Assert-Eq "$($gObj.exists)" 'False' "fixture ${cname}: missing file exists=False"
+          Assert-Eq "$($gObj.etag)" 'missing' "fixture ${cname}: missing file etag=missing"
+        }
+        $chJson = [System.IO.File]::ReadAllText($chPath, $utf8NoBom).Trim()
+        $reqJson = '{"base_etag":' + ($gObj.etag | ConvertTo-Json) + ',"changes":' + $chJson + '}'
+        $reqBytes = $utf8NoBom.GetBytes($reqJson)
+        $pRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @(
+          "Origin: $serveOrigin",
+          "X-CW-Write-Token: $serveWriteToken",
+          'Content-Type: application/json; charset=utf-8',
+          "Content-Length: $($reqBytes.Length)"
+        ) -BodyBytes $reqBytes
+        $pObj = $pRes.Body | ConvertFrom-Json
+        if (Test-Path -LiteralPath $errPath -PathType Leaf) {
+          $expErr = ([System.IO.File]::ReadAllText($errPath, $utf8NoBom)).Trim()
+          Assert-Eq "$($pRes.Status)" '400' "fixture ${cname}: returns 400"
+          Assert-Eq "$($pObj.code)" 'INVALID_ARGUMENT' "fixture ${cname}: returns INVALID_ARGUMENT"
+          Assert-Contains ([string]$pObj.error) $expErr "fixture ${cname}: error matches expected"
+        } else {
+          Assert-Eq "$($pRes.Status)" '200' "fixture ${cname}: returns 200"
+          $actBytes = [System.IO.File]::ReadAllBytes($serveCfgFile)
+          $expBytes = [System.IO.File]::ReadAllBytes($expPath)
+          if ($hasInput) {
+            Assert-Eq ([BitConverter]::ToString($actBytes)) ([BitConverter]::ToString($expBytes)) "fixture ${cname}: byte-for-byte match"
+          } else {
+            $actNorm = ($utf8NoBom.GetString($actBytes)).Replace("`r`n", "`n")
+            $expNorm = ($utf8NoBom.GetString($expBytes)).Replace("`r`n", "`n")
+            Assert-Eq $actNorm $expNorm "fixture ${cname}: template-seeded match"
+          }
+        }
+      }
+
+      # HTTP write guards & conflict cases
+      [System.IO.File]::WriteAllText($serveCfgFile, "[default]`nmodel = `"base`"`n", $utf8NoBom)
+      $curEtag = ((Invoke-RawHttp -Port $servePort -Path '/api/config').Body | ConvertFrom-Json).etag
+      $okBody = $utf8NoBom.GetBytes(('{"base_etag":"' + $curEtag + '","changes":[{"section":"default","key":"model","value":"gpt-next"}]}'))
+      $badEtagBody = $utf8NoBom.GetBytes('{"base_etag":"0000000000000000000000000000000000000000000000000000000000000000","changes":[{"section":"default","key":"model","value":"gpt-next"}]}')
+
+      $cRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @("Origin: $serveOrigin", "X-CW-Write-Token: $serveWriteToken", 'Content-Type: application/json', "Content-Length: $($badEtagBody.Length)") -BodyBytes $badEtagBody
+      Assert-Eq "$($cRes.Status)" '409' '--serve POST /api/config etag conflict returns 409'
+      Assert-Eq "$(($cRes.Body | ConvertFrom-Json).code)" 'CONFLICT' '--serve POST /api/config etag conflict returns code=CONFLICT'
+
+      $wtRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @("Origin: $serveOrigin", 'X-CW-Write-Token: wrong-token', 'Content-Type: application/json', "Content-Length: $($okBody.Length)") -BodyBytes $okBody
+      Assert-Eq "$($wtRes.Status)" '403' '--serve POST /api/config rejects wrong token'
+      Assert-Eq "$(($wtRes.Body | ConvertFrom-Json).code)" 'FORBIDDEN' '--serve POST /api/config wrong token returns code=FORBIDDEN'
+
+      $woRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @('Origin: http://evil.example', "X-CW-Write-Token: $serveWriteToken", 'Content-Type: application/json', "Content-Length: $($okBody.Length)") -BodyBytes $okBody
+      Assert-Eq "$($woRes.Status)" '403' '--serve POST /api/config rejects wrong Origin'
+      $moRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @("X-CW-Write-Token: $serveWriteToken", 'Content-Type: application/json', "Content-Length: $($okBody.Length)") -BodyBytes $okBody
+      Assert-Eq "$($moRes.Status)" '403' '--serve POST /api/config rejects missing Origin'
+
+      $ctRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @("Origin: $serveOrigin", "X-CW-Write-Token: $serveWriteToken", 'Content-Type: text/plain', "Content-Length: $($okBody.Length)") -BodyBytes $okBody
+      Assert-Eq "$($ctRes.Status)" '415' '--serve POST /api/config rejects non-JSON Content-Type'
+
+      $bigRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @("Origin: $serveOrigin", "X-CW-Write-Token: $serveWriteToken", 'Content-Type: application/json', 'Content-Length: 17000')
+      Assert-Eq "$($bigRes.Status)" '413' '--serve POST /api/config rejects >16 KiB body'
+
+      $chkRes = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'POST' -ExtraHeaders @("Origin: $serveOrigin", "X-CW-Write-Token: $serveWriteToken", 'Content-Type: application/json', 'Transfer-Encoding: chunked') -BodyBytes ([System.Text.Encoding]::ASCII.GetBytes("0`r`n`r`n"))
+      Assert-Eq "$($chkRes.Status)" '411' '--serve POST /api/config rejects chunked body without Content-Length'
+
+      $optCfg = Invoke-RawHttp -Port $servePort -Path '/api/config' -Method 'OPTIONS' -ExtraHeaders @("Origin: $serveOrigin")
+      Assert-Eq "$($optCfg.Status)" '405' '--serve OPTIONS /api/config returns 405'
+      Assert-Contains $optCfg.Head 'Allow: GET, HEAD, POST' '--serve OPTIONS /api/config sends Allow: GET, HEAD, POST'
+      $optMeta = Invoke-RawHttp -Port $servePort -Path '/api/meta' -Method 'OPTIONS' -ExtraHeaders @("Origin: $serveOrigin")
+      Assert-Eq "$($optMeta.Status)" '405' '--serve OPTIONS /api/meta returns 405'
+      Assert-Contains $optMeta.Head 'Allow: GET, HEAD' '--serve OPTIONS /api/meta sends Allow: GET, HEAD'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "evil.example:$servePort").Status)" '403' '--serve rejects foreign Host headers (DNS rebinding guard)'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "127.0.0.1:$servePort" -ExtraHostHeader "evil.example:$servePort").Status)" '403' '--serve rejects duplicate Host headers'
       Assert-Eq "$((Invoke-RawHttp -Port $servePort -Path '/api/meta' -HostHeader "127.0.0.1:$servePort" -ExtraHostHeader "127.0.0.1:$servePort").Status)" '403' '--serve rejects two identical Host headers'
@@ -955,6 +1095,399 @@ exit 0
       $reuseProc.Dispose()
     }
   }
+
+  # 13. Antigravity conversation title lookup (loopback ConversationService) and --label persistence
+  $titleAuditDir = Join-Path $TmpRoot 'audit-title-label'
+  $lsLogFile = Join-Path $TmpRoot 'mock-ls-calls.log'
+  [System.IO.File]::WriteAllText($lsLogFile, '', $utf8NoBom)
+  $lsProbe = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+  $lsProbe.Start()
+  $lsPort = ([System.Net.IPEndPoint]$lsProbe.LocalEndpoint).Port
+  $lsProbe.Stop()
+
+  $mockLsScript = Join-Path $TmpRoot 'mock-ls.ps1'
+  $mockLsBody = @'
+param([int]$Port, [string]$LogFile)
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$listener = New-Object System.Net.HttpListener
+$listener.Prefixes.Add("http://127.0.0.1:$Port/")
+$listener.Start()
+[Console]::Out.WriteLine('READY')
+[Console]::Out.Flush()
+$counts = @{}
+try {
+  while ($listener.IsListening) {
+    $ctx = $listener.GetContext()
+    $req = $ctx.Request
+    $res = $ctx.Response
+    try {
+      if ($req.HttpMethod -ne 'POST' -or $req.Url.AbsolutePath -ne '/product.v1.ConversationService/GetConversation') {
+        $res.StatusCode = 404
+        $res.Close()
+        continue
+      }
+      $reader = New-Object System.IO.StreamReader($req.InputStream, $utf8NoBom)
+      $body = $reader.ReadToEnd()
+      $reader.Dispose()
+      $cid = ''
+      try { $cid = [string](($body | ConvertFrom-Json).conversationId) } catch {}
+      $token = [string]$req.Headers['x-antigravity-csrf-token']
+      $proto = [string]$req.Headers['Connect-Protocol-Version']
+      $n = if ($counts.ContainsKey($cid)) { [int]$counts[$cid] + 1 } else { 1 }
+      $counts[$cid] = $n
+      [System.IO.File]::AppendAllText($LogFile, "$cid|$token|$proto|$n`n", $utf8NoBom)
+      if ($token -ne 'test-csrf-secret') {
+        $res.StatusCode = 403
+        $res.Close()
+        continue
+      }
+      $payload = $null
+      if ($cid -eq 'conv-immediate-1111') {
+        $payload = @{ id = $cid; annotations = @{ title = 'Billing API Refactor' }; state = @{ summary = 'Fallback prompt summary' } }
+      } elseif ($cid -eq 'conv-upgrade-2222') {
+        $t = if ($n -eq 1) { '' } else { 'Final Upgraded Title' }
+        $payload = @{ id = $cid; annotations = @{ title = $t }; state = @{ summary = 'First turn raw prompt summary' } }
+      } else {
+        $res.StatusCode = 404
+        $res.Close()
+        continue
+      }
+      $bytes = $utf8NoBom.GetBytes(($payload | ConvertTo-Json -Depth 4 -Compress))
+      $res.StatusCode = 200
+      $res.ContentType = 'application/json'
+      $res.ContentLength64 = $bytes.Length
+      $res.OutputStream.Write($bytes, 0, $bytes.Length)
+      $res.Close()
+    } catch {
+      try { $res.Abort() } catch {}
+    }
+  }
+} finally {
+  try { $listener.Stop(); $listener.Close() } catch {}
+}
+'@
+  [System.IO.File]::WriteAllText($mockLsScript, $mockLsBody, $utf8NoBom)
+
+  $lsPsi = New-Object System.Diagnostics.ProcessStartInfo
+  $lsPsi.FileName = $PsExe
+  $lsPsi.WorkingDirectory = $TmpRoot
+  $lsPsi.UseShellExecute = $false
+  $lsPsi.CreateNoWindow = $true
+  $lsPsi.RedirectStandardOutput = $true
+  $lsPsi.RedirectStandardError = $true
+  $lsPsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $mockLsScript, "$lsPort", $lsLogFile) | ForEach-Object { Quote-Arg $_ }) -join ' '
+  $lsProc = [System.Diagnostics.Process]::Start($lsPsi)
+  $lsErrTask = $lsProc.StandardError.ReadToEndAsync()
+  try {
+    $readyLine = $lsProc.StandardOutput.ReadLine()
+    Assert-Eq "$readyLine" 'READY' 'mock ConversationService starts on loopback'
+    if ($readyLine -eq 'READY') {
+      # 13a. Official annotations.title fetched once at start + sanitized --label
+      $t1 = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+        PATH                        = "$FakeBin;$($env:PATH)"
+        TMPDIR                      = $RunTmp
+        CODEX_WORKER_AUDIT          = 'full'
+        CODEX_WORKER_AUDIT_DIR      = $titleAuditDir
+        ANTIGRAVITY_AGENT           = '1'
+        ANTIGRAVITY_CONVERSATION_ID = 'conv-immediate-1111'
+        ANTIGRAVITY_LS_ADDRESS      = "127.0.0.1:$lsPort"
+        ANTIGRAVITY_CSRF_TOKEN      = 'test-csrf-secret'
+      } -ScriptArgs @('--scene', 'backend', '--label', "Backend:`n  billing`trefactor", '--cwd', $RepoA, '--prompt', 'Refactor billing')
+      Assert-Eq "$($t1.ExitCode)" '0' 'Antigravity title + label run exits 0'
+      Assert-Contains $t1.Stdout 'label: Backend: billing refactor' 'wrapper report prints sanitized label'
+      $t1RunId = Extract-Header $t1.Stdout 'run_id'
+      $t1Lines = [System.IO.File]::ReadAllLines((Join-Path $titleAuditDir 'audit.jsonl'), $utf8NoBom)
+      $t1Rec = ($t1Lines | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $t1RunId } | Select-Object -First 1)
+      Assert-Eq "$($t1Rec.antigravity_conversation_title)" 'Billing API Refactor' 'audit.jsonl stores official annotations.title'
+      Assert-Eq "$($t1Rec.label)" 'Backend: billing refactor' 'audit.jsonl stores sanitized --label'
+      $immCalls = @([System.IO.File]::ReadAllLines($lsLogFile, $utf8NoBom) | Where-Object { $_ -like 'conv-immediate-1111|test-csrf-secret|1|*' }).Count
+      Assert-Eq "$immCalls" '1' 'ConversationService is queried once when start already got official title'
+
+      # 13b. First-turn upgrade: fallback summary in active/*.json upgrades to annotations.title on finish
+      $upgGate = Join-Path $TmpRoot 'upgrade.gate'
+      $upgPsi = New-Object System.Diagnostics.ProcessStartInfo
+      $upgPsi.FileName = $PsExe
+      $upgPsi.WorkingDirectory = $TmpRoot
+      $upgPsi.UseShellExecute = $false
+      $upgPsi.CreateNoWindow = $true
+      $upgPsi.RedirectStandardOutput = $true
+      $upgPsi.RedirectStandardError = $true
+      $upgPsi.StandardOutputEncoding = $utf8NoBom
+      $upgPsi.StandardErrorEncoding = $utf8NoBom
+      $upgPsi.EnvironmentVariables['PATH'] = "$FakeBin;$($env:PATH)"
+      $upgPsi.EnvironmentVariables['TMPDIR'] = $RunTmp
+      $upgPsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+      $upgPsi.EnvironmentVariables['CODEX_WORKER_ACTIVE'] = '0'
+      foreach ($ck in @('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT')) {
+        $upgPsi.EnvironmentVariables.Remove($ck)
+      }
+      $upgPsi.EnvironmentVariables['CODEX_WORKER_AUDIT'] = 'full'
+      $upgPsi.EnvironmentVariables['CODEX_WORKER_AUDIT_DIR'] = $titleAuditDir
+      $upgPsi.EnvironmentVariables['ANTIGRAVITY_AGENT'] = '1'
+      $upgPsi.EnvironmentVariables['ANTIGRAVITY_CONVERSATION_ID'] = 'conv-upgrade-2222'
+      $upgPsi.EnvironmentVariables['ANTIGRAVITY_LS_ADDRESS'] = "127.0.0.1:$lsPort"
+      $upgPsi.EnvironmentVariables['ANTIGRAVITY_CSRF_TOKEN'] = 'test-csrf-secret'
+      $upgPsi.EnvironmentVariables['MOCK_CODEX_GATE_FILE'] = $upgGate
+      $upgPsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Wrapper, '--scene', 'plan', '--label', 'Plan: title upgrade check', '--cwd', $RepoA, '--prompt', 'First turn prompt') | ForEach-Object { Quote-Arg $_ }) -join ' '
+      $upgProc = [System.Diagnostics.Process]::Start($upgPsi)
+      $upgOutTask = $upgProc.StandardOutput.ReadToEndAsync()
+      $upgErrTask = $upgProc.StandardError.ReadToEndAsync()
+      $activeSeen = ''
+      try {
+        $activeDirPath = Join-Path $titleAuditDir 'active'
+        for ($w = 0; $w -lt 100 -and -not $activeSeen; $w++) {
+          if (Test-Path -LiteralPath $activeDirPath -PathType Container) {
+            $jf = Get-ChildItem -LiteralPath $activeDirPath -Filter '*.json' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($jf) {
+              try { $activeSeen = [System.IO.File]::ReadAllText($jf.FullName, $utf8NoBom) } catch {}
+            }
+          }
+          if (-not $activeSeen) { Start-Sleep -Milliseconds 50 }
+        }
+        [System.IO.File]::WriteAllText($upgGate, 'go', $utf8NoBom)
+        [void]$upgProc.WaitForExit(15000)
+        $upgOut = $upgOutTask.GetAwaiter().GetResult()
+        [void]$upgErrTask.GetAwaiter().GetResult()
+        $upgRunId = Extract-Header $upgOut 'run_id'
+        Assert-Contains $activeSeen '"antigravity_conversation_title":"First turn raw prompt summary"' 'active record captures fallback state.summary at start'
+        Assert-Contains $activeSeen '"label":"Plan: title upgrade check"' 'active record captures --label at start'
+        $upgLines = [System.IO.File]::ReadAllLines((Join-Path $titleAuditDir 'audit.jsonl'), $utf8NoBom)
+        $upgRec = ($upgLines | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $upgRunId } | Select-Object -First 1)
+        Assert-Eq "$($upgRec.antigravity_conversation_title)" 'Final Upgraded Title' 'final audit.jsonl upgrades fallback summary to official annotations.title'
+        $upgCalls = @([System.IO.File]::ReadAllLines($lsLogFile, $utf8NoBom) | Where-Object { $_ -like 'conv-upgrade-2222|test-csrf-secret|1|*' }).Count
+        Assert-Eq "$upgCalls" '2' 'ConversationService retries once on exit when start only saw fallback summary'
+
+        # 13c. audit_codex --show and --grep surface agy_title and label
+        $showUpg = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $titleAuditDir, '--show', $upgRunId)
+        Assert-Contains $showUpg.Stdout 'agy_title      : Final Upgraded Title' '--show prints Antigravity conversation title'
+        Assert-Contains $showUpg.Stdout 'label          : Plan: title upgrade check' '--show prints task label'
+        $grepTitle = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $titleAuditDir, '--recent', '10', '--grep', 'Final Upgraded Title', '--json')
+        Assert-Contains $grepTitle.Stdout $upgRunId '--grep matches antigravity_conversation_title'
+        $grepLabel = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $titleAuditDir, '--recent', '10', '--grep', 'billing refactor', '--json')
+        Assert-Contains $grepLabel.Stdout $t1RunId '--grep matches --label'
+      } finally {
+        if (-not $upgProc.HasExited) { try { $upgProc.Kill() } catch {} }
+        $upgProc.Dispose()
+      }
+
+      # 13d. Non-loopback ANTIGRAVITY_LS_ADDRESS is rejected fail-open; Claude Code run records label with empty AGY title
+      $nl = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+        PATH                        = "$FakeBin;$($env:PATH)"
+        TMPDIR                      = $RunTmp
+        CODEX_WORKER_AUDIT          = 'full'
+        CODEX_WORKER_AUDIT_DIR      = $titleAuditDir
+        ANTIGRAVITY_AGENT           = '1'
+        ANTIGRAVITY_CONVERSATION_ID = 'conv-remote-3333'
+        ANTIGRAVITY_LS_ADDRESS      = 'example.com:80'
+        ANTIGRAVITY_CSRF_TOKEN      = 'never-leak-token'
+      } -ScriptArgs @('--scene', 'backend', '--cwd', $RepoA, '--prompt', 'Loopback guard')
+      Assert-Eq "$($nl.ExitCode)" '0' 'non-loopback ANTIGRAVITY_LS_ADDRESS fails open'
+      $nlRunId = Extract-Header $nl.Stdout 'run_id'
+      $nlRec = ([System.IO.File]::ReadAllLines((Join-Path $titleAuditDir 'audit.jsonl'), $utf8NoBom) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $nlRunId } | Select-Object -First 1)
+      Assert-Eq "$($nlRec.antigravity_conversation_title)" '' 'non-loopback ANTIGRAVITY_LS_ADDRESS records empty title'
+
+      $ccLbl = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+        PATH                   = "$FakeBin;$($env:PATH)"
+        TMPDIR                 = $RunTmp
+        CODEX_WORKER_AUDIT     = 'full'
+        CODEX_WORKER_AUDIT_DIR = $titleAuditDir
+        CLAUDECODE             = '1'
+        CLAUDE_CODE_SESSION_ID = 'cc-label-sess-1'
+      } -ScriptArgs @('--scene', 'review.l1', '--label', 'Review: auth guard', '--cwd', $RepoA, '--prompt', 'Claude Code label')
+      $ccLblRunId = Extract-Header $ccLbl.Stdout 'run_id'
+      $ccLblRec = ([System.IO.File]::ReadAllLines((Join-Path $titleAuditDir 'audit.jsonl'), $utf8NoBom) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $ccLblRunId } | Select-Object -First 1)
+      Assert-Eq "$($ccLblRec.caller)" 'claude-code' 'Claude Code run keeps claude-code caller'
+      Assert-Eq "$($ccLblRec.label)" 'Review: auth guard' 'Claude Code run records --label'
+      Assert-Eq "$($ccLblRec.antigravity_conversation_title)" '' 'Claude Code run leaves antigravity_conversation_title empty'
+    }
+  } finally {
+    if (-not $lsProc.HasExited) { try { $lsProc.Kill(); [void]$lsProc.WaitForExit(3000) } catch {} }
+    try { [void]$lsErrTask.Wait(1000) } catch {}
+    $lsProc.Dispose()
+  }
+
+  # 14. Claude Code session title capture (ai-title, custom-title precedence, mid-run append, sanitization, --show, --grep, --recent --json)
+  $ccTitleAudit = Join-Path $TmpRoot 'audit-cc-title'
+  $ccCfg = Join-Path $TmpRoot 'claude-cfg'
+  $ccProjA = Join-Path $ccCfg 'projects\project-alpha'
+  $ccProjB = Join-Path $ccCfg 'projects\project-beta'
+  [void](New-Item -ItemType Directory -Path $ccProjA -Force)
+  [void](New-Item -ItemType Directory -Path $ccProjB -Force)
+
+  # 14a. Transcript with only ai-title: captured in both active record and final ledger
+  $ccSidAi = '11111111-1111-4111-8111-111111111111'
+  [System.IO.File]::WriteAllText(
+    (Join-Path $ccProjA "$ccSidAi.jsonl"),
+    ("{`"type`":`"user`",`"message`":`"hello`"}`n{`"type`":`"ai-title`",`"aiTitle`":`"Auto Generated Claude Title`",`"sessionId`":`"$ccSidAi`"}`n"),
+    $utf8NoBom
+  )
+  $ccAiGate = Join-Path $TmpRoot 'cc-ai.gate'
+  $ccAiPsi = New-Object System.Diagnostics.ProcessStartInfo
+  $ccAiPsi.FileName = $PsExe
+  $ccAiPsi.WorkingDirectory = $TmpRoot
+  $ccAiPsi.UseShellExecute = $false
+  $ccAiPsi.CreateNoWindow = $true
+  $ccAiPsi.RedirectStandardOutput = $true
+  $ccAiPsi.RedirectStandardError = $true
+  $ccAiPsi.StandardOutputEncoding = $utf8NoBom
+  $ccAiPsi.StandardErrorEncoding = $utf8NoBom
+  $ccAiPsi.EnvironmentVariables['PATH'] = "$FakeBin;$($env:PATH)"
+  $ccAiPsi.EnvironmentVariables['TMPDIR'] = $RunTmp
+  $ccAiPsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+  $ccAiPsi.EnvironmentVariables['CODEX_WORKER_ACTIVE'] = '0'
+  foreach ($ck in @('ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CSRF_TOKEN')) {
+    $ccAiPsi.EnvironmentVariables.Remove($ck)
+  }
+  $ccAiPsi.EnvironmentVariables['CODEX_WORKER_AUDIT'] = 'full'
+  $ccAiPsi.EnvironmentVariables['CODEX_WORKER_AUDIT_DIR'] = $ccTitleAudit
+  $ccAiPsi.EnvironmentVariables['CLAUDECODE'] = '1'
+  $ccAiPsi.EnvironmentVariables['CLAUDE_CODE_SESSION_ID'] = $ccSidAi
+  $ccAiPsi.EnvironmentVariables['CLAUDE_CONFIG_DIR'] = $ccCfg
+  $ccAiPsi.EnvironmentVariables['MOCK_CODEX_GATE_FILE'] = $ccAiGate
+  $ccAiPsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Wrapper, '--scene', 'plan', '--cwd', $RepoA, '--prompt', 'Claude AI title') | ForEach-Object { Quote-Arg $_ }) -join ' '
+  $ccAiProc = [System.Diagnostics.Process]::Start($ccAiPsi)
+  $ccAiOutTask = $ccAiProc.StandardOutput.ReadToEndAsync()
+  $ccAiErrTask = $ccAiProc.StandardError.ReadToEndAsync()
+  $ccActiveAi = ''
+  try {
+    $ccActDir = Join-Path $ccTitleAudit 'active'
+    for ($w = 0; $w -lt 100 -and -not $ccActiveAi; $w++) {
+      if (Test-Path -LiteralPath $ccActDir -PathType Container) {
+        $jf = Get-ChildItem -LiteralPath $ccActDir -Filter '*.json' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($jf) { try { $ccActiveAi = [System.IO.File]::ReadAllText($jf.FullName, $utf8NoBom) } catch {} }
+      }
+      if (-not $ccActiveAi) { Start-Sleep -Milliseconds 50 }
+    }
+    [System.IO.File]::WriteAllText($ccAiGate, 'go', $utf8NoBom)
+    [void]$ccAiProc.WaitForExit(15000)
+    $ccAiOut = $ccAiOutTask.GetAwaiter().GetResult()
+    [void]$ccAiErrTask.GetAwaiter().GetResult()
+    $ccAiRun = Extract-Header $ccAiOut 'run_id'
+    Assert-Contains $ccActiveAi '"claude_session_title":"Auto Generated Claude Title"' 'active record captures Claude ai-title at start'
+    $ccAiRec = ([System.IO.File]::ReadAllLines((Join-Path $ccTitleAudit 'audit.jsonl'), $utf8NoBom) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $ccAiRun } | Select-Object -First 1)
+    Assert-Eq "$($ccAiRec.claude_session_title)" 'Auto Generated Claude Title' 'ledger record captures Claude ai-title'
+  } finally {
+    if (-not $ccAiProc.HasExited) { try { $ccAiProc.Kill() } catch {} }
+    $ccAiProc.Dispose()
+  }
+
+  # 14b. custom-title wins over ai-title; mismatched sessionId is ignored; malformed lines skipped
+  $ccSidCust = '22222222-2222-4222-8222-222222222222'
+  $custLines = @(
+    '{not valid json at all',
+    "{`"type`":`"ai-title`",`"aiTitle`":`"Initial AI Title`",`"sessionId`":`"$ccSidCust`"}",
+    "{`"type`":`"custom-title`",`"customTitle`":`"Renamed User Title`",`"sessionId`":`"$ccSidCust`"}",
+    '{"type":"custom-title","customTitle":"Other Session Title","sessionId":"99999999-9999-4999-8999-999999999999"}',
+    "{`"type`":`"ai-title`",`"aiTitle`":`"Later AI Title`",`"sessionId`":`"$ccSidCust`"}"
+  ) -join "`n"
+  [System.IO.File]::WriteAllText((Join-Path $ccProjA "$ccSidCust.jsonl"), ($custLines + "`n"), $utf8NoBom)
+  $ccCust = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+    PATH                   = "$FakeBin;$($env:PATH)"
+    TMPDIR                 = $RunTmp
+    CODEX_WORKER_AUDIT     = 'full'
+    CODEX_WORKER_AUDIT_DIR = $ccTitleAudit
+    CLAUDECODE             = '1'
+    CLAUDE_CODE_SESSION_ID = $ccSidCust
+    CLAUDE_CONFIG_DIR      = $ccCfg
+  } -ScriptArgs @('--scene', 'backend', '--cwd', $RepoA, '--prompt', 'Claude custom title')
+  Assert-Eq "$($ccCust.ExitCode)" '0' 'Claude custom title run exits 0'
+  $ccCustRun = Extract-Header $ccCust.Stdout 'run_id'
+  $ccCustRec = ([System.IO.File]::ReadAllLines((Join-Path $ccTitleAudit 'audit.jsonl'), $utf8NoBom) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $ccCustRun } | Select-Object -First 1)
+  Assert-Eq "$($ccCustRec.claude_session_title)" 'Renamed User Title' 'custom-title wins over ai-title and ignores mismatched sessionId'
+
+  # 14c. Title appended between start and finish is captured on ledger write
+  $ccSidLate = '33333333-3333-4333-8333-333333333333'
+  $ccLateTranscript = Join-Path $ccProjA "$ccSidLate.jsonl"
+  [System.IO.File]::WriteAllText($ccLateTranscript, "{`"type`":`"user`",`"message`":`"first turn`"}`n", $utf8NoBom)
+  $ccLateGate = Join-Path $TmpRoot 'cc-late.gate'
+  $ccLatePsi = New-Object System.Diagnostics.ProcessStartInfo
+  $ccLatePsi.FileName = $PsExe
+  $ccLatePsi.WorkingDirectory = $TmpRoot
+  $ccLatePsi.UseShellExecute = $false
+  $ccLatePsi.CreateNoWindow = $true
+  $ccLatePsi.RedirectStandardOutput = $true
+  $ccLatePsi.RedirectStandardError = $true
+  $ccLatePsi.StandardOutputEncoding = $utf8NoBom
+  $ccLatePsi.StandardErrorEncoding = $utf8NoBom
+  $ccLatePsi.EnvironmentVariables['PATH'] = "$FakeBin;$($env:PATH)"
+  $ccLatePsi.EnvironmentVariables['TMPDIR'] = $RunTmp
+  $ccLatePsi.EnvironmentVariables['CODEX_WORKER_CONFIG'] = ''
+  $ccLatePsi.EnvironmentVariables['CODEX_WORKER_ACTIVE'] = '0'
+  foreach ($ck in @('ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_TRAJECTORY_ID', 'ANTIGRAVITY_PROJECT_ID', 'ANTIGRAVITY_LS_ADDRESS', 'ANTIGRAVITY_CSRF_TOKEN')) {
+    $ccLatePsi.EnvironmentVariables.Remove($ck)
+  }
+  $ccLatePsi.EnvironmentVariables['CODEX_WORKER_AUDIT'] = 'full'
+  $ccLatePsi.EnvironmentVariables['CODEX_WORKER_AUDIT_DIR'] = $ccTitleAudit
+  $ccLatePsi.EnvironmentVariables['CLAUDECODE'] = '1'
+  $ccLatePsi.EnvironmentVariables['CLAUDE_CODE_SESSION_ID'] = $ccSidLate
+  $ccLatePsi.EnvironmentVariables['CLAUDE_CONFIG_DIR'] = $ccCfg
+  $ccLatePsi.EnvironmentVariables['MOCK_CODEX_GATE_FILE'] = $ccLateGate
+  $ccLatePsi.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Wrapper, '--scene', 'review.l1', '--cwd', $RepoA, '--prompt', 'Claude late title') | ForEach-Object { Quote-Arg $_ }) -join ' '
+  $ccLateProc = [System.Diagnostics.Process]::Start($ccLatePsi)
+  $ccLateOutTask = $ccLateProc.StandardOutput.ReadToEndAsync()
+  $ccLateErrTask = $ccLateProc.StandardError.ReadToEndAsync()
+  $ccActiveLate = ''
+  try {
+    $ccActDir = Join-Path $ccTitleAudit 'active'
+    for ($w = 0; $w -lt 100 -and -not $ccActiveLate; $w++) {
+      if (Test-Path -LiteralPath $ccActDir -PathType Container) {
+        $jf = Get-ChildItem -LiteralPath $ccActDir -Filter '*.json' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($jf) { try { $ccActiveLate = [System.IO.File]::ReadAllText($jf.FullName, $utf8NoBom) } catch {} }
+      }
+      if (-not $ccActiveLate) { Start-Sleep -Milliseconds 50 }
+    }
+    [System.IO.File]::AppendAllText($ccLateTranscript, "{`"type`":`"ai-title`",`"aiTitle`":`"Late Generated Title`",`"sessionId`":`"$ccSidLate`"}`n", $utf8NoBom)
+    [System.IO.File]::WriteAllText($ccLateGate, 'go', $utf8NoBom)
+    [void]$ccLateProc.WaitForExit(15000)
+    $ccLateOut = $ccLateOutTask.GetAwaiter().GetResult()
+    [void]$ccLateErrTask.GetAwaiter().GetResult()
+    $ccLateRun = Extract-Header $ccLateOut 'run_id'
+    Assert-Contains $ccActiveLate '"claude_session_title":""' 'active record has empty title before transcript title is written'
+    $ccLateRec = ([System.IO.File]::ReadAllLines((Join-Path $ccTitleAudit 'audit.jsonl'), $utf8NoBom) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $ccLateRun } | Select-Object -First 1)
+    Assert-Eq "$($ccLateRec.claude_session_title)" 'Late Generated Title' 'final ledger picks up title appended during run'
+  } finally {
+    if (-not $ccLateProc.HasExited) { try { $ccLateProc.Kill() } catch {} }
+    $ccLateProc.Dispose()
+  }
+
+  # 14d. Non-UUID id, missing file, control chars & >120 chars sanitization
+  $ccSidBad = 'not-a-uuid'
+  [System.IO.File]::WriteAllText((Join-Path $ccProjA "$ccSidBad.jsonl"), "{`"type`":`"ai-title`",`"aiTitle`":`"Should Not Read`",`"sessionId`":`"$ccSidBad`"}`n", $utf8NoBom)
+  $ccBadSid = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+    PATH = "$FakeBin;$($env:PATH)"; TMPDIR = $RunTmp; CODEX_WORKER_AUDIT = 'full'; CODEX_WORKER_AUDIT_DIR = $ccTitleAudit
+    CLAUDECODE = '1'; CLAUDE_CODE_SESSION_ID = $ccSidBad; CLAUDE_CONFIG_DIR = $ccCfg
+  } -ScriptArgs @('--scene', 'review.l1', '--cwd', $RepoA, '--prompt', 'Non-UUID session')
+  $ccBadSidRun = Extract-Header $ccBadSid.Stdout 'run_id'
+  $ccBadSidRec = ([System.IO.File]::ReadAllLines((Join-Path $ccTitleAudit 'audit.jsonl'), $utf8NoBom) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $ccBadSidRun } | Select-Object -First 1)
+  Assert-Eq "$($ccBadSidRec.claude_session_title)" '' 'non-UUID CLAUDE_CODE_SESSION_ID skips lookup'
+
+  $ccSidMiss = '44444444-4444-4444-8444-444444444444'
+  $ccMiss = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+    PATH = "$FakeBin;$($env:PATH)"; TMPDIR = $RunTmp; CODEX_WORKER_AUDIT = 'full'; CODEX_WORKER_AUDIT_DIR = $ccTitleAudit
+    CLAUDECODE = '1'; CLAUDE_CODE_SESSION_ID = $ccSidMiss; CLAUDE_CONFIG_DIR = $ccCfg
+  } -ScriptArgs @('--scene', 'review.l1', '--cwd', $RepoA, '--prompt', 'Missing transcript')
+  $ccMissRun = Extract-Header $ccMiss.Stdout 'run_id'
+  $ccMissRec = ([System.IO.File]::ReadAllLines((Join-Path $ccTitleAudit 'audit.jsonl'), $utf8NoBom) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $ccMissRun } | Select-Object -First 1)
+  Assert-Eq "$($ccMissRec.claude_session_title)" '' 'missing transcript fails open with empty title'
+
+  $ccSidLong = '55555555-5555-4555-8555-555555555555'
+  $longRaw = "Line1\n\tLine2 " + ('x' * 140)
+  [System.IO.File]::WriteAllText((Join-Path $ccProjA "$ccSidLong.jsonl"), "{`"type`":`"custom-title`",`"customTitle`":`"$longRaw`",`"sessionId`":`"$ccSidLong`"}`n", $utf8NoBom)
+  $ccLong = Invoke-Script -ScriptPath $Wrapper -EnvOverrides @{
+    PATH = "$FakeBin;$($env:PATH)"; TMPDIR = $RunTmp; CODEX_WORKER_AUDIT = 'full'; CODEX_WORKER_AUDIT_DIR = $ccTitleAudit
+    CLAUDECODE = '1'; CLAUDE_CODE_SESSION_ID = $ccSidLong; CLAUDE_CONFIG_DIR = $ccCfg
+  } -ScriptArgs @('--scene', 'review.l1', '--cwd', $RepoA, '--prompt', 'Long control title')
+  $ccLongRun = Extract-Header $ccLong.Stdout 'run_id'
+  $ccLongRec = ([System.IO.File]::ReadAllLines((Join-Path $ccTitleAudit 'audit.jsonl'), $utf8NoBom) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.run_id -eq $ccLongRun } | Select-Object -First 1)
+  Assert-Contains ([string]$ccLongRec.claude_session_title) 'Line1 Line2 ' 'control chars in claude_session_title are collapsed to single line'
+  Assert-Eq "$(([string]$ccLongRec.claude_session_title).Length)" '120' 'overlong claude_session_title is truncated to 120 chars'
+
+  # 14e. --show prints cc_title, --grep matches it, --recent --json passes it through
+  $showCcCust = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccTitleAudit, '--show', $ccCustRun)
+  Assert-Contains $showCcCust.Stdout 'cc_title       : Renamed User Title' '--show prints cc_title'
+  $grepCcTitle = Invoke-Script -ScriptPath $Auditor -ScriptArgs @('--dir', $ccTitleAudit, '--recent', '10', '--grep', 'renamed user title', '--json')
+  Assert-Contains $grepCcTitle.Stdout $ccCustRun '--grep matches claude_session_title case-insensitively'
+  Assert-Contains $grepCcTitle.Stdout '"claude_session_title":"Renamed User Title"' '--recent --json preserves claude_session_title'
 
   Write-Output "Passed: $($script:Pass), Failed: $($script:Fail)"
   if ($script:Fail -gt 0) { exit 1 }

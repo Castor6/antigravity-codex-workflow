@@ -10,12 +10,12 @@
 
 ### 核心特性
 
-- **多宿主支持**：提供 Antigravity 一行脚本安装、Claude Code 纯 Skill 插件（`codex-worker@castor6`），也支持 `--target` 装进其他兼容 Agent Skills 的客户端。
+- **多宿主支持**：提供 Antigravity 完整插件（`agy plugin install` 或一行安装脚本，自带内置 MCP 审计面板）、Claude Code 纯 Skill 插件（`codex-worker@castor6`），也支持通过 `npx skills add` 或 `--target` 装进 Cursor、Windsurf、OpenCode、Gemini CLI 等其他兼容 Agent Skills 的客户端。
 - **跨平台零依赖封装**：功能完全对等的 `run_codex.sh`（macOS/Linux Bash 3.2+）与 `run_codex.ps1`（Windows PowerShell 5.1 / 7+），无需 Node.js 或额外运行环境。
 - **6 条开箱护栏**：隔离刷屏日志只回传干净终稿（省主 Agent 上下文）、双盲独立规划、前后端分工与小活不派阈值、防过度防御与测试预算、L0–L3 分级只读审查（2 轮熔断），以及统一批量 `imagegen` 出图。
 - **按场景配置额度**：可选的 `~/.codex-worker/config.toml` 统一管理各场景（`plan`、`backend`、`review.l1`–`l3`、`imagegen`）的模型与推理强度。
-- **本地审计账本与可视化面板**：每次调用自动静默记账到 `~/.codex-worker/audit.jsonl`，配套只读的 Codex 风格本地浏览器面板（`audit_codex --serve`），支持按会话实时回放 rollout 轨迹。
-- **零常驻注入**：不带 Hook、不启 MCP Server、不修改全局 Rules，也不留后台常驻进程。
+- **本地审计账本与可视化面板**：每次调用自动静默记账到 `~/.codex-worker/audit.jsonl`，配套统一的单文件本地浏览器面板（`audit_codex --serve`）与 Antigravity 插件视图，支持按会话实时回放 rollout 轨迹与可视化编辑 `config.toml` 模型配置。
+- **极简低侵入**：不带 Hook、不修改全局 Rules，也不留后台常驻进程；Claude Code 与纯 Skill 安装零 MCP，Antigravity 插件仅按需提供一个本地 stdio MCP App（`codex-worker_audit`）用于内置审计与模型配置界面。
 
 ### 为什么不直接调 `codex exec`？
 
@@ -30,83 +30,49 @@
 
 ---
 
-## 快速开始（一行命令安装与更新）
+## 快速开始
 
-**前置条件**：已安装 [Google Antigravity](https://antigravity.google/) 或 [Claude Code](https://claude.com/claude-code)（或其他兼容 Agent Skills 的客户端），且本地终端能直接跑通已登录的 [OpenAI Codex CLI](https://github.com/openai/codex)（`codex --version`；封装脚本已实测兼容 macOS 系统 `/bin/bash 3.2`、Linux Bash 5+、Windows PowerShell 5.1 / 7+ 及 Codex CLI `0.172.x` 的 `exec`/`resume`/`review` 参数契约）。
+**前置**：本地已安装并登录 [OpenAI Codex CLI](https://github.com/openai/codex)（`codex --version`）。Antigravity 内置审计面板需本机有 Node.js。
 
-### Antigravity 及其他客户端（安装脚本）
-
-无需克隆仓库，也不需要 Node.js / `git`——在终端执行对应系统的命令即可：脚本会自动下载归档包、先在临时目录跑完零 Token 离线自测，通过后再装到 Antigravity 专属全局目录 `~/.gemini/config/skills/codex-worker`（**绝不碰 `~/.agents`**）；如需装到其他客户端，加上 `--target <目录>` 即可。**以后想更新（或从改名前的旧安装迁移），直接重跑同一条命令即可无痛原地升级**（未托管的同名目录默认拒绝覆盖，`~/.codex-worker/config.toml` 与审计记录始终保留）：
-
-**macOS / Linux：**
+### Antigravity（插件：Skill + 内置审计面板）
 
 ```bash
+# macOS / Linux（重跑即可原地更新）
 curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash
-```
 
-**Windows（PowerShell）：**
-
-```powershell
+# Windows（PowerShell）
 irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1 | iex
+
+# 或使用 Antigravity CLI
+agy plugin install https://github.com/Castor6/codex-worker
 ```
 
-<details>
-<summary>更多安装方式（锁定版本、卸载、本地克隆 / --link、或交给 Agent 帮装）</summary>
-
-**锁定标签/分支或干净卸载：**
-
-```bash
-# macOS / Linux：锁定版本或卸载
-curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --ref v1.0.0
-curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --uninstall
-```
-
-```powershell
-# Windows（PowerShell）：锁定版本或卸载
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --ref v1.0.0
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --uninstall
-```
-
-**从本地克隆安装或链接（适合本地开发调试）：**
-
-```bash
-git clone https://github.com/Castor6/codex-worker.git && cd codex-worker
-
-# 复制安装，或加 --link 将 ~/.gemini/config/skills/codex-worker 软链到当前仓库
-./install.sh --link
-
-# 单项目级安装（仅作用于单个仓库）
-./install.sh --target /path/to/your-repo/.agents/skills/codex-worker
-```
-
-```powershell
-git clone https://github.com/Castor6/codex-worker.git
-Set-Location codex-worker
-
-# 复制安装，或加 --link 创建 Windows 目录联接（无需管理员权限）
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 --link
-```
-
-**或者直接把这句话发给 Antigravity 帮你审查并安装：**
-
-```text
-帮我用 https://github.com/Castor6/codex-worker 里的安装脚本（macOS/Linux 用 install.sh，Windows 用 install.ps1）把 codex-worker Skill 装到 ~/.gemini/config/skills/codex-worker（不要碰 ~/.agents），并确认离线自测通过。
-```
-
-</details>
-
-### Claude Code（插件）
-
-在 Claude Code 里把本仓库添加为插件市场，再安装插件（只含 Skill，不带 Hook、MCP 或任何常驻规则）：
+### Claude Code（纯 Skill 插件）
 
 ```text
 /plugin marketplace add Castor6/codex-worker
 /plugin install codex-worker@castor6
 ```
 
-较新的 Claude Code 也支持一步安装：`/plugin install codex-worker --marketplace Castor6/codex-worker`。在终端里对应的命令是 `claude plugin marketplace add Castor6/codex-worker && claude plugin install codex-worker@castor6`。后续用 `claude plugin update codex-worker@castor6`（或 `/plugin` 菜单）更新，用 `claude plugin uninstall codex-worker@castor6` 卸载；无论哪种操作，`~/.codex-worker/config.toml` 和历史审计账本都会保留。
+### 其他 Agent（Cursor / Windsurf / OpenCode / Gemini CLI 等）
 
-不想走插件系统、只想装成普通 Skill？使用上面的安装脚本并加上 `--target ~/.claude/skills/codex-worker` 即可。
+```bash
+npx skills add Castor6/codex-worker
+```
+
+<details>
+<summary>更多选项（自定义目录、更新与卸载、本地开发、或让 Antigravity 帮装）</summary>
+
+- **卸载 Antigravity 插件**（保留 `~/.codex-worker/config.toml` 与审计记录）：
+  - macOS / Linux：`curl -fsSL https://raw.githubusercontent.com/Castor6/codex-worker/main/install.sh | bash -s -- --uninstall`
+  - Windows：`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Castor6/codex-worker/main/install.ps1))) --uninstall`
+- **自定义目录**：在 `install.sh` / `install.ps1` 后追加 `--target <目录>`（如需项目级 Antigravity 插件，可加 `--plugin --target .agents/plugins/codex-worker`）。
+- **Claude Code 终端管理**：`claude plugin update codex-worker@castor6` / `claude plugin uninstall codex-worker@castor6`。
+- **本地克隆与开发联调**：执行 `./install.sh`（Windows 执行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`），或运行 `cd audit-app && npm run sync:local -- --dev-html` 做 UI 实时联调。
+- **直接让 Antigravity 帮你安装**：
+  > 帮我用 https://github.com/Castor6/codex-worker 里的安装脚本（macOS/Linux 用 `install.sh`，Windows 用 `install.ps1`）把 `codex-worker` 插件装到 `~/.gemini/config/plugins/codex-worker`（不要碰 `~/.agents`），并确认离线自测通过。
+
+</details>
 
 ### 装完怎么用？（全程不用提 “Codex” 两个字）
 
@@ -268,7 +234,7 @@ export CODEX_WORKER_EFFORT="high"
 
 每次通过封装脚本调用 Codex（包含正常完成、报错或被中断）都会静默写入用户目录 `~/.codex-worker/`（**绝不污染业务仓库的 `git status`**，Unix 权限 `0700`/`0600`，写入失败时 fail-open 绝不阻塞主任务）：
 
-- **`~/.codex-worker/audit.jsonl`**：每行一条结构化索引记录，自动捕获调用方（`antigravity`、`claude-code` 或 `manual`）及其 `ANTIGRAVITY_CONVERSATION_ID` / `CLAUDE_CODE_SESSION_ID`、项目与分支、`scene`、请求/实际生效 `model` 与 `effort`、耗时、Codex `session_id`、Token 消耗和 Prompt 摘要。
+- **`~/.codex-worker/audit.jsonl`**：每行一条结构化索引记录，自动捕获调用方（`antigravity`、`claude-code` 或 `other`）及其 `ANTIGRAVITY_CONVERSATION_ID` / `antigravity_conversation_title` 或 `CLAUDE_CODE_SESSION_ID` / `claude_session_title`、项目与分支、`scene`、`label`、请求/实际生效 `model` 与 `effort`、耗时、Codex `session_id`、Token 消耗和 Prompt 摘要。
 - **`~/.codex-worker/runs/YYYY-MM/<run_id>/`**：默认保存完整 `prompt.txt` 和 `output.md`（失败/中断时附带 `raw.log`），默认不自动删除（`retention_days = 0`）。
 
 配套的零依赖查询脚本（Windows 替换为 `audit_codex.ps1`）：
@@ -288,18 +254,20 @@ skills/codex-worker/scripts/audit_codex.sh --show 20261202T143245Z
 skills/codex-worker/scripts/audit_codex.sh --prune --days 30 --dry-run
 ```
 
-### 可视化面板（`--serve`）
+### 可视化面板（Antigravity 内置视图 & `--serve`）
 
-想在浏览器里直观回顾？启动本地 Codex 风格面板（下面路径对应 Antigravity 安装脚本；使用 Claude Code 插件时可直接让 Claude Code 帮你启动或告知 Skill 目录；本地克隆仓库则把前缀换成 `skills/codex-worker/scripts/`）：
+在 **Antigravity** 中，可直接从 **Plugins > Codex Worker**、对话侧边栏 **`+`** 菜单，或直接让 Antigravity 打开内置面板（`open_audit_viewer`）。
+
+在 **Claude Code / 其他客户端**（或想在浏览器中打开），可在终端运行：
 
 ```bash
 # macOS / Linux（优先用 python3，未安装时自动回退到 node）
-~/.gemini/config/skills/codex-worker/scripts/audit_codex.sh --serve
+~/.gemini/config/plugins/codex-worker/skills/codex-worker/scripts/audit_codex.sh --serve
 ```
 
 ```powershell
 # Windows（零外部依赖）
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\skills\codex-worker\scripts\audit_codex.ps1" --serve
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\codex-worker\skills\codex-worker\scripts\audit_codex.ps1" --serve
 ```
 
 启动后自动打开 `http://127.0.0.1:47815/`，提供 4 个核心视图：
@@ -314,8 +282,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\co
 
 - **启动参数与复用**：默认端口段遇到同一审计目录且 `--no-sessions` 设置一致的已有实例会自动复用；可用 `--port <N>` 指定端口、`--no-open` 跳过自动打开浏览器、`--no-sessions` 禁止读取 `$CODEX_HOME/sessions` 并关闭轨迹时间线。
 - **快捷键与直达链接**：`/` 或 `Ctrl/⌘+K` 打开搜索面板；`j`/`k` 切换会话；`Esc` 先关闭详情抽屉、再按一次返回概览；兼容旧的 `#run=<id>` 链接直达对应会话。
-- **单文件离线查看**：整个页面打包在单文件 [`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html)（无 CDN、无需构建），直接用浏览器打开并拖入 `audit.jsonl` 即可离线浏览。
-- **只读与安全隔离**：仅监听 `127.0.0.1`，拒绝非本机 `Host` 头（防 DNS rebinding）、不返回任何 CORS 头、只读取审计目录内的快照文件，并在未传 `--no-sessions` 时仅按已登记/活跃任务的 `session_id` UUID 精确只读 `$CODEX_HOME/sessions` 中对应的 `rollout-*-<session_id>.jsonl`（拒绝符号链接与路径越界，自动剔除 `encrypted_content`/`world_state` 等大字段）。
+- **统一单文件与模型配置编辑**：整个页面打包在单文件 [`audit_viewer.html`](./skills/codex-worker/scripts/audit_viewer.html)（与 Antigravity 插件共用同一套 UI，无 CDN），支持在「模型配置」页直接可视化修改 `~/.codex-worker/config.toml`（当 `CODEX_WORKER_CONFIG` 设为空时自动只读）。
+- **本机安全隔离边界**：仅监听 `127.0.0.1`，拒绝非本机 `Host` 头（防 DNS rebinding）、不返回任何 CORS 头；`POST /api/config` 受同源 `Origin`、进程随机 `X-CW-Write-Token`、`Content-Type`、16 KiB 体积上限及 ETag 并发冲突保护；快照只读取审计目录内文件，并在未传 `--no-sessions` 时仅按已登记/活跃任务的 `session_id` UUID 精确只读 `$CODEX_HOME/sessions` 中对应的 `rollout-*-<session_id>.jsonl`（拒绝符号链接与路径越界，自动剔除 `encrypted_content`/`world_state` 等大字段）。
 
 </details>
 
@@ -325,6 +293,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\co
 
 ```text
 codex-worker/
+├── .antigravity-plugin/
+│   └── plugin.json
 ├── .claude-plugin/
 │   ├── plugin.json
 │   └── marketplace.json
@@ -332,6 +302,10 @@ codex-worker/
 │   ├── hero.png
 │   ├── logo.svg
 │   └── social-preview.png
+├── audit-app/                # React + MCP App 源码（已预构建至 scripts/）
+├── scripts/
+│   ├── mcp-server.mjs        # 预构建的 Antigravity stdio MCP Server
+│   └── audit-app.html        # 预构建的单文件审计 UI
 ├── skills/
 │   └── codex-worker/
 │       ├── SKILL.md
@@ -355,6 +329,7 @@ codex-worker/
 │   ├── audit_codex.test.sh
 │   ├── audit_codex.test.ps1
 │   └── plugin.test.sh
+├── mcp_config.json
 ├── install.sh
 ├── install.ps1
 ├── README.md

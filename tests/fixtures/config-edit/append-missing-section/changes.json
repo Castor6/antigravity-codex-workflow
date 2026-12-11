@@ -1,0 +1,12 @@
+[
+  {
+    "section": "plan",
+    "key": "effort",
+    "value": "max"
+  },
+  {
+    "section": "review.l3",
+    "key": "model",
+    "value": "gpt-pro"
+  }
+]

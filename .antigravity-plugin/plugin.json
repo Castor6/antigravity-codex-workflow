@@ -1,0 +1,29 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "codex-worker",
+  "displayName": "Codex Worker",
+  "version": "1.0.0",
+  "description": "Pair Antigravity with local OpenAI Codex CLI for blind co-planning, backend dispatch, tiered reviews, imagegen, and a built-in audit viewer.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the Codex Worker audit viewer to inspect recent runs",
+    "Co-plan this architecture change blindly with Codex before writing code",
+    "Run an independent L2 code review on my uncommitted git changes"
+  ],
+  "author": {
+    "name": "Castor6",
+    "url": "https://github.com/Castor6"
+  },
+  "homepage": "https://github.com/Castor6/codex-worker",
+  "repository": "https://github.com/Castor6/codex-worker",
+  "license": "MIT",
+  "keywords": [
+    "codex",
+    "codex-cli",
+    "openai",
+    "code-review",
+    "planning",
+    "delegation",
+    "audit"
+  ]
+}

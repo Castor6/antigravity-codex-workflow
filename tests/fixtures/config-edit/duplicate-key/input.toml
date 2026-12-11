@@ -1,0 +1,8 @@
+model = "early-default"   # before any header counts as [default]
+
+[default]
+model = "gpt-6.2-sol"  # last occurrence
+
+[review.l1]
+effort = medium # bare value with comment
+effort = low

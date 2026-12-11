@@ -1,0 +1,3 @@
+[audit]
+mode = "full"
+retention_days = 30 # keep 90d
